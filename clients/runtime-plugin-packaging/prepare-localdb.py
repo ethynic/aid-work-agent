@@ -95,7 +95,7 @@ def main():
     output = args.output.resolve()
     if output.exists():
         raise ValueError('Output exists; choose a fresh output directory')
-    lock = json.loads((ROOT / 'localdb-assets.lock.json').read_text())
+    lock = json.loads((ROOT / 'localdb-assets.lock.json').read_text(encoding='utf-8'))
     args.cache.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='aid-localdb-build-', dir=output.parent) as temp:
@@ -120,6 +120,8 @@ def main():
                         'end=(datetime(2026,11,4)+timedelta(days=1)).replace(tzinfo=tz); '
                         'assert int(end.timestamp())-int(start.timestamp())==86400; '
                         'print("LOCALDB_SQLITE_AES_IANA_OK")'],
+                       cwd=stage, env=env, check=True, timeout=30)
+        subprocess.run([str(stage / 'python.exe'), '-I', '-B', str(ROOT / 'check-image.py')],
                        cwd=stage, env=env, check=True, timeout=30)
         shutil.copytree(stage, output)
     print('Verified embedded local database Python distribution created:', output)

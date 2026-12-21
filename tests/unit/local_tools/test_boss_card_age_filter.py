@@ -35,11 +35,13 @@ from src.local_tools.proxy_tool import (
     BossFilterOptionsTool,
     BossFilterTool,
     BossJobsListTool,
+    BossOpenDetailTool,
     BossResumeBatchTool,
     BossResumeNextTool,
     LocalToolProxyTool,
     _device_declares_card_age_filter,
     _job_filter_defaults,
+    _job_option_description,
 )
 
 pytestmark = pytest.mark.unit
@@ -149,7 +151,7 @@ def boss_device(tmp_path, monkeypatch, tool) -> dict:
     monkeypatch.setattr(settings.agent_runner, "plugin_trust_roots", path)
     bundle = signed_boss_registry(tmp_path)(tool)
     device = {"id": "device", "capabilities_json": {"capabilities": ["tool_declarations_v1"],
-                                                    "declared_tools": {BOSS_PROVIDER: ["boss_resume_batch"]}}}
+                                                    "declared_tools": {BOSS_PROVIDER: [tool["name"]]}}}
     capabilities = {**device["capabilities_json"], MANIFEST_DIGESTS: {BOSS_PROVIDER: bundle["envelope"]["manifest_digest"]}}
     device["capabilities_json"], missing = sync_plugin_manifests(path, device["id"], capabilities, None, {BOSS_PROVIDER: bundle})
     assert not missing
@@ -380,3 +382,70 @@ def test_batch_input_model_validates_and_normalizes_age():
 def test_next_input_model_has_no_age_field():
     assert "age" not in BossResumeNextTool.InputModel.model_fields, "boss_resume_next 不向模型开放 age"
     assert "age" in BossResumeBatchTool.InputModel.model_fields
+
+
+@pytest.mark.parametrize("activity", ["今日活跃", ["在线", "本周活跃"]])
+def test_card_activity_is_never_a_vip_page_filter(activity):
+    defaults = _job_filter_defaults({"vip_filters": {"activity": activity, "age": {"max": 40}}})
+    assert defaults == {"ordinary": {}, "vip": {}, "age": {"max": 40},
+                        "activity": [activity] if isinstance(activity, str) else activity}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool, arguments", [(BossResumeBatchTool, {"limit": 1}), (BossOpenDetailTool, {"name": "甲先生"})])
+async def test_card_activity_requires_declared_support_only_when_set(tool, arguments):
+    activity = ["在线", "本周活跃"]
+    assert tool.InputModel(**arguments, activity=activity).model_dump()["activity"] == activity
+    with pytest.raises(ValidationError):
+        tool.InputModel(**arguments, activity=["昨天"])
+    with patch.object(LocalToolProxyTool, "_dispatch_and_wait", new=AsyncMock(return_value={"success": True})) as dispatch:
+        result = await tool()._dispatch_and_wait("t", "u", "s", {}, {**arguments, "activity": activity}, None)
+        assert result["code"] == "FILTER_CAPABILITY_REQUIRED"
+        dispatch.assert_not_awaited()
+        await tool()._dispatch_and_wait("t", "u", "s", {}, arguments, None)
+        assert dispatch.await_args.args[4] == arguments
+
+
+@pytest.mark.asyncio
+async def test_continuation_cannot_drop_or_replace_activity(monkeypatch):
+    activity = ["在线", "刚刚活跃"]
+    node, public = await _dispatched_next(monkeypatch, {"limit": 3, "activity": activity, "age": {"max": 35}})
+    assert public["activity"] == activity
+    assert _prove(node) == public
+    node["resources"]["local_domain_phases"][NEXT_REQUEST_PHASE.key("runner")]["result"]["activity"] = ["本周活跃"]
+    with pytest.raises(CheckpointFailure, match="LOCAL_RESUME_CONTINUATION_PROOF_INVALID"):
+        _prove(node)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", [BossResumeBatchTool, BossResumeNextTool, BossOpenDetailTool])
+async def test_declared_activity_is_forwarded_only_to_the_signed_tool(tmp_path, monkeypatch, tool):
+    declared = age_tool(name=tool.name)
+    declared["inputSchema"]["properties"]["activity"] = {"type": "array", "items": {"type": "string"}}
+    device = boss_device(tmp_path, monkeypatch, declared)
+    args = {"activity": ["本周活跃", "在线"]}
+    with patch.object(LocalToolProxyTool, "_dispatch_and_wait", new=AsyncMock(return_value={"success": True})) as dispatch:
+        assert (await tool()._dispatch_and_wait("t", "u", "s", device, args, None))["success"]
+        assert dispatch.await_args.args[4] == args
+        other = BossResumeBatchTool if tool is BossOpenDetailTool else BossOpenDetailTool
+        assert (await other()._dispatch_and_wait("t", "u", "s", device, args, None))["code"] == "FILTER_CAPABILITY_REQUIRED"
+        dispatch.assert_awaited_once()
+
+
+def test_job_card_filter_summary_does_not_prompt_for_vip():
+    summary = _job_option_description({"job_requirements": {"vip_filters": {
+        "age": {"min": 25}, "activity": ["在线", "本周活跃"]}}}, 2, 1)
+    assert "VIP" not in summary and "在线、本周活跃" in summary and "25" in summary
+
+
+@pytest.mark.parametrize("age_max, skipped_by", [(20, "skipped_by_age"), (35, "skipped_by_activity")])
+def test_empty_viewport_can_continue_regardless_of_which_card_filter_skipped_first(age_max, skipped_by):
+    # 30 岁、本周活跃的卡片在上限 20 时先被年龄排除，上限 35 时才计入活跃度跳过。
+    result = {"success": True, "effect": "none", "invocation_id": PARENT, "data": {
+        "job_name": "PHP开发", "resumes": [], "processed_names": ["甲先生"],
+        "stop_reason": "viewport_complete", skipped_by: 1, "attempted": 0}}
+    metadata = continuation.batch_metadata(result, {"activity": ["在线"], "age": {"max": age_max}})
+    receipt = continuation.filter_terminal_result(result, metadata)
+    assert receipt["data"]["continuation"]["available"]
+    assert receipt["data"][skipped_by] == 1
+    assert "boss_resume_next" in receipt["message"]

@@ -131,6 +131,11 @@ def main():
             else:
                 conn.execute('DELETE FROM external_user_relation_v3 WHERE user_id=?', (PEER,))
         encrypted(base, 'user')
+    elif command == 'mention-renamed':
+        unread_setup(base)
+        with sqlite3.connect(base / 'session.plain.db') as conn:
+            conn.execute('UPDATE conversation_table SET name=? WHERE conversation_id=?', ('新项目群 ', 'R:project'))
+        encrypted(base, 'session')
     elif command == 'unread-setup':
         unread_setup(base)
     elif command in ('mention-same-group-title', 'mention-same-contact-title'):

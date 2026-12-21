@@ -8,6 +8,7 @@ import { detectRunning, type RunningInfo } from './running.js'
 export interface CurrentAccount {
   account: string
   windowPid: number
+  windowVersion?: string
   dataDir: DataDirInfo
 }
 
@@ -49,5 +50,6 @@ export async function probeCurrentAccount(ctx: OpContext, deps: AccountProbeDeps
       !dataDir.identity.identity_confirmed || dataDir.identity.process_pid !== login.window_pid) {
     throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前账号消息库目录未确认')
   }
-  return { account: dataDir.user_id, windowPid: login.window_pid, dataDir }
+  return { account: dataDir.user_id, windowPid: login.window_pid, dataDir,
+    ...(login.window_version ? { windowVersion: login.window_version } : {}) }
 }

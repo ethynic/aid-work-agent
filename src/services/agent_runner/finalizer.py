@@ -2,6 +2,7 @@
 
 import json
 from loguru import logger
+from src.application_runner_lifecycle import notify_runner_terminal
 from src.db.database import get_db_connection
 from src.core.agent_engine.contracts import CheckpointFailure
 from .ownership import lock_runner
@@ -119,6 +120,7 @@ class RunnerFinalizer:
             runner = decoded(cursor.fetchone())
             runner = EventRepository.notify_in_tx(cursor,previous,after=runner)
             conn.commit()
+        notify_runner_terminal(runner, self.connection_factory)
         self._after_commit(runner, delta)
         # web_c 轮后 recap 触发（入口 C，2026-12-07）：web_c 不经渠道
         # process_and_persist，渠道侧入口 A（session.py）覆盖不到 web_c 轮；
@@ -149,17 +151,20 @@ class RunnerFinalizer:
                 return None
             checkpoint = runner.get('checkpoint') or {}
             failures = int(checkpoint.get('finalize_failures') or 0) + 1
-            if cause in self.FINALIZE_DETERMINISTIC_ERRORS or failures >= self.FINALIZE_MAX_FAILURES:
-                return self._abandon(cursor, conn, attempt, runner, cause)
-            checkpoint = {**checkpoint,'finalize_failures':failures,'last_finalize_error':cause}
-            cursor.execute('''UPDATE agent_runners SET checkpoint=%s::jsonb,revision=revision+1,
-                view_revision=view_revision+1,updated_at=clock_timestamp()
-                WHERE runner_id=%s AND attempt=%s''',
-                (capped_checkpoint_dumps(checkpoint),runner['runner_id'],attempt.number))
-            conn.commit()
-            logger.warning('AgentRunner finalize retry runner={} attempt={} failures={} error={}',
-                           runner['runner_id'],attempt.number,failures,cause)
-            return runner
+            if cause not in self.FINALIZE_DETERMINISTIC_ERRORS and failures < self.FINALIZE_MAX_FAILURES:
+                checkpoint = {**checkpoint,'finalize_failures':failures,'last_finalize_error':cause}
+                cursor.execute('''UPDATE agent_runners SET checkpoint=%s::jsonb,revision=revision+1,
+                    view_revision=view_revision+1,updated_at=clock_timestamp()
+                    WHERE runner_id=%s AND attempt=%s''',
+                    (capped_checkpoint_dumps(checkpoint),runner['runner_id'],attempt.number))
+                conn.commit()
+                logger.warning('AgentRunner finalize retry runner={} attempt={} failures={} error={}',
+                               runner['runner_id'],attempt.number,failures,cause)
+                return runner
+            runner = self._abandon(cursor, conn, attempt, runner, cause)
+        notify_runner_terminal(runner, self.connection_factory)
+        self._after_commit(runner, None)
+        return runner
 
     def _abandon(self, cursor, conn, attempt, runner, cause):
         previous = runner
@@ -202,7 +207,6 @@ class RunnerFinalizer:
         conn.commit()
         logger.error('AgentRunner finalize abandoned runner={} attempt={} status={} error={}',
                      previous['runner_id'],attempt.number,status,cause)
-        self._after_commit(runner, None)
         return runner
 
     def settle_pending_usage(self, runner_id):

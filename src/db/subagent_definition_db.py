@@ -50,6 +50,7 @@ class SubagentDefinitionDB:
         upload_accept: Optional[str] = None,
         recap: Optional[dict] = None,
         enable_thinking: Optional[bool] = None,
+        identity_mode: Optional[str] = None,
         created_by: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
         row_id = str(uuid.uuid4())
@@ -65,7 +66,7 @@ class SubagentDefinitionDB:
                         delegatable_to, allow_delegation,
                         llm_provider, reply_style, business_pages, knowledge_sources,
                         chat_toolbar, upload_accept, recap, enable_thinking,
-                        created_by, updated_by
+                        identity_mode, created_by, updated_by
                     ) VALUES (
                         %s, %s, %s, %s, %s, %s,
                         %s, %s,
@@ -73,7 +74,7 @@ class SubagentDefinitionDB:
                         %s, %s,
                         %s, %s, %s, %s,
                         %s, %s, %s, %s,
-                        %s, %s
+                        %s, %s, %s
                     )
                 """, (
                     row_id, agent_id, name, description,
@@ -89,6 +90,7 @@ class SubagentDefinitionDB:
                     upload_accept,
                     _json(recap or {}),
                     enable_thinking,
+                    identity_mode,
                     created_by, created_by,
                 ))
                 conn.commit()
@@ -186,6 +188,7 @@ class SubagentDefinitionDB:
             "knowledge_sources",
             "chat_toolbar", "upload_accept",
             "recap",
+            "identity_mode",
             "status", "updated_by",
         }
         jsonb_fields = {
@@ -203,6 +206,11 @@ class SubagentDefinitionDB:
         # （通用循环的 v is not None 会丢掉 None），False 正常走通用分支也可，但统一在此收口
         if "enable_thinking" in kwargs:
             updates["enable_thinking"] = kwargs["enable_thinking"]
+
+        # identity_mode 三态：None=清除（恢复按技能声明自动推导）。
+        # 通用循环的 v is not None 会丢掉 None，与 enable_thinking 同样单独收口
+        if "identity_mode" in kwargs:
+            updates["identity_mode"] = kwargs["identity_mode"]
 
         # 合并 llm 配置：如果调用方传了 llm_provider 或 llm_model_codes，写 JSONB
         # 注意：只传其中一个时，另一个保持空（不读旧值合并），因为业务上两者通常一起设置

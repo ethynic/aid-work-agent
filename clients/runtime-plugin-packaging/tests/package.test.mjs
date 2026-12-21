@@ -267,12 +267,34 @@ test('wecom release closure verifies date/IANA capability end to end (review 3 P
   assert.match(batch, /ZoneInfo\('Asia\/Shanghai'\)/, 'PowerShell must pass the quoted timezone to embedded Python when launched with -File')
 })
 
-test('WeCom localdb Python lock excludes OCR wheels while retaining AES and timezone inputs', () => {
+test('WeCom image attachments need an audited native Pillow wheel without OCR engines', () => {
   const lock = JSON.parse(readFileSync(new URL('../localdb-assets.lock.json', import.meta.url), 'utf8'))
-  assert.deepEqual(lock.wheels.map(wheel => wheel.name), ['pycryptodome', 'tzdata'])
+  assert.deepEqual(lock.wheels.map(wheel => wheel.name), ['pycryptodome', 'tzdata', 'pillow'])
+  const pillow = lock.wheels.at(-1)
+  assert.equal(pillow.filename, `pillow-${pillow.version}-cp312-cp312-win_amd64.whl`)
+  assert.equal(new URL(pillow.url).hostname, 'files.pythonhosted.org')
+  assert.match(pillow.sha256, /^[0-9a-f]{64}$/)
   assert.match(lock.python.sha256, /^[0-9a-f]{64}$/)
   assert.ok(lock.msvc.redist.sha256)
   const prepare = readFileSync(new URL('../prepare-localdb.py', import.meta.url), 'utf8')
   assert.match(prepare, /LOCALDB_SQLITE_AES_IANA_OK/)
-  assert.doesNotMatch(prepare, /RapidOCR|from PIL|onnxruntime/)
+  assert.doesNotMatch(prepare, /RapidOCR|onnxruntime/)
+  for (const file of ['prepare-localdb.py', 'package.mjs', 'verify-offline.py', '../agent-desktop/scripts/release-batch.ps1']) {
+    const code = readFileSync(new URL('../' + file, import.meta.url), 'utf8')
+    assert.ok(code.includes('check-image.py'), file + ' must validate actual image decoding')
+  }
+})
+
+test('historical signed WeCom bundles without Pillow still verify but declared decoders must work', () => {
+  const probe = fileURLToPath(new URL('../check-image.py', import.meta.url))
+  const home = mkdtempSync(join(tmpdir(), 'aid-check-image-'))
+  try {
+    const check = (...args) => spawnSync('python', ['-I', '-S', '-B', probe, ...args], { cwd: home, windowsHide: true }).status
+    const provenance = join(home, 'asset-provenance.json')
+    writeFileSync(provenance, JSON.stringify({ wheels: [{ name: 'tzdata' }] }))
+    assert.equal(check(provenance), 0)
+    assert.equal(check(), 1, 'new packages cannot silently omit their image decoder')
+    writeFileSync(provenance, JSON.stringify({ wheels: [{ name: 'pillow' }] }))
+    assert.equal(check(provenance), 1, 'a wheel mentioned in provenance is not proof of successful decode')
+  } finally { rmSync(home, { recursive: true, force: true }) }
 })

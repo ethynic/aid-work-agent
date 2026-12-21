@@ -7,7 +7,7 @@ import { GREET_TEXT, CONTINUE_TEXT, pairCardName, findButtonsByExactText, type G
 import { viewportOf } from './FilterSetter.js'
 import { CancelledError } from '../operations/types.js'
 import { inspectRecommendationResults, type RecommendationStopReason } from './RecommendationResultBoundary.js'
-import { candidateButtonVisible, loadedCandidates, hasLoadedRecommendationList, candidateOption, resolveCandidateReference, candidateReference } from './LoadedCandidateNavigation.js'
+import { type GreetingTarget, candidateButtonVisible, loadedCandidates, hasLoadedRecommendationList, candidateOption, resolveCandidateReference, candidateReference } from './LoadedCandidateNavigation.js'
 import { locateResumeCanvas } from './ResumeReader.js'
 import { BusinessOperationState } from './BusinessOperationState.js'
 
@@ -82,7 +82,7 @@ export interface GreetCheckpoint {
   alreadyContactedNames?: string[]
   unavailableNames?: string[]
   scrollRounds?: number
-  current?: { name: string; ref: string | null }
+  current?: { name: string; ref: string | null; target?: GreetingTarget }
 }
 
 export class GreetExecutor {
@@ -127,10 +127,13 @@ export class GreetExecutor {
     const seekAttempts = new Map<string, number>()
     let seekingName: string | null = null
     let seekingIdentity: string | null = null
-    const identity = (c: ReturnType<typeof loadedCandidates>[number]): string => JSON.stringify([c.identityDigest,c.cardInfo])
+    const ranked = opts.selection?.candidate_ref.startsWith('boss-ranked-v1:')
+    const identity = (c: ReturnType<typeof loadedCandidates>[number]): string =>
+      ranked ? JSON.stringify([c.rankedScope,c.cardKey,c.name]) : JSON.stringify([c.identityDigest,c.cardInfo])
     const confirm = (name: string) => {
       greeted++
-      this.state.confirmed({ name, greeted: true }, '原目标卡片明确翻转为继续沟通')
+      const target = checkpoint.current?.target
+      this.state.confirmed({ name, greeted: true, ...(target ? { boss_target: target } : {}) }, '原目标卡片明确翻转为继续沟通')
       greetedNames.push(name)
       pending?.delete(name)
       checkpoint.current = undefined
@@ -170,7 +173,7 @@ export class GreetExecutor {
         if (selection && selected?.buttonText !== GREET_TEXT && selected?.buttonText !== CONTINUE_TEXT) throw new GreetError('指定候选人当前没有可用打招呼按钮，已停止，请重新查询状态')
         if (pending) for (const name of pending) {
           if (checkpoint.current && name !== checkpoint.current.name) continue
-          const matches = loaded.filter((c) => c.name === name && (!selected || c.identityDigest === selected.identityDigest))
+          const matches = loaded.filter((c) => c.name === name && (!selected || (ranked ? c.cardKey === selected.cardKey : c.identityDigest === selected.identityDigest)))
           if (matches.length > 1) {
             ambiguousNames.push({name,candidates:matches.map((c,i)=>candidateOption(c,i+1))})
             pending.delete(name)
@@ -192,7 +195,7 @@ export class GreetExecutor {
         }
         // Full-DOM identity index precedes the viewport/boundary test: a matching card may be ABOVE a visible fallback boundary.
         const indexedTarget = pending || selected ? loaded.filter((c) => (!pending || pending.has(c.name))
-          && (!selected || c.identityDigest === selected.identityDigest)
+          && (!selected || (ranked ? c.cardKey === selected.cardKey : c.identityDigest === selected.identityDigest))
           && (!seekingName || (c.name === seekingName && identity(c) === seekingIdentity)) && !c.excluded && c.buttonText === GREET_TEXT && c.point)
           .sort((a, b) => Number(candidateButtonVisible(b)) - Number(candidateButtonVisible(a))
             || Math.abs(a.point!.y - (a.top + a.bottom) / 2) - Math.abs(b.point!.y - (b.top + b.bottom) / 2))[0] : undefined
@@ -251,7 +254,7 @@ export class GreetExecutor {
         if (!targetName) throw new GreetError('未能绑定待打招呼卡片姓名，未发送招呼')
         this.state.contactName = targetName
         checkpoint.scopeDigest ??= boundTarget?.scopeDigest ?? undefined
-        checkpoint.current = { name: targetName, ref: checkpoint.current?.ref ?? opts.selection?.candidate_ref ?? (boundTarget ? candidateReference(boundTarget) : null) }
+        checkpoint.current = { name: targetName, target: boundTarget?.greetingTarget, ref: checkpoint.current?.ref ?? opts.selection?.candidate_ref ?? (boundTarget ? candidateReference(boundTarget) : null) }
         await this.state.input(() => this.deps.click(target!.point, viewportOf(snap)), true)
         await this.sleep(1500)
 

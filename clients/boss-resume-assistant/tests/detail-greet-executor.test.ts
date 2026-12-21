@@ -376,6 +376,55 @@ for (const state of ['greet', 'continue'] as const) {
   })
 }
 
+function scaledDetail() {
+  const snap = detailSnap({ name: NAME, state: 'greet', canvasNameOnly: true })
+  const doc = snap.documents[0]!
+  const tags = doc.nodes.nodeName as { index: number[]; value: number[] }
+  tags.value[0] = snap.strings.push('HTML') - 1
+  doc.layout.bounds = doc.layout.bounds.map(b => b.map(n => n * 2))
+  doc.layout.bounds[0] = [0, 0, 2826, 2536]
+  doc.layout.clientRects = [[0, 0, 1413, 1268]]
+  doc.layout.bounds[3] = [2080, 160, 570, 216]
+  return snap
+}
+
+test('open-detail：两倍缩放下操作列宽 570 设备像素仍是窄列，按钮保留原设备坐标', async () => {
+  const list = listSnap([{ name: NAME, buttonY: 514 }])
+  const opened = scaledDetail()
+  const h = makeDeps([list, list, opened])
+  assert.deepEqual(await new DetailGreetExecutor(h.deps).openDetail({ name: NAME }), { name: NAME })
+  assert.deepEqual(h.clicks, [{ x: 342, y: 506 }])
+  const bar = DetailGreetExecutor.locateActionBar(opened)
+  assert.deepEqual(bar.containerBounds, [2080, 160, 570, 216])
+  assert.deepEqual(DetailGreetExecutor.locateGreetState(opened, bar).point, { x: 2170, y: 312 })
+})
+
+test('操作列：一倍、缺失或不一致的根比例均不放宽原尺寸限制', () => {
+  for (const css of [[0, 0, 2826, 2536], undefined, [0, 0, 1413, 2536], [0, 0, 0, 1268]]) {
+    const snap = scaledDetail(), layout = snap.documents[0]!.layout
+    layout.clientRects = css ? [css] : undefined
+    assert.throws(() => DetailGreetExecutor.locateActionBar(snap), /容器几何异常/)
+    layout.bounds[3] = [2080, 160, 500, 600]
+    assert.ok(DetailGreetExecutor.detailReady(snap))
+  }
+})
+
+test('操作列：两倍缩放仍拒绝超过 CSS 上限的宽列、高列和整页容器', () => {
+  const snap = scaledDetail(), layout = snap.documents[0]!.layout
+  for (const bounds of [[0, 0, 1002, 216], [0, 0, 570, 1202], layout.bounds[0]!]) {
+    layout.bounds[3] = bounds
+    assert.throws(() => DetailGreetExecutor.locateActionBar(snap), /容器几何异常/)
+    assert.equal(DetailGreetExecutor.detailReady(snap), false)
+  }
+})
+
+test('操作列：整页容器即使缩放后 CSS 尺寸低于上限，也不能当成右侧窄列', () => {
+  const snap = scaledDetail(), layout = snap.documents[0]!.layout
+  layout.clientRects = [[0, 0, 471, 2536 / 6]]
+  layout.bounds[3] = layout.bounds[0]!
+  assert.throws(() => DetailGreetExecutor.locateActionBar(snap), /容器几何异常/)
+})
+
 test('open-detail：只有画布与按钮、没有经历概览不能误报完整详情，残留未关闭不能重击背景', async () => {
   const list = listSnap([{ name: NAME, buttonY: 514 }])
   const partial = detailSnap({ name: NAME, state: 'greet', canvasNameOnly: true, showOverview: false })

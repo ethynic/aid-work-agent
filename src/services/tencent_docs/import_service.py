@@ -18,6 +18,7 @@
 import asyncio
 import time
 import uuid
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -281,7 +282,9 @@ async def _attach_original_file(
             file_path, filename = exported.file_path, f"{title}.{exported.export_type}"
         else:
             return
-        await knowledge_service.attach_original_file(document_id, tenant_id, file_path, filename)
+        await asyncio.to_thread(
+            knowledge_service.attach_original_file, document_id, tenant_id, file_path, filename,
+        )
         logger.info(f"腾讯文档原件已登记 doc_id={document_id} file={filename}")
     except Exception as e:
         logger.opt(exception=True).warning(
@@ -305,7 +308,7 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
         try:
             credentials = await get_credentials_with_refresh(tenant_id, user_id)
         except CredentialsNotBoundError as e:
-            TdocImportItemDB.mark_failed(item_id, f"凭据不可用：{e}")
+            await asyncio.to_thread(TdocImportItemDB.mark_failed, item, f"凭据不可用：{e}")
             return
 
     try:
@@ -360,8 +363,8 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
             target_source_type = TDOC_SOURCE_TYPE
             target_sub_category = None
 
-        last_modify = item.get("last_modify_time")
         result = await knowledge_service.upload_document(
+            on_persist=partial(TdocImportItemDB.mark_succeeded, item),
             file_path=file_path,
             file_filename=upload_name,
             user_id=user_id or None,
@@ -373,24 +376,6 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
             raise TencentDocsError(-1, f"知识库入库失败：{result.get('error') or '未知错误'}")
         document_id = int(result["document_id"])
 
-        # 覆盖更新：先建新（上面已成功）再删旧，中途失败保留旧版本
-        # （mapped 已在入库前查询，此处直接复用）
-        if mapped and mapped.get("document_id"):
-            try:
-                del_result = await knowledge_service.delete_document(
-                    int(mapped["document_id"]), tenant_id
-                )
-                if not del_result.get("success"):
-                    logger.warning(
-                        f"腾讯文档覆盖更新：旧文档删除未成功（保留旧版） doc_id={mapped['document_id']}: "
-                        f"{del_result.get('error')}"
-                    )
-            except Exception as e:
-                logger.opt(exception=True).warning(
-                    f"腾讯文档覆盖更新：旧文档删除异常（保留旧版） doc_id={mapped['document_id']}: {e}"
-                )
-        TdocImportedDocDB.upsert(tenant_id, file_id, document_id, title, last_modify)
-
         # 批次勾选「保留原件」：为在线文档登记 Word 原件（best-effort，失败不影响终态）
         batch_row = TdocImportBatchDB.get(item["batch_id"], tenant_id) or {}
         if batch_row.get("keep_original"):
@@ -400,34 +385,32 @@ async def execute_item(item: Dict[str, Any], credentials: Optional[TencentDocsCr
                 exported=fetched.get("export"),
             )
 
-        TdocImportItemDB.mark_succeeded(item_id, document_id)
         logger.info(f"腾讯文档导入成功 item_id={item_id} title={title} document_id={document_id}")
 
     except TencentDocsRateLimitError as e:
         retry_count = int(item.get("retry_count") or 0)
         if retry_count + 1 <= MAX_RETRIES:
             delay = _retry_backoff(retry_count)
-            TdocImportItemDB.mark_failed(item_id, f"频控限制，将自动重试：{e.message}", retry_delay_seconds=delay)
+            await asyncio.to_thread(TdocImportItemDB.mark_failed, item, f"频控限制，将自动重试：{e.message}", retry_delay_seconds=delay)
             logger.warning(f"腾讯文档导入频控退避 item_id={item_id} retry={retry_count + 1} delay={delay}s")
         else:
-            TdocImportItemDB.mark_failed(item_id, f"频控限制，重试 {MAX_RETRIES} 次后放弃：{e.message}")
+            await asyncio.to_thread(TdocImportItemDB.mark_failed, item, f"频控限制，重试 {MAX_RETRIES} 次后放弃：{e.message}")
             logger.warning(f"腾讯文档导入频控放弃 item_id={item_id}")
     except ExportQuotaExceededError as e:
-        TdocImportItemDB.mark_failed(item_id, "今日导出配额已用尽（每账号每天 9 次），请明日重试")
+        await asyncio.to_thread(TdocImportItemDB.mark_failed, item, "今日导出配额已用尽（每账号每天 9 次），请明日重试")
         logger.warning(f"腾讯文档导入导出配额不足 item_id={item_id}: {e}")
     except TencentDocsScopeError as e:
         # 预检 tree 路径成功但执行期降级导出（400010）时仍可能撞 scope 缺失（10017）
-        TdocImportItemDB.mark_failed(
-            item_id,
+        await asyncio.to_thread(
+            TdocImportItemDB.mark_failed, item,
             "导入失败：应用缺少接口所需权限（scope），"
             "请在腾讯文档开放平台为应用补齐权限并重新授权后重试",
         )
         logger.warning(f"腾讯文档导入 scope 权限不足 item_id={item_id} title={title}: {e}")
     except Exception as e:
         logger.opt(exception=True).error(f"腾讯文档导入失败 item_id={item_id} title={title}: {e}")
-        TdocImportItemDB.mark_failed(item_id, f"导入失败：{e}")
-    finally:
-        TdocImportBatchDB.refresh_progress(item["batch_id"])
+        await asyncio.to_thread(TdocImportItemDB.mark_failed, item, f"导入失败：{e}")
+
 
 
 def _write_text(path: str, text: str) -> None:

@@ -1,8 +1,9 @@
 /** Send-only projection and bounded read-only reconciliation; never invokes a UI driver. */
+import { createHash } from 'node:crypto'
 import { CodedOperationError, type OpContext } from '../../operations/types.js'
 import { admitLocaldbVersion, hash, prepareDecryptedDbs, TransientSnapshotCaptureError, unavailable } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
-import { runLocaldbPy } from './driver.js'
+import { resolveLocaldbPython, runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
 import { wechatTitleBase } from './contactScope.js'
@@ -16,6 +17,16 @@ export interface SendBaseline {
   anchor: string
   sourceId: string
   schema: number
+}
+
+/** Internal comparison only. Do not pass account or conversation IDs on process command lines. */
+export function sessionProbeArgs(plan: Pick<SendBaseline, 'account' | 'conversationId'>, pid: number, version?: string): string[] {
+  if (version !== '5.0.13.8035') return []
+  const python = resolveLocaldbPython()
+  if (!python) return []
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+  return ['-SessionPython', python, '-SessionPid', String(pid),
+    '-SessionScope', digest(plan.account), '-SessionDigest', digest(plan.conversationId)]
 }
 
 export interface TextSendReceipt extends SendBaseline {
@@ -68,8 +79,8 @@ export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: Locald
 
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
-  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
-  forcedVersion = false,
+  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string, version: string) => Promise<T>,
+  forcedVersion = false, textVerification = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
   const getState = local.readStateFn ?? (() => readLocalState(local.stateDir))
@@ -78,12 +89,12 @@ export async function withSendSnapshot<T>(
   const admission = await admitLocaldbVersion(ctx, current, state, { forced: forcedVersion }, local)
   const paths = current.dataDir.db_paths!
   const prepared = await prepareDecryptedDbs(
-    { message: paths.message, user: paths.user, session: paths.session },
+    { message: paths.message, user: paths.user, session: textVerification ? null : paths.session },
     { ctx, current, ...admission,
-      state, getState, putState, workPrefix, tolerateSessionFailure: true, deps: local },
+      state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts: textVerification, deps: local },
   )
   try {
-    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
+    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId, admission.version)
   } finally {
     if (!prepared.work.cleanup()) (local.logFn ?? logLocaldbEvent)({ type: 'db_fallback', stage: 'send-verify', reason: 'remove_failed' })
   }
@@ -187,7 +198,7 @@ export async function verifySendReceipt(receipt: SendReceipt, ctx: OpContext, lo
     }
     return { status: 'unknown', reason: 'scan_limit', ...diagnostic, source_generation: sourceGeneration,
       observed, ...(observedTruncated ? { observed_truncated: true } : {}) }
-  }, true).catch(err => {
+  }, true, 'text' in receipt).catch(err => {
     if (err instanceof TransientSnapshotCaptureError && err.sourceId !== receipt.sourceId) {
       throw unavailable('源库代际已变化，不能确认原发送结果')
     }

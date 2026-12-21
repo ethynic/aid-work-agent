@@ -1566,7 +1566,32 @@ def _annotate_senders(messages, workdir, account=None):
     return messages
 
 
-def _history_messages(rows, workdir, account=None):
+def _voice_transcripts(conn, messages, account, waiting):
+    """企微转写表的 message_id 对应原消息 server_id，不是本地游标。"""
+    voices = [m for m in messages if m['content_type'] == 16]
+    if not voices:
+        return
+    for message in voices:
+        message['text'] = '[语音未转写]'
+    ids = {m['server_id'] for m in voices if re.fullmatch('[1-9][0-9]*', m['server_id'] or '')}
+    if not ids or not {'message_id', 'text'}.issubset(_table_columns(conn, 'msg_voice2text')):
+        return
+    slots = ','.join('?' for _ in ids)
+    texts = {str(key): value.strip() for key, value in conn.execute(
+        f'SELECT message_id, text FROM msg_voice2text WHERE message_id IN ({slots})', tuple(ids))
+        if isinstance(value, str)}
+    now = time.time()
+    for message in voices:
+        text = texts.get(message['server_id'])
+        if text:
+            message['text'] = '[语音转文字] ' + text
+            message['trusted'] = True
+        elif (waiting is not None and message['sender_id'] != account
+              and isinstance(message['send_time'], int) and 0 <= now - message['send_time'] < 20):
+            waiting.add(message['message_id'])
+
+
+def _history_messages(conn, rows, workdir, account=None, *, waiting=None):
     projected = []
     user_ids = set()
     for row in rows:
@@ -1599,6 +1624,7 @@ def _history_messages(rows, workdir, account=None):
         message['mentions'] = mentions
         message['mentions_complete'] = complete
         messages.append(message)
+    _voice_transcripts(conn, messages, account, waiting)
     _annotate_senders(messages, workdir, account)
     return messages, naming_incomplete
 
@@ -1617,7 +1643,7 @@ def _query_group_poll(conn, conv, after_id, limit, anchor, workdir, account=None
     selected = rows[:limit]
     if after_id is None:
         selected.reverse()
-    messages, incomplete = _history_messages(selected, workdir, account)
+    messages, incomplete = _history_messages(conn, selected, workdir, account)
     # Keep a complete bounded JSON message for the model, rather than truncating
     # its JSON/text after a cursor was advanced. Large single rows fail loudly.
     total = 0
@@ -1663,7 +1689,7 @@ def _query_history(conn, conv, limit, since, until, workdir=None, account=None):
     sql += ' ORDER BY send_time DESC, message_id DESC LIMIT ?'
     params.append(limit + 1)
     rows = conn.execute(sql, params).fetchall()
-    messages, naming_incomplete = _history_messages(reversed(rows[:limit]), workdir, account)
+    messages, naming_incomplete = _history_messages(conn, reversed(rows[:limit]), workdir, account)
     return {'ok': True, 'task': 'history', 'conversation_id': conv,
             'messages': messages, 'count': len(messages), 'has_more': len(rows) > limit,
             'invalid_time_count': invalid_time_count, 'naming_incomplete': naming_incomplete}
@@ -1745,7 +1771,7 @@ def _query_day_messages(conn, conv, limit, *, date, tz_name, include_context, st
     rows = conn.execute(sql, params).fetchall()
     has_more = len(rows) > limit
     page = rows[:limit]
-    messages, naming_incomplete = _history_messages(page, workdir, account)
+    messages, naming_incomplete = _history_messages(conn, page, workdir, account)
     invalid_time_count = conn.execute(
         'SELECT COUNT(*) FROM message_table NOT INDEXED WHERE conversation_id = ? AND NOT (%s)'
         % valid_time, (conv,)).fetchone()[0]
@@ -2325,7 +2351,7 @@ def _attach_recent_context(conn, cols, workdir, account, output, limit, account_
         if rows and not remaining:
             return
         rows.reverse()
-        messages, _ = _history_messages(rows, workdir, account)
+        messages, _ = _history_messages(conn, rows, workdir, account)
         for row, message in zip(rows, messages):
             if message.get('content_type') in (101, 102):
                 message['attachment'] = _describe_attachment(
@@ -2351,10 +2377,216 @@ def _attach_recent_context(conn, cols, workdir, account, output, limit, account_
         suffix.reverse()
 
 
+def _monitor_batch_rows(conn, cols, bounds, limit, *, recent=False):
+    if not bounds or not limit:
+        return []
+    if recent:
+        # Prefix history needs the nearest messages, never the entire count.
+        # Collect only ids until each chat can fill its share, then load the
+        # selected payloads. A sparse chat may donate its unused share.
+        depth = {cid: 0 for cid in bounds}
+        share = (limit + len(bounds) - 1) // len(bounds)
+        pending = set(bounds)
+        ranked = []
+        slots = ','.join('?' for _ in bounds)
+        rows = conn.execute(f'''SELECT message_id,conversation_id FROM message_table NOT INDEXED
+            WHERE message_id<? AND conversation_id IN ({slots}) ORDER BY message_id DESC''',
+            (max(bounds.values()), *bounds))
+        for mid, cid in rows:
+            if mid >= bounds[cid] or depth[cid] >= limit:
+                continue
+            depth[cid] += 1
+            ranked.append((depth[cid], -mid))
+            if depth[cid] == share:
+                pending.remove(cid)
+                if not pending:
+                    break
+        selected = sorted(ranked)[:limit]
+        if not selected:
+            return []
+        slots = ','.join('?' for _ in selected)
+        messages = {row[0]: row for row in conn.execute(
+            f'SELECT {cols} FROM message_table NOT INDEXED WHERE message_id IN ({slots})',
+            [-neg_id for _, neg_id in selected])}
+        return [(*messages[-neg_id], level, None) for level, neg_id in selected]
+    values = ','.join('(?,?)' for _ in bounds)
+    args = [value for pair in bounds.items() for value in pair]
+    common_position = min(bounds.values())
+    # CROSS JOIN keeps the source on the outside of the join. A reordered
+    # plain JOIN can scan the same source interval separately for each bound.
+    return conn.execute(f'''WITH bounds(cid, position) AS (VALUES {values}),
+        ranked AS (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY message_id ASC) AS depth,
+                   COUNT(*) OVER (PARTITION BY conversation_id) AS total
+            FROM message_table NOT INDEXED CROSS JOIN bounds ON conversation_id=cid
+            WHERE message_id > position AND message_id > ?)
+        SELECT {cols}, depth, total FROM ranked ORDER BY depth, message_id ASC LIMIT ?''',
+                        (*args, common_position, limit)).fetchall()
+
+
+def _monitor_priority_matches(conn, account, known, candidates):
+    """Only return supplied fingerprints, without message bodies or positions."""
+    import base64
+
+    wanted = set(candidates)
+    matches = []
+    rows = conn.execute('SELECT conversation_id FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 256')
+    for (cid,) in rows:
+        if cid not in known:
+            continue
+        # Same compact UTF-8 ws1 encoding as sessionLocator in sessions.ts.
+        locator = json.dumps({'account': account, 'conversation_id': cid}, ensure_ascii=False, separators=(',', ':'))
+        session = b'ws1.' + base64.urlsafe_b64encode(locator.encode('utf-8')).rstrip(b'=')
+        key = hashlib.sha256(session).hexdigest()[:16]
+        if key in wanted:
+            wanted.remove(key)
+            matches.append(key)
+            if not wanted or len(matches) == 50:
+                break
+    return matches
+
+
+def _is_recall(content_type, flag):
+    return content_type == 1011 and flag == 32
+
+
+def _session_control(message):
+    return (message.get('content_type') in CONFIRMED_SYSTEM_TYPES
+            or _is_recall(message.get('content_type'), message.get('flag')))
+
+
+def _wb1_anchor(row):
+    # Multiple idle targets may share the same global high-water mark.
+    return _message_anchor(row), row[4] if _is_recall(row[5], row[7]) else None
+
+
+def _wb1_anchor_matches(anchor, state, cid):
+    # A recall replaces the text in place. Keep the original lower bound only
+    # for an explicitly bound session, never for a missing or unrelated row.
+    if anchor is None:
+        return False
+    digest, recalled_in = anchor
+    return digest == state['anchor'] or (cid is not None and recalled_in == cid)
+
+
+def _monitor_batch(conn, cols, workdir, account, request, known):
+    targets = request['monitor_batch']
+    candidates = request.get('priority_candidates', [])
+    if (not isinstance(candidates, list) or len(candidates) > 500 or
+            any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{16}', value) for value in candidates)):
+        return {'ok': False, 'error': 'BAD_ARGS'}
+    if (not isinstance(targets, list) or not 1 <= len(targets) <= 50 or
+            any(not isinstance(target, dict) or set(target) != {'index', 'conversation_id', 'state'}
+                or type(target['index']) is not int or not 0 <= target['index'] < 50
+                or not isinstance(target['conversation_id'], str) for target in targets)
+            or len({target['index'] for target in targets}) != len(targets)
+            or len({target['conversation_id'] for target in targets}) != len(targets)):
+        return {'ok': False, 'error': 'BAD_ARGS'}
+
+    entries = {target['conversation_id']: {'index': target['index'], 'status': 'ok', 'rows': []} for target in targets}
+    states = {}
+    for target in targets:
+        cid, state = target['conversation_id'], target['state']
+        if cid not in known:
+            entries[cid].update(status='failed', code='TARGET_NOT_FOUND')
+        elif (not isinstance(state, dict) or set(state) - {'after_id', 'anchor', 'retry', 'unresolved', 'context_after', 'start_fence'}
+              or not {'after_id', 'anchor', 'retry', 'unresolved', 'context_after'} <= set(state)
+              or type(state['after_id']) is not int or not 0 <= state['after_id'] <= 9007199254740991
+              or type(state.get('start_fence', state['after_id'])) is not int
+              or not 0 <= state.get('start_fence', state['after_id']) <= state['after_id']
+              or not isinstance(state['anchor'], str)
+              or (not re.fullmatch(r'[0-9a-f]{64}', state['anchor']) if state['after_id'] else state['anchor'] != '')
+              or state['retry'] != {} or state['unresolved'] != {} or state['context_after'] is not None):
+            entries[cid].update(status='failed', code='CURSOR_UNSUPPORTED')
+        else:
+            states[cid] = state
+    anchor_ids = {state['after_id'] for state in states.values() if state['after_id']}
+    anchors = {}
+    if anchor_ids:
+        placeholders = ','.join('?' for _ in anchor_ids)
+        anchors = {row[0]: _wb1_anchor(row) for row in conn.execute(
+            f'SELECT {cols} FROM message_table NOT INDEXED WHERE message_id IN ({placeholders})', tuple(anchor_ids))}
+    for cid, state in list(states.items()):
+        if state['after_id'] and not _wb1_anchor_matches(anchors.get(state['after_id']), state, cid):
+            entries[cid].update(status='failed', code='CURSOR_UNSUPPORTED')
+            del states[cid]
+    if not states:
+        return {'ok': True, 'monitor_batch': list(entries.values())}
+
+    limit = request.get('limit', 50)
+    bounds = {cid: state['after_id'] for cid, state in states.items()}
+    rows = _monitor_batch_rows(conn, cols, bounds, limit + 1)
+    selected = rows[:limit]
+    waiting = set()
+    messages, _ = _history_messages(conn, [row[:-2] for row in selected], workdir, account, waiting=waiting)
+    blocked = set()
+    for row, message in zip(selected, messages):
+        cid = message['conversation_id']
+        if cid in blocked:
+            continue
+        entry = entries[cid]
+        depth, total = row[-2:]
+        if message['message_id'] in waiting:
+            # 同群顺序不变，留给下一次正常调度，不触发立即翻页。
+            entry['has_more'] = False
+            blocked.add(cid)
+            continue
+        if (message.get('sender_platform') == 'unknown' and message.get('sender_id') != account
+                and not _session_control(message)):
+            if not entry['rows']:
+                entry.update(status='failed', code='IDENTITY_UNCONFIRMED')
+            blocked.add(cid)
+            continue
+        if message.get('content_type') in (101, 102):
+            message['attachment'] = _describe_attachment(row[-3], message['content_type'],
+                request.get('account_dir'), message.get('send_time'))
+        message['baseline'] = False
+        entry['rows'].append({'message': message, 'anchor': _message_anchor(row[:-2])})
+        entry['has_more'] = depth < total
+
+    first = {cid: entry['rows'][0]['message']['message_id'] for cid, entry in entries.items() if entry['rows']}
+    if len(rows) > limit and rows[-1][-2] == 1:
+        for cid in states.keys() - first.keys() - blocked:
+            entries[cid]['status'] = 'deferred'
+    if first:
+        try:
+            remaining = max(0, limit - len(selected))
+            prefix_rows = _monitor_batch_rows(conn, cols, first, remaining + 1, recent=True)
+            prefix_budget = prefix_rows[:remaining]
+            prefix_messages, _ = _history_messages(conn, [row[:-2] for row in prefix_budget], workdir, account)
+            recent = {cid: [] for cid in first}
+            for row, message in zip(prefix_budget, prefix_messages):
+                cid = message['conversation_id']
+                if message.get('content_type') in (101, 102):
+                    message['attachment'] = _describe_attachment(row[-3], message['content_type'],
+                        request.get('account_dir'), message.get('send_time'))
+                message['baseline'] = message['message_id'] <= states[cid].get('start_fence', states[cid]['after_id'])
+                recent[cid].append(message)
+            known_empty = set(first) - {row[4] for row in prefix_rows} if len(prefix_rows) <= remaining else set()
+            for cid in first:
+                if recent[cid] or cid in known_empty:
+                    entries[cid]['recent_context'] = list(reversed(recent[cid]))
+        except sqlite3.Error:
+            pass  # Optional context never invalidates the verified increment.
+    if len(rows) <= limit or rows[-1][-2] > 1:
+        latest = conn.execute(f'SELECT {cols} FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 1').fetchone()
+        if latest:
+            point = {'after_id': latest[0], 'anchor': _message_anchor(latest)}
+            for cid, state in states.items():
+                if cid not in blocked and entries[cid]['status'] == 'ok' and not entries[cid]['rows'] and latest[0] > state['after_id']:
+                    entries[cid]['empty_point'] = point
+    result = {'ok': True, 'monitor_batch': list(entries.values())}
+    if waiting:
+        result['voice_pending'] = True
+    if candidates:
+        result['priority_matches'] = _monitor_priority_matches(conn, account, known, candidates)
+    return result
+
+
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
-    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
-                                                          'attachment', 'include_recent_context'}
+    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'prepare_send', 'account_dir',
+                                                          'attachment', 'include_recent_context', 'monitor_batch', 'priority_candidates'}
+            or ('priority_candidates' in request and 'monitor_batch' not in request)
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
         return {'ok': False, 'error': 'BAD_ARGS'}
     targets = request.get('targets')
@@ -2390,6 +2622,10 @@ def cmd_sessions(workdir, account, request):
                                      r[0].startswith('S:') and account in r[0][2:].split('_')))
             finally:
                 session_conn.close()
+        if 'monitor_batch' in request:
+            if set(request) - {'monitor_batch', 'limit', 'account_dir', 'priority_candidates'}:
+                return {'ok': False, 'error': 'BAD_ARGS'}
+            return _monitor_batch(conn, cols, workdir, account, request, known)
         failed = []
         selected = set()
         state = request.get('state')
@@ -2422,7 +2658,9 @@ def cmd_sessions(workdir, account, request):
         after_id = state['after_id']
         if not first and after_id:
             anchor_row = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE message_id=?' % cols, (after_id,)).fetchone()
-            if anchor_row is None or _message_anchor(anchor_row) != state['anchor']:
+            cid = (targets[0].get('conversation_id') if targets and len(targets) == 1
+                   and isinstance(targets[0], dict) else None)
+            if anchor_row is None or not _wb1_anchor_matches(_wb1_anchor(anchor_row), state, cid):
                 return {'ok': False, 'error': 'CURSOR_STALE'}
         global_latest = conn.execute('SELECT %s FROM message_table NOT INDEXED ORDER BY message_id DESC LIMIT 1' % cols).fetchone()
         def before_point(message_id):
@@ -2481,6 +2719,18 @@ def cmd_sessions(workdir, account, request):
                 selected.add(cid)
                 if key in state['unresolved']:
                     state['retry'][cid] = state['unresolved'].pop(key)
+        if request.get('attachment') is not None:
+            # Exact attachment reads have no timeline page. Keep unresolved targets
+            # on the same identity-checked response so the caller can report resolve errors.
+            selected_list = sorted(selected)
+            if not selected_list:
+                result = {'ok': True, 'failed': failed}
+            elif request.get('metadata_only') or not first or len(selected_list) != 1 or failed:
+                return {'ok': False, 'error': failed[0]['code'] if failed else 'BAD_ARGS'}
+            else:
+                result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
+            return {**result, 'selected_sessions': selected_list,
+                    'self_user_id': context['self_user_id'], 'schema_version': context['schema_version']}
         if not selected:
             state['context_after'] = None
             return {'ok': True, 'sessions': [], 'pending_sessions': [], 'failed': failed,
@@ -2514,7 +2764,12 @@ def cmd_sessions(workdir, account, request):
         limit = request.get('limit', 50)
         context_page = []
         history_truncated = False
-        if baseline:
+        if baseline and first and request.get('metadata_only') is True and len(selected_list) == 1:
+            # The stable send only needs the newest row of its resolved chat.
+            context_page = remaining = []
+            rows = conn.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? '
+                                'ORDER BY message_id DESC LIMIT 1' % cols, selected_list).fetchall()
+        elif baseline:
             # Empty synchronized sessions have no startup context and must not delay live-message reads.
             context_ids = {r[0] for r in conn.execute(
                 'SELECT DISTINCT conversation_id FROM message_table NOT INDEXED WHERE message_id<=?',
@@ -2546,16 +2801,26 @@ def cmd_sessions(workdir, account, request):
                   'state': state, 'has_more': baseline and len(remaining) > len(context_page) or not baseline and len(rows) > limit,
                   'baseline': baseline, 'history_truncated': history_truncated, 'self_user_id': account,
                   'selected_sessions': selected_list, 'session_details': details}
-        if request.get('attachment') is not None:
-            if request.get('metadata_only') or request.get('state') is not None or len(selected_list) != 1 or failed:
-                return {'ok': False, 'error': failed[0]['code'] if failed else 'BAD_ARGS'}
-            result = _read_attachment(conn, selected_list[0], request.get('account_dir'), request['attachment'])
-            return {**result, 'selected_sessions': selected_list, 'session_details': details}
         if request.get('metadata_only') is True:
+            if first and targets and len(targets) == 1 and 'conversation_id' in targets[0]:
+                output['send_context'] = context
+            if first and len(selected_list) == 1:
+                output['send_baseline'] = {'conversation_id': selected_list[0],
+                    'last_message_id': rows[0][0] if rows else 0,
+                    'last_anchor': _message_anchor(rows[0]) if rows else ''}
             for detail in details:
                 if not detail['name']:
                     continue
-                found = _query_resolve(workdir, detail['name'], account, known_conversations=known).get('candidates', [])
+                resolved = _query_resolve(workdir, detail['name'], account, known_conversations=known)
+                found = resolved.get('candidates', [])
+                if 'send_context' in output:
+                    # Before filtering by type, even a namesake without history rules out title-only reuse.
+                    output['send_context']['unique_title'] = (
+                        resolved.get('sources') == {'user_table': 'ok', 'conversation_table': 'ok'}
+                        and {r.get('conversation_id') for r in found} == {detail['conversation_id']})
+                    # For a stable send this evidence controls only the fallback when the live ID is unavailable.
+                    if request.get('prepare_send') is True:
+                        continue
                 if detail['kind'] == 'group':
                     found = [r for r in found if r.get('source') == 'conversation_table']
                 else:
@@ -2573,8 +2838,12 @@ def cmd_sessions(workdir, account, request):
         stopped_context = None
         context_points = {}
         blocked_context = set()
-        parsed_messages, _ = _history_messages(rows[:limit], workdir, account)
+        waiting = set() if not baseline and len(selected) == 1 else None
+        parsed_messages, _ = _history_messages(conn, rows[:limit], workdir, account, waiting=waiting)
         for row, message in zip(rows[:limit], parsed_messages):
+            if waiting and message['message_id'] in waiting:
+                output['has_more'] = False
+                break
             if message.get('content_type') in (101, 102):
                 message['attachment'] = _describe_attachment(row[-1], message['content_type'],
                     request.get('account_dir'), message.get('send_time'))
@@ -2640,15 +2909,15 @@ def cmd_sessions(workdir, account, request):
         for session in output['sessions']:
             last_self = max((m['message_id'] for m in session['messages']
                              if m.get('sender_id') == account
-                             and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES), default=-1)
+                             and not _session_control(m)), default=-1)
             candidates = [m['message_id'] for m in session['messages']
                           if m.get('sender_id') != account and m.get('sender_platform') == 'wechat'
                           and (session['kind'] == 'group' or m['message_id'] > last_self)
-                          and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES]
+                          and not _session_control(m)]
             unknown = [m['message_id'] for m in session['messages']
                        if m.get('sender_id') != account and m.get('sender_platform') == 'unknown'
                        and (session['kind'] == 'group' or m['message_id'] > last_self)
-                       and m.get('content_type') not in CONFIRMED_SYSTEM_TYPES]
+                       and not _session_control(m)]
             if candidates or unknown:
                 output['pending_sessions'].append({'conversation_id': session['conversation_id'],
                     'message_ids': candidates, 'unknown_sender_message_ids': unknown,
@@ -2860,7 +3129,7 @@ def cmd_directory(workdir, account, request):
                 cols = ', '.join(QUERY_MESSAGE_COLUMNS)
                 rows = msg.execute('SELECT %s FROM message_table NOT INDEXED WHERE conversation_id=? '
                                    'ORDER BY message_id DESC LIMIT ?' % cols, (cid, limit)).fetchall()
-                messages, _ = _history_messages(list(reversed(rows)), workdir, account)
+                messages, _ = _history_messages(msg, list(reversed(rows)), workdir, account)
                 preview = [{'msg_id': row.get('message_id'), 'send_time': row.get('send_time'),
                             'sender_name': (row.get('sender_name') or '')[:100],
                             'sender_platform': row.get('sender_platform', 'unknown'),
@@ -3312,8 +3581,40 @@ def cmd_active_account(pid):
 
 # ---------- 入口（argv 分发；任何错误也输出 JSON 且退出码 0） ----------
 
+def _send_read(seq, request):
+    """One fresh read. No key or write commands on this pipe."""
+    args = request['args']
+    if request['id'] != seq or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        raise ValueError()
+    if len(args) == 2 and args[0] == 'active-account' and args[1].isdigit() and int(args[1]) > 0:
+        data = cmd_active_account(int(args[1]))
+    elif len(args) == 5 and args[:2] == ['sessions', '--workdir'] and args[3] == '--account':
+        raw = request['stdin']
+        if len(raw.encode('utf-8')) > 65536:
+            raise ValueError()
+        body = json.loads(raw)
+        if (body.get('metadata_only') is not True or len(body.get('targets', [])) != 1
+                or 'attachment' in body or 'monitor_batch' in body):
+            raise ValueError()
+        data = cmd_sessions(args[2], args[4], body)
+    elif (len(args) >= 5 and args[:2] == ['query', '--workdir'] and args[3] == '--task'
+          and args[4] in ('context', 'send-messages') and args.count('--task') == 1):
+        data = cmd_query(args[1:])
+    else:
+        raise ValueError()
+    emit({'id': seq, 'data': data}, redact=args[0] == 'active-account')
+
+
 def main():
     args = sys.argv[1:]
+    if args == ['send-reads']:
+        for seq, line in enumerate(sys.stdin.buffer, 1):
+            try:
+                _send_read(seq, json.loads(line.decode('utf-8')))
+                sys.stdout.flush()
+            except Exception:
+                return  # End the private pipe without exposing request or result data.
+        return
     if len(args) == 2 and args[0] == 'active-account' and args[1].isdigit() and int(args[1]) > 0:
         emit(cmd_active_account(int(args[1])))
         return
@@ -3352,9 +3653,9 @@ def main():
         pid_list, db, max_region, full = parsed
         emit(cmd_keyscan(pid_list, db, max_region, full), keep_hex_fields=('key_hex',))
         return
-    if len(args) >= 4 and args[0] == 'decrypt' and args[4:] in ([], ['--runtime']):
-        db_path, wal_arg, outdir = args[1], args[2], args[3]
-        wal_path = None if wal_arg in ('-', '') else wal_arg
+    if args and args[0] == 'decrypt' and (len(args) == 4 or
+            (len(args) in (5, 7, 9) and args[4] == '--runtime')):
+        sources = args[1:3] + args[5:]
         key_text = sys.stdin.read()
         try:
             mkey = bytes.fromhex(''.join(key_text.split()))
@@ -3365,7 +3666,15 @@ def main():
             emit({'ok': False, 'error': 'BAD_KEY',
                   'detail': '密钥长度须为 16 字节（wxaes128 主密钥），实际 %d 字节' % len(mkey)})
             return
-        emit(cmd_decrypt(db_path, wal_path, outdir, mkey, runtime=len(args) == 5))
+        for index in range(0, len(sources), 2):
+            db_path, wal_arg = sources[index:index + 2]
+            wal_path = None if wal_arg in ('-', '') else wal_arg
+            result = cmd_decrypt(db_path, wal_path, args[3], mkey, runtime=len(args) >= 5)
+            if not result.get('ok'):
+                if len(sources) > 2:
+                    result['failed_index'] = index // 2
+                break
+        emit(result)
         return
     emit({'ok': False, 'error': 'BAD_ARGS',
           'message': '用法：wecom_localdb.py snapshot-verify <wal> | decrypt <db> <wal|-> <outdir> [--runtime]'

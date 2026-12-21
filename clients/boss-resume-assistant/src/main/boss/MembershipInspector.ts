@@ -11,7 +11,7 @@ export interface MembershipObservation {
   observed_status?: 'unknown'
 }
 
-function attrsOf(snapshot: DomSnapshot, node: number, documentIndex = 0): Map<string, string> {
+export function attrsOf(snapshot: DomSnapshot, node: number, documentIndex = 0): Map<string, string> {
   const field = snapshot.documents[documentIndex]?.nodes.attributes
   const values = Array.isArray(field) ? field[node] : field?.value[field.index.indexOf(node)]
   const attrs = new Map<string, string>()

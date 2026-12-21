@@ -19,7 +19,9 @@ load_dotenv()
 
 
 # 受支持的 LLM provider 名称（与 gateway.PROVIDERS / config.yaml llm.* 保持一致）
-_LLM_PROVIDERS = ("qwen", "zhipu", "deepseek")
+# deepseek_qn：DeepSeek 协议经七牛云兼容端点（api.qnaigc.com），与官方 deepseek 槽位
+# 独立配置，专用于多 DeepSeek 兼容供应商的 failover 链（如 deepseek_qn/deepseek）
+_LLM_PROVIDERS = ("qwen", "zhipu", "deepseek", "deepseek_qn")
 # 公开别名：模块外（如 API 层校验）统一 import 此名，不引用私有成员
 LLM_PROVIDERS = _LLM_PROVIDERS
 
@@ -159,6 +161,8 @@ class LLMConfig(BaseModel):
     qwen: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     zhipu: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     deepseek: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
+    # DeepSeek 协议经七牛云兼容端点（与官方 deepseek 槽独立，供 failover 链使用）
+    deepseek_qn: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     # Moonshot（Kimi）：首期仅供客户端代理端点按 model 白名单显式路由（如 kimi-k3 视觉定位），
     # 不参与 LLM_PROVIDER 主链路默认值，见 docs/design/weixin/weixin-cli-billing.md
     moonshot: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
@@ -221,6 +225,11 @@ class StorageConfig(BaseModel):
     base_dir: str = "storage"  # 存储根目录
     # 注意：代码内部使用字节单位，.env 中配置使用 MB 单位
     max_knowledge_file_size: int = 50 * 1024 * 1024  # 知识库文件大小限制（默认 50MB），支持 .env 覆盖
+    # 知识库单文档分块数上限（默认 20000）：超过即拒绝上传并提示拆分。
+    # 动机见 docs/system/knowledge-base/excel-large-upload-memory-audit.md：
+    # 诺度 2026-12-11 事故（40251 chunk 同步嵌入 5-12 分钟 → nginx 超时引发
+    # 重试 → 重复入库重复计费）；同规模历史文档（12194 chunk）保持可传
+    max_knowledge_chunks: int = 20000
     # 2026-11-13 重工具服务化 §6：通用上传 50MB -> 20MB（image_render 参考图解码
     # 留轻容器的观察期保护配套）；知识库文件限制不动，与移动端 blob 下载 10MB
     # 门槛无关联
@@ -693,6 +702,24 @@ class ClientUsageReportConfig(BaseModel):
     })
 
 
+class DataAnalysisConfig(BaseModel):
+    """数据分析大表取数配置（设计 §5.11）。
+
+    - large_table_cell_limit: 有单列主键的表全量精确取回的「值的个数」上限
+      （行数×列数），超过则退回前 1 万行取样并向模型说明。按值的个数计而非
+      行数：内存占用与行列乘积正相关，100 万行 × 20 列与 200 万行 × 10 列
+      同一量级。无主键上限、批大小、加载时限、锁等待等其余数值为代码常量，
+      见 db_connector。
+    - snapshot_ttl_seconds: 短时快照缓存有效期（秒，设计 §5.7）。同一张全量
+      精确取回的大表在有效期内再次加载直接复用 parquet 快照，不连源库。
+    - snapshot_cache_max_gb: 快照缓存 parquet 总量上限（GB），超出按取数时间
+      从旧到新淘汰。
+    """
+    large_table_cell_limit: int = Field(default=20_000_000, gt=0)
+    snapshot_ttl_seconds: int = Field(default=600, gt=0)
+    snapshot_cache_max_gb: int = Field(default=2, gt=0)
+
+
 class BossVisualConfig(BaseModel):
     """Single-image BOSS diagnostic API. New requests freeze server-side fee factor 20; historical rows retain their factor."""
     model: str = "zhipu/GLM-5.3-Flash"
@@ -909,6 +936,20 @@ class WecomProxyPilotGroup(BaseModel):
 
 class WecomProxyConfig(BaseModel):
     dual_slot_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
+    batch_monitor_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
+    prepared_reply_groups: List[WecomProxyPilotGroup] = Field(default_factory=list)
+
+
+class KnowledgeIngestConfig(BaseModel):
+    """知识库异步上传队列（excel-large-upload-memory-audit.md P1）
+
+    上传接口秒回入队，background 容器按并发闸门逐个处理。混部小内存环境
+    （诺度 background 1.5G）单文档处理峰值 ~700MB，默认并发 1；资源充裕
+    的部署可上调。
+    """
+    concurrency: int = 1                 # 同时处理的任务数（内存×并发，默认 1 保混部安全）
+    stale_processing_minutes: int = 90   # processing 超时回收阈值（进程崩溃残留重跑）
+    task_retention_days: int = 7         # 终态任务保留天数（过期清理行 + 失败任务残留文件）
 
 
 class Settings(BaseModel):
@@ -933,6 +974,7 @@ class Settings(BaseModel):
     client: ClientConfig = Field(default_factory=ClientConfig)
     boss_tool_billing: BossToolBillingConfig = Field(default_factory=BossToolBillingConfig)
     resume_vl: ResumeVLConfig = Field(default_factory=ResumeVLConfig)
+    data_analysis: DataAnalysisConfig = Field(default_factory=DataAnalysisConfig)
     external_push: ExternalPushConfig = Field(default_factory=ExternalPushConfig)
     client_usage_report: ClientUsageReportConfig = Field(default_factory=ClientUsageReportConfig)
     session_history: SessionHistoryConfig = Field(default_factory=SessionHistoryConfig)
@@ -945,6 +987,7 @@ class Settings(BaseModel):
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     anti_abuse: AntiAbuseConfig = Field(default_factory=AntiAbuseConfig)
     tencent_docs: TencentDocsConfig = Field(default_factory=TencentDocsConfig)
+    knowledge_ingest: KnowledgeIngestConfig = Field(default_factory=KnowledgeIngestConfig)
 
     # 认证相关配置（从环境变量加载）
     qb_token: str = ""  # 平台管理员超级token（明文，仅用于向后兼容，推荐使用 qb_token_hash）
@@ -1063,6 +1106,15 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
         ds_cfg["model"] = os.getenv("DEEPSEEK_MODEL_CODE")
     if os.getenv("DEEPSEEK_BASE_URL"):
         ds_cfg["base_url"] = os.getenv("DEEPSEEK_BASE_URL")
+
+    # DeepSeek 经七牛云（deepseek_qn 槽位，failover 链用）
+    dsn_cfg = yaml_config.setdefault("llm", {}).setdefault("deepseek_qn", {})
+    if os.getenv("DEEPSEEK_QN_API_KEYS"):
+        dsn_cfg["api_keys"] = os.getenv("DEEPSEEK_QN_API_KEYS")
+    if os.getenv("DEEPSEEK_QN_MODEL_CODE"):
+        dsn_cfg["model"] = os.getenv("DEEPSEEK_QN_MODEL_CODE")
+    if os.getenv("DEEPSEEK_QN_BASE_URL"):
+        dsn_cfg["base_url"] = os.getenv("DEEPSEEK_QN_BASE_URL")
 
     # Qwen
     qwen_cfg = yaml_config.setdefault("llm", {}).setdefault("qwen", {})
@@ -1220,9 +1272,25 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
             yaml_config.setdefault("storage", {})["max_knowledge_file_size"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_FILE_SIZE")) * 1024 * 1024
         except ValueError:
             pass
+    if os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"):
+        try:
+            yaml_config.setdefault("storage", {})["max_knowledge_chunks"] = int(os.getenv("STORAGE_MAX_KNOWLEDGE_CHUNKS"))
+        except ValueError:
+            pass
     if os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE"):
         try:
             yaml_config.setdefault("storage", {})["max_general_file_size"] = int(os.getenv("STORAGE_MAX_GENERAL_FILE_SIZE")) * 1024 * 1024
+        except ValueError:
+            pass
+    # 知识库异步上传队列
+    if os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["concurrency"] = int(os.getenv("KNOWLEDGE_INGEST_CONCURRENCY"))
+        except ValueError:
+            pass
+    if os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"):
+        try:
+            yaml_config.setdefault("knowledge_ingest", {})["stale_processing_minutes"] = int(os.getenv("KNOWLEDGE_INGEST_STALE_MINUTES"))
         except ValueError:
             pass
 

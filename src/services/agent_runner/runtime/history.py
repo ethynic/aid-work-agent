@@ -1,9 +1,11 @@
 from __future__ import annotations
+import json
 from typing import Any, List, Dict, Tuple
 from loguru import logger
 from src.config.settings import settings
 
 from src.core.agent_engine.context import reorder_history
+from src.core.message_wire_replay import replay_wire_group
 from ..presentation import PLUGIN_TOOL_NAMES
 
 class SessionHistory:
@@ -66,6 +68,15 @@ class SessionHistory:
                         history_messages.append(entry)
                     else:
                         history_messages.append({"role": role, "content": content})
+                        if role == "user":
+                            # 实发形态重放（2026-12-21 前缀缓存失配修复）：
+                            # wire_content（时间戳前缀/附件增强后的最终文本）替换
+                            # 原文，augmentations/injection 逐条追加，带 wire_group
+                            # 标记过 reorder 的 P0-3 豁免；旧数据无 wire 字段零变化
+                            main_msg, wire_extras = replay_wire_group(role, content, meta)
+                            if main_msg.get("content") != content:
+                                history_messages[-1] = main_msg
+                            history_messages.extend(wire_extras)
                 self.memory.load_history(session_id, history_messages)
             else:
                 # 渠道消息：走 channel_messages 表
@@ -120,6 +131,15 @@ class SessionHistory:
                 role = msg["role"]
                 content = msg["content"] or ""
                 meta = msg.get("metadata") or {}
+                # 与 web 分支同款兜底：仓库已统一解析，此处防御 str/非 dict 形态，
+                # 避免 meta.get() 抛异常导致整段渠道历史加载失败
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except Exception:
+                        meta = {}
+                if not isinstance(meta, dict):
+                    meta = {}
                 if role == "tool":
                     history.append({
                         "role": "tool",
@@ -151,11 +171,13 @@ class SessionHistory:
                             "timestamp": msg.get("created_at", ""),
                         })
                     else:
-                        history.append({
-                            "role": role,
-                            "content": content,
-                            "timestamp": msg.get("created_at", ""),
-                        })
+                        main_msg, wire_extras = replay_wire_group(role, content, meta)
+                        main_msg["timestamp"] = msg.get("created_at", "")
+                        history.append(main_msg)
+                        # 实发形态重放（2026-12-21 前缀缓存失配修复）：时间戳前缀/
+                        # augmentations/注入消息随主消息 metadata 复现，带
+                        # wire_group 标记过 reorder 的 P0-3 豁免
+                        history.extend(wire_extras)
             return history
         except Exception as e:
             if not self.tolerate_read_failure:

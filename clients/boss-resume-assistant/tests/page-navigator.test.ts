@@ -66,12 +66,14 @@ function deps(
 
 const CHAT_URL = 'https://www.zhipin.com/web/chat/index'
 const RECOMMEND_URL = 'https://www.zhipin.com/web/chat/recommend'
+const TOOLBAR = navSnap([{ text: '筛选·2', bounds: [1450, 72, 70, 32] }])
+const LOGIN = navSnap([{ text: 'BOSS直聘APP扫码登录', bounds: [860, 240, 250, 35] }])
 const MENU_RECOMMEND = { text: '推荐牛人', bounds: [64, 212, 100, 32] as [number, number, number, number] } // 中心 (114,228)
 const DECOY_RECOMMEND = { text: '推荐牛人', bounds: [284, 14, 80, 32] as [number, number, number, number] } // 顶部诱饵 (324,30)
 
 test('从沟通页跳推荐牛人：点侧栏菜单（顶部同文案诱饵被排除），URL 校验通过', async () => {
   const { clicks, deps: d } = deps(
-    [navSnap([MENU_RECOMMEND, DECOY_RECOMMEND])],
+    [navSnap([MENU_RECOMMEND, DECOY_RECOMMEND]), TOOLBAR],
     [CHAT_URL, RECOMMEND_URL],
   )
   const nav = new PageNavigator(d)
@@ -83,12 +85,100 @@ test('从沟通页跳推荐牛人：点侧栏菜单（顶部同文案诱饵被�
 })
 
 test('已在目标页：跳过点击（幂等，不打扰列表滚动位置）', async () => {
-  const { clicks, deps: d } = deps([navSnap([MENU_RECOMMEND])], [RECOMMEND_URL])
+  const { clicks, deps: d } = deps([TOOLBAR], [RECOMMEND_URL])
   const nav = new PageNavigator(d)
   const result = await nav.navigate('recommend')
   assert.equal(result.clicked, false)
   assert.equal(result.via, 'already')
   assert.equal(clicks.length, 0)
+})
+
+test('冷启动推荐地址先显示加载页和隐藏筛选，直至工具栏可见才成功', async () => {
+  const loading = navSnap([{ text: '加载中', bounds: [400, 80, 100, 20] }])
+  loading.strings.push('筛选')
+  const hidden = navSnap([{ text: '筛选', bounds: [2000, 90, 70, 30] }])
+  const ready = structuredClone(TOOLBAR)
+  ready.strings.push('BOSS直聘APP扫码登录')
+  const { clicks, deps: d } = deps([loading, hidden, ready], [RECOMMEND_URL])
+  let waits = 0
+  const result = await new PageNavigator({ ...d, sleep: async () => { waits++ } }).navigate('recommend')
+  assert.equal(result.via, 'already')
+  assert.equal(waits, 2)
+  assert.deepEqual(clicks, [])
+})
+
+test('启动后、菜单点击或直跳后出现扫码登录均不可报成功或重发导航', async () => {
+  for (const via of ['already', 'menu', 'url-jump']) {
+    const snaps = [navSnap([]), LOGIN]
+    if (via !== 'already') snaps.unshift(navSnap([MENU_RECOMMEND]))
+    const urls = via === 'already' ? [RECOMMEND_URL] : [CHAT_URL, via === 'menu' ? RECOMMEND_URL : CHAT_URL]
+    const { clicks, navigatedTo, deps: d } = deps(snaps, urls, { navigateUrls: [RECOMMEND_URL] })
+    await assert.rejects(new PageNavigator(d).navigate('recommend'), { code: 'NOT_LOGGED_IN' })
+    assert.equal(clicks.length, via === 'already' ? 0 : 1)
+    assert.equal(navigatedTo.length, via === 'url-jump' ? 1 : 0)
+  }
+})
+
+test('同一行连续的 BOSS直聘APP 和扫码登录标题即使被 span 拆开也应停止', async () => {
+  const title = navSnap([
+    { text: 'BOSS直聘 APP', bounds: [710, 205, 145, 32] },
+    { text: '扫码登录', bounds: [856, 206, 96, 31] },
+  ])
+  const { clicks, deps: d } = deps([title], [RECOMMEND_URL])
+  await assert.rejects(new PageNavigator(d).navigate('recommend'), { code: 'NOT_LOGGED_IN' })
+  assert.deepEqual(clicks, [])
+})
+
+test('同文案位于聊天区、隐藏、跨文档、不同行或相距很远均不能证明登录依赖', async () => {
+  for (const mode of ['chat', 'hidden', 'frame', 'row', 'gap']) {
+    const snap = navSnap([
+      { text: 'BOSS直聘APP', bounds: [710, 205, 145, 32] },
+      { text: '扫码登录', bounds: [mode === 'gap' ? 1200 : 855, mode === 'row' ? 325 : 205, 96, 32] },
+      MENU_RECOMMEND,
+    ])
+    const doc = snap.documents[0]!
+    if (mode === 'chat') {
+      snap.strings.push('class', 'conversation-message')
+      doc.nodes.attributes = [[4, 5]]
+      doc.nodes.parentIndex = [-1, 0, 0, 0]
+    } else if (mode === 'hidden') {
+      snap.strings.push('hidden')
+      doc.layout.styles = [[], [], [0, 0, 0, 0, 0, 4]]
+    } else if (mode === 'frame') {
+      doc.nodes.nodeValue = [0, 1, 0, 3]
+      doc.nodes.contentDocumentIndex = { index: [2], value: [1] }
+      snap.documents.push({ nodes: { nodeValue: [0, 2], contentDocumentIndex: [] },
+        layout: { nodeIndex: [0, 1], bounds: [[0, 0, 96, 32], [0, 0, 96, 32]] } })
+    }
+    const { clicks, deps: d } = deps([snap, TOOLBAR], [CHAT_URL, RECOMMEND_URL])
+    assert.equal((await new PageNavigator(d).navigate('recommend')).via, 'menu')
+    assert.equal(clicks.length, 1)
+  }
+})
+
+test('菜单定位前识别实际扫码登录页，零输入', async () => {
+  const { clicks, deps: d } = deps([LOGIN], ['https://www.zhipin.com/web/user/'])
+  await assert.rejects(new PageNavigator(d).navigate('recommend'), { code: 'NOT_LOGGED_IN' })
+  assert.deepEqual(clicks, [])
+})
+
+test('等待工具栏期间取消、跳登录或长期无可见筛选均不会点击', async () => {
+  for (const mode of ['abort', 'login', 'timeout']) {
+    const signal = new AbortController()
+    const urls = mode === 'login' ? [RECOMMEND_URL, 'https://www.zhipin.com/web/user/login'] : [RECOMMEND_URL]
+    const hidden = navSnap([])
+    hidden.strings.push('筛选')
+    hidden.documents.push(TOOLBAR.documents[0]!)
+    const { clicks, deps: d } = deps([hidden], urls)
+    let waits = 0
+    const navigator = new PageNavigator({ ...d, signal: signal.signal, sleep: async () => {
+      if (mode === 'abort') signal.abort()
+      assert.ok(++waits < 50)
+    } })
+    await assert.rejects(navigator.navigate('recommend'), error =>
+      mapExecutorError(error).code === (mode === 'abort' ? 'CANCELLED' : mode === 'login' ? 'NOT_LOGGED_IN' : 'UI_CHANGED'))
+    assert.deepEqual(clicks, [])
+  }
 })
 
 test('页面没有菜单文案 → 直接报错交共用恢复，零普通重试', async () => {

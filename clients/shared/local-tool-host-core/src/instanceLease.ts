@@ -9,7 +9,7 @@ export interface InstanceLease { home: string; release(): Promise<void> }
 /** An OS-owned lease; it carries no management messages or device credentials. */
 export async function acquireHostLease(home: string): Promise<InstanceLease | null> {
   mkdirSync(home, { recursive: true })
-  const resolved = realpathSync(home)
+  const resolved = process.platform === 'win32' ? realpathSync.native(home) : realpathSync(home)
   const identity = process.platform === 'win32' ? resolved.toLowerCase() : resolved
   const scope = createHash('sha256').update(`${userInfo().username}|${identity}`).digest('hex').slice(0, 32)
   const address = process.platform === 'win32'

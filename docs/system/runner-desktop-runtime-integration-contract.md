@@ -1,5 +1,13 @@
 2026-11-11 插件工具声明与并行领取检查点（契约 2.20，加性清单字段与加性领取参数；依据[设计](runtime-plugin-decoupling-dispatch-design.md)与[计划](../plans/plan-runtime-plugin-decoupling-dispatch.md)）：**签名清单声明**——`runtime-manifest.json`（manifest_version 仍为 1）新增可选字段 `tool_declaration`：`{"version":1,"tools":[{"name":"<manifest tools 内的 tool 名>","parallel":true?}]}`；`version` 必须=1，`tools` 非空且每个 `name` 必须出现在同清单 `tools` 数组内、不得重复；`parallel` 可选布尔，缺省=串行，**仅限只读工具声明（并行作业不取桌面锁；写工具不得标 parallel，第一方生产端自行保证，运行时不做交叉防御）**；整份声明缺失、格式无效或引用未知工具名时按「无声明」处理（视为旧 CLI）。生产端为 CLI `buildManifest()`（BOSS/企微/微信三个第一方 CLI 全部携带，全串行插件也带声明）；消费端为新版 Runtime（旧 Runtime 忽略该字段：验签的索引签名不拒绝未知字段、`version --json` probe 固定键列表不含它，同一签名包在旧 Runtime 安装升级行为不变）。写动作分类沿用清单 `tools[].annotations.readOnlyHint`（缺省按写处理，保守），Runtime 派生写集合必须与既有 TRUSTED_MANIFESTS 写集合对已交付三插件逐工具一致。**Runtime 上报**（生产端 Runtime，消费端服务端）：设备心跳 `capabilities_json` 新增可选 `parallel_tools: {"<provider_key>":["<tool>",...]}`（仅列声明为 parallel 的工具，provider_key 取自 plugin_id 去除 `ai.aidwork.` 前缀；仅统计已验签、启用且带有效声明的商店插件；遗留直配 entry 不参与）与 `declared_tools: {"<provider_key>":["<tool>",...]}`（声明全集，同源过滤），`capabilities` 数组新增能力串 `tool_declarations_v1`（存在任一有效声明时上报）；**声明即调度授权**——声明集合是 Runtime 受信面与服务端派发放行的唯一来源（Runtime 派生不再与历史写死名单取交集；服务端对已上报 `tool_declarations_v1` 的设备，claim 行级放行以 `declared_tools` 为准，未上报声明的旧设备沿服务端既有静态目录回退，行为不变）；**内部命令不声明**——仅被开放命令进程内调用、不经云端派发的辅助工具不进 `tool_declaration`（Runtime 亦不受信、不上报，云端无法派发）；模型可见面（agent 投影定义/计价/可见性）仍由服务端产品面控制，本机制不改变其内容。无声明插件的新版 Runtime 接入表现为「需要升级插件」，该插件不进入执行解析，其他插件照常接单，服务端任务留在队列，插件升级后可继续领取仍有效的任务。**领取接口**（生产端 Runtime，消费端服务端）：`POST /api/local-tools/runtime/claim` 新增可选 query 参数 `parallel_only`（bool，缺省 false）；为 true 时服务端在同一队列同一事务（原 advisory 锁 + `FOR UPDATE SKIP LOCKED`）内选取第一条「并行可领」的 queued 作业：`provider_key IS NOT NULL` 且 `(provider_key, tool_name)` 属于该设备 `capabilities_json.parallel_tools`；`provider_key` 为空的旧聊天链路作业永不并行可领；为 false/缺省时选取规则完全不变（recovery 优先 + created_at FIFO）。**支持协商**：服务端心跳响应新增可选 `"parallel_claim": true`（仅实现 parallel_only 的服务端返回）；Runtime 仅在心跳读到该标记后才发送 `parallel_only`，旧服务端（无标记）下新版 Runtime 行为与现状完全一致。**执行语义**：串行作业保持现状全部互斥（桌面锁、Provider 单飞、领取循环阻塞至完成）；声明 parallel 的作业可与任何作业（含同插件其他命令）并发执行，不取桌面锁，取消/进度/租约/回执/补传/计费沿原通路，Runtime 停止与 drain 等待全部在途调用。**兼容矩阵**：旧 Runtime＋新插件包=原行为；新 Runtime＋旧 CLI=该插件「需要升级插件」；新服务端＋旧 Runtime=无 parallel_only、原行为；新 Runtime＋旧服务端=无 parallel_claim 标记、单任务原行为；双新=并行领取启用。仅升级 CLI 可以，升级 Runtime 必须同时升级所用 CLI 到带声明版本。内部 `runtime-recovery` 不参与声明。本检查点为编码前约定；生产端/消费端示例：CLI manifest `tool_declaration` 样例、心跳 `parallel_tools` 样例与 claim `parallel_only=true` 请求/响应样例由 Phase 1/2 开发智能体在各自包测试 fixture 中冻结并经独立测试核对。2026-11-12 复审修订（契约 2.20 补充）：**执行通道与领取参数同受 parallel_claim 协商控制**——服务端心跳无 parallel_claim 标记时，声明并行的作业同样按串行执行（不与后续串行作业并发），Runtime 全部作业走原串行循环；无并行工具的设备（parallel_tools 全空）即使服务端支持也不发送 parallel_only 长轮询。**串行结束不等待在途长轮询**——解耦模式下并行领取的等待与重试由专职并行领取通道承担：任一时刻至多一个在途 parallel_only 长轮询，跨串行作业复用（串行占用期间主循环不发任何领取请求、只等串行 settle，settle 后立即发空参数领取，串行队列时效不受影响）；通道失败走私有退避、不触碰串行领取退避，DeviceRevoked 沿 fail-loud 停机，在途轮询返回的并行作业照常后台执行，不丢作业、不产生卡租约，drain/shutdown 等待全部在途 runner 与通道退出。**接入驱动**——Runtime 安装白名单由产品发布信任配置（trust roots 覆盖的 provider_id 并集，ai.aidwork. 命名空间）驱动，服务端设备可领 provider 列表并入设备上报 declared_tools 的 provider_key（声明驱动）；连接迁移沿用同一信任配置逐包验签迁移，不限定三家或三条（每条 archive 必过 verifyOfflinePackage，未在信任 providers 里的身份验签必失败，单包失败仅跳过并告警）；无信任配置/无声明的存量设备沿 FIRST_PARTY_PROVIDERS 默认与既有静态目录回退，行为不变。插件负责自身声明，Runtime 负责读取、上报和执行，服务端负责记录并选择任务；契约由本任务主控唯一维护，Phase 开发智能体唯一写代码，独立测试与 CR 只读。
 
+### 2026-12-14 企微单图回复计划投递
+
+P61 仅调整服务端派发器对新单图批次的模式选择，仍由派发器独占写入已有 v1 的准备模式。Runner、设备队列和核定方沿用 P28，按已签名附件、文本及核对能力选择，旧客户端沿用原路径。无新增 Device API、Runtime 或 CLI 契约。见[任务契约](../design/wecom/wecom-proxy-task-contract.md#p61-企微单图回复计划投递)。
+
+### 2026-12-14 企微自动聊天首轮只读调用
+
+P60 只扩展服务端内部代理任务 v1 描述。企微批次派发器是可选单图提示的唯一写入者，随首次提交意图冻结。缺省、旧批、旧 Runner、旧插件及不符合条件的任务沿用原有提示词与工具流程。Runner 在首次准备检查点通过注册的产品策略选定一个可见、已签名且受任务约束的只读操作。仍由原有工具调度、派发授权、清单绑定、检查点、恢复、计量和结果投影负责执行。不能从聊天文字提取参数或指定任意工具。未绑定当前运行批次时不执行提前读取。不得增加客户端命令、变更 Device API、发送条件、设备选择或 Runtime 协议。验收覆盖能力缺失、重提、签名或任务变化、失败和恢复，见[P60](../design/wecom/wecom-proxy-task-contract.md#p60-企微单图提前识别)。
+
 ### Runtime 插件签名清单同步
 
 2026-11-20。Device API v1 心跳增加可选字段，清单和回执原有版本沿用。Runtime 是已启用插件的 `capabilities.plugin_manifest_digests` 唯一生产者，例 `{"browser":"sha256:<签名清单摘要>"}`。服务端只在需要补报时返回 `missing_plugin_manifests`，例 `["browser"]`。Runtime 随下一次心跳提供可选 `plugin_manifests`，每个插件键对应原始 `{ "envelope": {…}, "manifest": {…} }`。
@@ -45,6 +53,16 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 2026-12-02。服务端监控负责入站分页和批次输入，核定服务负责成功后推进已处理位置及原始源游标。支持原并行读能力的设备同轮可检查不同会话，同一会话等上一轮结案。已派发的旧回执可以提供原发送证据，入站由随后发起的有效读取交给 Runner。原 Device API、Runtime 能力协商和 CLI 工具协议沿用。原游标、Runner 提交兼容与核定事实见[任务契约](../design/wecom/wecom-proxy-task-contract.md#2026-12-02-自动聊天逐轮消费契约)。
 
 2026-12-10。沿用版本 1 读角色。新版企微 CLI 在签名批量读取声明里加可选布尔 `include_recent_context`，是同源快照前文的唯一生产者。服务端按已验证的签名 schema 按需传参并持久化核对过的前文。Runtime 沿原清单上报和回执转发，Device API、游标格式和旧版本的入站读取不变。字段与预算见[企微任务契约](../design/wecom/wecom-proxy-task-contract.md#2026-12-10-同次监控读取的近期前文)。
+
+2026-12-12 P34。沿用企业微信文本发送、回执和本地账号核验契约，CLI 独占产生 timing_ms 中的可选分段毫秒数，total 仍为原桌面驱动自报值。缺少耗时字段不影响领单、计费、恢复或结果判定。进程版本取证为 CLI 内部优化，Runtime、Device API 与签名角色均不变。[设计](../design/wecom/wecom-cli-design.md#p34-发送分段计时与进程版本核验)
+
+2026-12-12 P32、P33。沿用并行只读角色和 monitor_batch v1。签名工具声明可选 priority_candidates 后，服务端作为唯一请求方随批量读取提供候选摘要，企微 CLI 作为唯一生产方返回 priority_matches。仅在本轮安排读取顺序，不扩展权限、变更游标、改变计费或引入新的 Runtime 通道。旧插件不带字段，缺失提示沿原顺序读取。短正文输入在 CLI 内完成，写工具契约不变。[约定](../design/wecom/wecom-proxy-task-contract.md#p32-近期活跃群优先读取)
+
+2026-12-12 P30。沿用并行只读角色 v1、Device API 与 Runtime 现有领单、取消、租约和回执。企微 CLI 在签名 monitor_batch v1 内以可选 wait_for_change_ms、change_token 声明变化等待能力。CLI 独占产生文件变更提示，服务端仅用作唤醒与空闲降频。消息及位置仍由原受信快照和业务核定决定。新参数仅对签名匹配的试点设备启用。旧设备、旧插件及其他工具原样运行。P31 仅合并 CLI 内部本地只读准备，无对外写契约变化。[细则与验收](../design/wecom/wecom-proxy-task-contract.md#p30-变化唤醒与空闲巡检)
+
+2026-12-11 P27。版本 1 `wecom_read_sessions` 新增签名可选 `monitor_batch` v1，服务端按当前设备已核验的签名声明与并行读取授权启用。CLI 是同一可信快照的逐目标结果和兼容单会话 `wb1` 的唯一生产者。企微监控负责原调用、冻结目标和扫描位置，企微核定继续负责业务已处理位置。Runtime 沿当前清单上报和回执转发，Device API 传输保持现行版本。新 CLI 搭配旧服务端继续使用既有参数，旧 CLI 搭配新服务端继续逐目标读取。 [字段与验收](../design/wecom/wecom-proxy-task-contract.md#2026-12-11-批量发现与回复准备)
+
+2026-12-11 P28。回复准备沿用受信 `wecom_proxy` 和固定历史会话。Runner 写终态及模型用量，企微后台写持久回复计划和绑定原调用的业务数据。设备通过现有签名发送角色串行领写，Device API v1 与 Runtime 的回执仍提供执行事实，企微核定方可推进结案。旧企微客户端原路径和旧 BOSS 行为保持兼容。 [授权与证据](../design/wecom/wecom-proxy-task-contract.md#p28-生成发送与核定)
 
 ### 企业微信定时消息发送共同检查点
 
@@ -464,6 +482,34 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 不要以“另一个会话可能不同意”为理由阻止契约内可独立推进的工作。边界内决定由对应工作流负责；边界变更先形成可审阅差异与迁移方案，必要产品取舍再由用户决定。
 
 ## 8. 实现前共同检查点
+
+### BOSS 主动招呼批量轮询 v1（2026-12-15，H4 可选扩展，未发布）
+
+[批量轮询计划](../plans/desktop-automation/plan-boss-greeting-poll.md)统一维护调度、队列、BOSS CLI 与回执。新增签名声明 `boss_followup_batch`，仅向声明该能力的授权设备派发。后台按登录用户配置和本人主动招呼成功记录生成批次，按简历绑定、到期时间和授权渠道执行。每人独立汇报观察和申请事实。结果不确定禁止自动重放。复用现有 Runtime 插件调度、设备锁与回执，不增加 Device API，不改变旧工具和既有任务权限。旧设备不接收新任务，不能回退为群发消息或无条件点击。
+
+服务端是轮询设置、窗口和去重的唯一写入者，CLI 是页面角标、会话与申请效果的观察者。主控负责共同检查点，开发角色统一改源码，独立回归旧包、跨任务互斥、授权设备及窗口截止。回退先关闭轮询并核对在途申请。
+
+### BOSS 招呼跟进 v1（2026-12-15，H4 可选扩展，未发布）
+
+[招呼跟进计划](../plans/desktop-automation/plan-boss-greeting-followup.md)负责 BOSS Provider 和服务端实现。沿已签名清单按工具字段协商。招呼成功回执可附当前账号、职位和目标的最小核验信息。服务端按租户、用户和成功记录决定可跟进的简历。沟通只读入口可检查该简历的回复，外部写入口按明确授权每次仅处理一个渠道，禁止借只读工具点击交换。分别记录明确发送、明确未发和结果未知，未知效果禁止重放。仅申请交换，不回传号码、微信号或原始平台 ID。
+
+沿用 Device API、原权限、回执和写入互斥。旧插件未声明跟进能力时仅拒绝新操作，保留原招呼、阅读、发送、任务恢复与计费。回退前核对在途申请，保留状态。主控维护共同检查点，开发角色唯一修改源码，独立验证签名兼容、重复派发保护和状态回写。
+
+服务端 `boss_jobs_list(include_followups=true)` 提供跟进记录。新任务按简历 ID 使用 `boss_read_chat` 做只读检查，或使用 `boss_send_to` 的互斥 `exchange` 模式申请单个渠道。身份核验材料由服务端根据原记录注入 `followup`，插件仅接收已选设备的派发。模型不可自行提供核验材料。交换请求不得拼接聊天正文、套用话术或回退为文字发送。
+
+### BOSS 卡片活跃度 v1（2026-12-15，H4 加性扩展，未发布）
+
+[卡片筛选工作流](../plans/desktop-automation/plan-boss-card-activity-filter.md)统一维护 BOSS Provider 和服务端消费端。推荐列表读取入口 `boss_resume_batch` 和立即模式的 `boss_open_detail` 以已验签工具声明协商可选 `activity` 字符串数组。仅启用对应条件时检查，缺能力明确提示并在读取前返回。续筛由服务端继承，历史无此字段调用和回执继续兼容。状态只作本次选卡依据，不纳入身份、授权或写入凭证。Device API、Runtime、计费、现有权限与恢复协议不变。回退前核对在途带条件任务。
+
+立即模式的 `boss_open_detail` 同时可声明 `age`，与已有批量卡片年龄范围含义一致。按入口独立协商，既有插件的无条件调用不变。
+
+### BOSS 分段评分发送 v1（2026-12-14，H4 加性扩展，未发布）
+
+唯一写入者为 [BOSS 排序工作流](../plans/desktop-automation/plan-boss-ranked-greeting.md)。沿现有服务端代理、已验签插件清单和 BOSS Provider，Device API、Runtime、授权、计费、资源仲裁与回执状态不变。只在清单声明 boss_resume_batch.ranked 时启用新模式。旧客户端不下发新模式，原筛选、人工和详情发送继续，不能降级为按姓名发送。
+
+- boss_resume_batch 可选 ranked 包含岗位 UUID job_id、总联系人数 contact_limit、可选筛选总份数 screen_limit、每段份数 segment_size（20）、每段人数 segment_limit（5），数量均为正整数。boss_resume_next 由服务端沿原游标、设备和授权继承，附原账号、职位和可见筛选范围摘要 ranked_scope、已处理卡片摘要 exclude_cards。插件逐份返回 card_key，processed_cards 汇总本批已处理的卡片（含单卡失败与年龄跳过），重连中断时保留原范围与已读成果。以上标识均为 SHA-256 摘要，不回传原平台标识。
+- 服务端按实际入库分数、读取顺序和剩余名额生成唯一下一步。boss_greet_selected 沿原 name + candidate_ref 单人写，扩展引用 boss-ranked-v1:<批次UUID>:<范围摘要>:<卡片摘要>。服务端在原调用事务复核排序和已发事实，插件现查原卡唯一性与范围、点击前复核、点击后核对同卡继续沟通。明确未发才允许递补，未知、撤权或超时依原机制停下核对。原人工 boss-card-v1 语义不变。回退前结束或核对在途新模式操作，保留其批次记录。
+
 
 两份计划共用同一登记项；仅完成本文不代表下列项已完成。
 

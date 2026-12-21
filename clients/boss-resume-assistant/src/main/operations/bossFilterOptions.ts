@@ -9,7 +9,8 @@ import { runVerifiedPageOperation, retainedReadCleanupFailure } from './pageOper
  * 前置：必须在推荐牛人列表页（有「筛选」按钮）→ 否则 WRONG_PAGE。
  * 只读（effect=none）；开/收面板走 Win32 点击，借用真实鼠标约 2 秒。
  */
-import { FilterSetter, FILTER_BUTTON_PATTERN, FILTER_SNAPSHOT_OPTIONS } from '../boss/FilterSetter.js'
+import { FilterSetter, FILTER_SNAPSHOT_OPTIONS } from '../boss/FilterSetter.js'
+import { PageNavigator } from '../boss/PageNavigator.js'
 import {
   defaultSessionFactory,
   runBossOperation,
@@ -54,22 +55,9 @@ export function createBossFilterOptionsOperation(
           const verified = await runVerifiedPageOperation({ name: 'boss_filter_options', goal: '读取筛选可选档位并收起面板', expected: '可读筛选档位已取得且面板已收起', operationClass: 'readonly' }, async (attempt) => {
             let activeAttempt = attempt
             const currentUrl = await session.getUrl()
-            let onRecommend = false
-            try {
-              const page = new URL(currentUrl)
-              onRecommend = page.protocol === 'https:' && ['www.zhipin.com', 'zhipin.com'].includes(page.hostname)
-                && page.pathname === '/web/chat/recommend'
-            } catch { /* 非法URL按错误页面拒绝，不能根据后台iframe文案放行。 */ }
+            const navigator = new PageNavigator({ getUrl: session.getUrl, snapshot: session.snapshot, click: session.click, signal: ctx.signal })
+            const onRecommend = await perf.time('snapshot:precheck', () => navigator.confirmPage(currentUrl, 'recommend'))
             if (!onRecommend) throw new CodedOperationError('WRONG_PAGE', '当前不在 BOSS 推荐牛人页面，请先用 boss_goto recommend；后台筛选文案不构成页面前置条件')
-            // 前置校验：必须在推荐牛人列表页（有「筛选」按钮，与 bossGreet 同源判定）
-            // Phase 5 快照热点分段：前置校验快照与业务面板快照分开计段，便于归因
-            const probe = await perf.time('snapshot:precheck', () => session.snapshot())
-            if (!probe.strings.some((s) => FILTER_BUTTON_PATTERN.test(s.trim()))) {
-              throw new CodedOperationError(
-                'WRONG_PAGE',
-                '当前页面不是推荐牛人列表页（未找到「筛选」按钮），请先用 boss_goto 切换到「推荐牛人」页',
-              )
-            }
             const setter = new FilterSetter({
               snapshot: () => session.snapshot(FILTER_SNAPSHOT_OPTIONS),
               click: (...args) => activeAttempt.input(() => session.click(...args)),

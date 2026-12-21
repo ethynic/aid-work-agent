@@ -127,6 +127,37 @@ def _run_load_api_config(dsn: str, tenant_id: str, subagent_id: str) -> dict:
     return json.loads(proc.stdout)
 
 
+def test_binding_and_login_recheck_identity_in_fresh_processes(pg_dsn):
+    """绑定会清除用户缓存，下一条委托登录命令须在新进程里重新读库验证本人。"""
+    user = "form_" + uuid.uuid4().hex
+    mobile = "139" + str(uuid.uuid4().int)[:8]
+    code = str(uuid.uuid4().int)[:6]
+    with psycopg2.connect(pg_dsn) as conn, conn.cursor() as cur:
+        cur.execute("INSERT INTO users(user_id) VALUES (%s)", (user,))
+        cur.execute("INSERT INTO sms_codes(phone, code, expires_at) "
+                    "VALUES (%s, %s, now() + interval '15 minutes')", (mobile, code))
+
+    def run(script, data, *args):
+        proc = subprocess.run(
+            [sys.executable, script, *args], cwd=SCRIPT.parent,
+            input=json.dumps(data), capture_output=True, text=True, timeout=60, check=True,
+            env=dict(os.environ, DATABASE_URL=pg_dsn, PYTHONPATH=str(PROJECT_ROOT),
+                     REDIS_ENABLED="false", AID_USER_ID=user, CURRENT_TENANT_ID="test_form",
+                     AGENT_TOKEN=""),
+        )
+        return json.loads(proc.stdout)
+
+    bound = run("get_user_phone.py", {"mobile": mobile, "code": code}, "verify")
+    assert bound["success"] and bound["bound"]
+    assert run("get_user_phone.py", {})["phone"] == mobile
+    login = {"login_url": "https://example.invalid/", "mobile": mobile}
+    # 主动留空外部凭据，仅当本人校验通过才会走到登录配置检查，不发请求。
+    matched = run("delegate_login.py", login)
+    assert "缺少 AGENT_TOKEN" in matched["error"]
+    rejected = run("delegate_login.py", dict(login, mobile="13800138000"))
+    assert not rejected["success"] and "不一致" in rejected["error"]
+
+
 def test_db_defined_agent_loads_template_and_env(seeded_db, pg_dsn):
     """回归场景：DB 自定义智能体 + APP_ID 环境变量齐备 -> configured=true
 

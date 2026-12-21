@@ -52,6 +52,9 @@ class CreateDefinitionRequest(BaseModel):
     recap: Optional[Dict[str, Any]] = None
     chat_toolbar: Optional[List[str]] = None
     upload_accept: Optional[str] = None
+    # 身份模式（assignee_proxy=代理归属员工 / visitor_self=访客本人）。
+    # 未传时按已勾选技能的 SKILL.md 声明定版；与技能声明冲突的显式值被拒绝
+    identity_mode: Optional[str] = None
     commit_message: str = "初始版本"
 
 
@@ -78,6 +81,8 @@ class UpdateDefinitionRequest(BaseModel):
     recap: Optional[Dict[str, Any]] = None
     chat_toolbar: Optional[List[str]] = None
     upload_accept: Optional[str] = None
+    # 身份模式：显式传 null = 清除（恢复按技能声明自动推导）
+    identity_mode: Optional[str] = None
     status: Optional[str] = None
 
 
@@ -150,6 +155,56 @@ def _validate_recap_config(recap: Optional[Dict[str, Any]]) -> None:
             )
 
 
+def _validate_identity_mode(
+    skills: Optional[Dict[str, Any]],
+    explicit_mode: Optional[str],
+    explicit_provided: bool,
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """校验并定版数字员工身份模式（identity_mode）。
+
+    规则：
+    - 多个技能声明了不同身份模式 → 拒绝保存（语义冲突无法裁决）
+    - 技能有唯一声明时以声明为准；显式传入不一致值 → 拒绝
+    - 无声明时管理员可显式指定任意合法值；显式 null = 清除（恢复自动）
+    - 未显式传入且技能有声明 → 随技能变更自动定版；两者皆无 → 不改（返回 _NO_CHANGE）
+
+    Returns:
+        (定版模式或 _NO_CHANGE, 错误信息, 涉及技能名串)
+    """
+    from src.services.subagent_identity import normalize_identity_mode
+
+    declared, conflicting = SubagentDefinitionService.resolve_declared_identity_mode(skills)
+    if conflicting:
+        return None, (
+            "已勾选技能的身份模式声明冲突，请调整技能组合后保存: "
+            + ", ".join(conflicting)
+        ), ", ".join(conflicting)
+
+    if explicit_provided:
+        if explicit_mode is None:
+            return None, None, None  # 显式清除 → 恢复自动推导
+        normalized = normalize_identity_mode(explicit_mode)
+        if not normalized:
+            return None, (
+                f"identity_mode 值非法: {explicit_mode}，"
+                "有效值 assignee_proxy / visitor_self"
+            ), None
+        if declared and normalized != declared:
+            return None, (
+                f"identity_mode={normalized} 与已勾选技能的声明 {declared} 冲突，"
+                "该技能组合下不可修改"
+            ), None
+        return normalized, None, None
+
+    # 未显式传入：技能有唯一声明则随技能变更自动定版，否则不改
+    if declared:
+        return declared, None, None
+    return _NO_CHANGE, None, None
+
+
+_NO_CHANGE = object()
+
+
 def _require_admin(request: Request):
     """平台管理员权限校验"""
     auth_header = request.headers.get("Authorization", "")
@@ -210,6 +265,13 @@ async def create_definition(request: Request, body: CreateDefinitionRequest):
             body.tools, body.skills, body.recap,
         )
 
+        # 身份模式定版：按技能声明自动定版 / 校验显式传入值
+        identity_mode, mode_err, _ = _validate_identity_mode(
+            body.skills, body.identity_mode, "identity_mode" in body.model_fields_set,
+        )
+        if mode_err:
+            return _error(mode_err)
+
         result = SubagentDefinitionService.create_definition(
             agent_id=body.agent_id,
             name=body.name,
@@ -234,6 +296,7 @@ async def create_definition(request: Request, body: CreateDefinitionRequest):
             recap=recap,
             chat_toolbar=body.chat_toolbar,
             upload_accept=body.upload_accept,
+            identity_mode=None if identity_mode is _NO_CHANGE else identity_mode,
             created_by=admin.get("user_id"),
             commit_message=body.commit_message,
         )
@@ -443,6 +506,29 @@ async def update_definition(request: Request, agent_id: str, body: UpdateDefinit
             if auto_completed:
                 updates["tools"] = new_tools
                 updates["recap"] = new_recap
+
+        # 身份模式定版：skills 变更时随声明自动定版；显式传入时校验一致性
+        if "skills" in updates or "identity_mode" in updates:
+            skills_now = updates.get("skills")
+            if "skills" not in updates:
+                current_def = SubagentDefinitionService.get_definition(agent_id) or {}
+                skills_now = current_def.get("skills")
+            mode, mode_err, _ = _validate_identity_mode(
+                skills_now if isinstance(skills_now, dict) else None,
+                updates.get("identity_mode"),
+                "identity_mode" in updates,
+            )
+            if mode_err:
+                return _error(mode_err)
+            if mode is _NO_CHANGE:
+                if "skills" in updates:
+                    # 技能变更后新组合无身份声明：清除旧定版值，恢复运行期自动推导
+                    # （防止曾定版 visitor_self 的定义在移除声明技能后误拒留资/误藏归属字段）
+                    updates["identity_mode"] = None
+                else:
+                    updates.pop("identity_mode", None)
+            else:
+                updates["identity_mode"] = mode
 
         result = SubagentDefinitionService.update_definition(
             agent_id=agent_id,
@@ -678,6 +764,7 @@ async def export_definition(request: Request, agent_id: str):
                 "llm_provider": definition.get("llm_provider"),
                 "llm_model_codes": definition.get("llm_model_codes"),
                 "enable_thinking": definition.get("enable_thinking"),
+                "identity_mode": definition.get("identity_mode"),
                 "reply_style": definition.get("reply_style"),
                 "business_pages": definition.get("business_pages"),
                 "knowledge_sources": definition.get("knowledge_sources"),
@@ -874,6 +961,7 @@ async def import_definition(request: Request, body: ImportDefinitionRequest):
                 llm_provider=d.get("llm_provider"),
                 llm_model_codes=d.get("llm_model_codes"),
                 enable_thinking=d.get("enable_thinking"),
+                identity_mode=d.get("identity_mode"),
                 reply_style=d.get("reply_style") or "",
                 business_pages=d.get("business_pages") or [],
                 recap=d.get("recap") or {},

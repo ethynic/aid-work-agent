@@ -21,7 +21,6 @@ PDF 工具是一个综合性的 PDF 处理工具包，遵循 Word 工具的架�
 | `pypdf` | >=4.0.0 | PDF 合并/拆分/旋转/元数据写入（补充操作） |
 | `markdown` | >=3.5.0 | Markdown → HTML 解析（缺失时有轻量 fallback） |
 | `fpdf2` | >=2.8.0 | Markdown/HTML → PDF 纯 Python 生成 |
-| `pandoc` | 系统级安装 | Word 工具的 Markdown → DOCX；PDF 工具不使用 |
 | `PaddleOCR` | 已有工具 | 扫描件 PDF 的 OCR 识别 |
 
 ### 需新增依赖
@@ -587,8 +586,6 @@ self.tool_registry.register(PdfProcessTool())
 # configs/config.yaml
 tools:
   pdf:
-    # Pandoc 路径（复用 Word 工具的查找逻辑）
-    pandoc_path: ""  # 空则自动查找
     # PDF 生成引擎：fpdf2（当前默认）| reportlab（计划增强）
     pdf_engine: "fpdf2"
     # 内置 CSS 样式路径（空则使用默认）
@@ -648,11 +645,9 @@ RUN pip install PyMuPDF4LLM
 
 3. **大文件处理**：PDF 转换可能耗时较长，需要设置合理的超时时间，并在 SSE 流中推送进度。
 
-4. **Pandoc 使用边界**：PDF 工具不使用 Pandoc；Pandoc 仅供 Word 工具的 Markdown → DOCX 功能使用。
+4. **OCR 工具的函数调用**：PDF 工具直接调用 `paddleocr_doc_parsing()` 函数（同步函数），在 async handler 中需使用 `asyncio.to_thread()` 包装。
 
-5. **OCR 工具的函数调用**：PDF 工具直接调用 `paddleocr_doc_parsing()` 函数（同步函数），在 async handler 中需使用 `asyncio.to_thread()` 包装。
-
-6. **临时文件清理**：PDF 生成过程中会产生临时文件，需要在异常情况下确保清理。
+5. **临时文件清理**：PDF 生成过程中会产生临时文件，需要在异常情况下确保清理。
 
 ---
 

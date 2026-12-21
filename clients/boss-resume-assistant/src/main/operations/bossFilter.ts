@@ -4,6 +4,7 @@
  * 推荐牛人页筛选面板：设置经验/学历/薪资（替换语义，先清除再选）或一键清空。
  * 全部走 Win32 真实鼠标通道；写动作，徽章计数校验通过才算成功。
  */
+import { ensureExpectedCity } from '../boss/CityFilter.js'
 import { randomUUID } from 'node:crypto'
 import { FilterSetter, FilterSetError, FilterPostconditionError, FILTER_SNAPSHOT_OPTIONS, type FilterSpec, type FilterPostcondition } from '../boss/FilterSetter.js'
 import { WinClickError } from '../input/WinMouseClicker.js'
@@ -251,9 +252,11 @@ export function createBossFilterOperation(
           retainedExecution = execution
           const goal = `设置候选人筛选条件：${JSON.stringify(cleaned).slice(0, 850)}`
           const expected = '筛选面板已关闭；实际筛选按钮数字等于已应用条件数，选中条件与请求匹配'
+          const click = trackedClick(session.click, execution)
           const setter = new FilterSetter({
             snapshot: () => session.snapshot(FILTER_SNAPSHOT_OPTIONS),
-            click: trackedClick(session.click, execution),
+            click,
+            ensureCity: initial => ensureExpectedCity({ ...session, click, signal: ctx.signal }, undefined, { initial }),
             signal: ctx.signal,
             // 性能埋点：固定 sleep 与关键阶段耗时进 collector（只记名称与毫秒）
             sleep: (ms) => perf.time(`sleep:${ms}`, () => new Promise<void>((r) => setTimeout(r, ms))),

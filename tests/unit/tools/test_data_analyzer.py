@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from unittest.mock import patch
 
+from src.services.data_analysis.db_connector import TableLoadResult
 from src.tools.data_analysis.data_analyzer import (
     AGG_FUNC_WHITELIST,
     CHART_THEMES,
@@ -141,17 +142,27 @@ class TestLoadTable:
 
     @pytest.mark.asyncio
     async def test_load_database_missing_params_raises(self, analyzer):
-        """数据库加载缺少 connector_id 必须显式抛异常"""
-        with pytest.raises(ValueError, match="源数据不存在或无法读取"):
+        """数据库加载缺少 connector_id 必须显式抛异常。
+        Phase 2（§5.5）：database source 的加载失败统一为 DatabaseTableLoadError
+        （非连接类，触发本次分析整体失败），不再折叠成「源数据不存在」的 ValueError"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        with pytest.raises(DatabaseTableLoadError) as exc_info:
             await analyzer.load_table({
-                "table_id": "db1",
+                "table_id": "db1", "table_name": "缺配置的表",
                 "source": {"type": "database"},
             })
+        assert exc_info.value.connection_failure is False
+        assert exc_info.value.table_name == "缺配置的表"
         assert "db1" not in analyzer._tables
 
     @pytest.mark.asyncio
     async def test_load_database_connector_tenant_mismatch_raises(self):
-        """连接器租户 ≠ 表来源租户（owner_tenant_id）→ 显式拒绝，不折叠成源数据不存在"""
+        """连接器租户 ≠ 表来源租户（owner_tenant_id）→ 显式拒绝。
+        Phase 2（§5.5）：拒绝也统一为 DatabaseTableLoadError（非连接类，固定文案
+        不外泄校验细节），拒绝原因进日志。"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
         class _Cur:
             def execute(self, sql, params=None):
                 assert "WHERE id = %s AND tenant_id = %s" in sql
@@ -172,15 +183,17 @@ class TestLoadTable:
 
         analyzer = DataAnalyzer(session_id="s")
         with patch("src.db.database.get_db_connection", return_value=_Conn()):
-            with pytest.raises(ValueError, match="来源租户与连接器"):
+            with pytest.raises(DatabaseTableLoadError) as exc_info:
                 await analyzer.load_table({
-                    "table_id": "db1",
+                    "table_id": "db1", "table_name": "跨租户表",
                     "source": {
                         "type": "database", "connector_id": "c1",
                         "db_table_name": "orders",
                         "owner_tenant_id": "t_src",
                     },
                 })
+        assert exc_info.value.connection_failure is False
+        assert exc_info.value.table_name == "跨租户表"
         assert "db1" not in analyzer._tables
 
     @pytest.mark.asyncio
@@ -214,7 +227,8 @@ class TestLoadTable:
         df = pd.DataFrame({"a": [1, 2]})
         with patch("src.db.database.get_db_connection", return_value=_Conn()), \
              patch("src.services.data_analysis.database_source.decrypt_password", return_value="pw"), \
-             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table", return_value=(df, False)):
+             patch("src.services.data_analysis.db_connector.DatabaseConnector.load_table",
+                   return_value=TableLoadResult(frame=df)):
             table_id = await analyzer.load_table({
                 "table_id": "db1",
                 "source": {
@@ -280,12 +294,14 @@ class TestLoadTableDatetimePreservation:
     @pytest.mark.asyncio
     async def test_load_database_preserves_datetime_column(self, analyzer, monkeypatch):
         """模拟 pd.read_sql 结果：datetime64 列含 NaT，读回仍非空且为 datetime"""
+        from src.services.data_analysis.db_connector import TableLoadResult
+        from src.tools.data_analysis.data_analyzer import _DatabaseLoadOutcome
 
-        async def fake_load_database(source):
-            return pd.DataFrame({
+        async def fake_load_database(source, state_stem):
+            return _DatabaseLoadOutcome(result=TableLoadResult(frame=pd.DataFrame({
                 "订单号": ["A", "B", "C"],
                 "下单时间": pd.to_datetime(["2024-01-01 09:00:00", None, "2024-03-15 18:30:00"]),
-            }), False
+            })))
 
         monkeypatch.setattr(analyzer, "_load_database", fake_load_database)
         tid = await analyzer.load_table({
@@ -1709,3 +1725,289 @@ class TestDescribe:
     def test_describe_missing_source(self, analyzer):
         with pytest.raises(ValueError, match="数据源不存在"):
             analyzer.describe(source="not_exist")
+
+
+# ==================== Phase 2（数据分析大表）：事件循环隔离 / 加载失败分类 / 清理 ====================
+
+
+class TestLoadTableOffEventLoop:
+    """§5.2：load_table 的文件读取、清洗与状态落盘都必须在工作线程执行，
+    事件循环线程只做编排（Runner 1 核 + 看门狗 15 秒，同步清洗曾致中断事故）。"""
+
+    @pytest.mark.asyncio
+    async def test_load_table_database_clean_and_write_off_loop(self, analyzer, monkeypatch):
+        """数据库来源：clean_dataframe 与 _write_state 所在线程 ≠ 事件循环线程"""
+        import threading
+
+        df = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
+        monkeypatch.setattr(
+            "src.services.data_analysis.db_connector.DatabaseConnector.load_table",
+            lambda self, config, table_name, **kwargs: TableLoadResult(frame=df),
+        )
+        idents = {}
+
+        def fake_clean(frame):
+            idents["clean"] = threading.get_ident()
+            return frame, {}
+
+        def fake_write_state(self, frame, stem):
+            idents["write"] = threading.get_ident()
+            return f"/tmp/fake_state_{stem}"
+
+        monkeypatch.setattr("src.services.data_analysis.value_cleaner.clean_dataframe", fake_clean)
+        monkeypatch.setattr(DataAnalyzer, "_write_state", fake_write_state)
+        monkeypatch.setattr("src.services.data_analysis.database_source.decrypt_password",
+                            lambda value: "pw")
+
+        connector_row = {
+            "name": "销售库", "db_type": "postgresql", "host": "h", "port": 5432,
+            "database_name": "db", "username": "u", "password_encrypted": "x",
+        }
+
+        class _Cur:
+            def execute(self, sql, params=None):
+                pass
+
+            def fetchone(self):
+                return dict(connector_row)
+
+        class _Conn:
+            def cursor(self, *a, **k):
+                return _Cur()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        main_ident = threading.get_ident()
+        with patch("src.db.database.get_db_connection", return_value=_Conn()):
+            await analyzer.load_table({
+                "table_id": "db1",
+                "source": {"type": "database", "connector_id": "c1",
+                           "db_table_name": "orders", "owner_tenant_id": "t1"},
+            })
+        assert idents["clean"] != main_ident
+        assert idents["write"] != main_ident
+
+    @pytest.mark.asyncio
+    async def test_load_table_file_clean_and_write_off_loop(self, analyzer, tmp_path, monkeypatch):
+        """文件来源：clean_dataframe 与 _write_state 所在线程 ≠ 事件循环线程"""
+        import threading
+
+        csv_path = str(tmp_path / "inv.csv")
+        pd.DataFrame({"sku": ["A", "B"], "qty": [1, 2]}).to_csv(csv_path, index=False)
+        idents = {}
+
+        def fake_clean(frame):
+            idents["clean"] = threading.get_ident()
+            return frame, {}
+
+        def fake_write_state(self, frame, stem):
+            idents["write"] = threading.get_ident()
+            return f"/tmp/fake_state_{stem}"
+
+        monkeypatch.setattr("src.services.data_analysis.value_cleaner.clean_dataframe", fake_clean)
+        monkeypatch.setattr(DataAnalyzer, "_write_state", fake_write_state)
+
+        main_ident = threading.get_ident()
+        await analyzer.load_table({
+            "table_id": "f1",
+            "source": {"type": "excel", "file_path": csv_path},
+        })
+        assert idents["clean"] != main_ident
+        assert idents["write"] != main_ident
+
+
+class TestDatabaseLoadFailureClassification:
+    """§5.5：数据库表加载失败按连接类/非连接类抛 DatabaseTableLoadError，
+    不再折叠成 (None, False) 静默失败；文案固定、不带主机/账号/原始异常。"""
+
+    def _connector_row(self):
+        return {
+            "name": "销售库", "db_type": "postgresql", "host": "h", "port": 5432,
+            "database_name": "db", "username": "u", "password_encrypted": "x",
+        }
+
+    def _fake_conn(self):
+        row = self._connector_row()
+
+        class _Cur:
+            def execute(self, sql, params=None):
+                assert "name" in sql  # 连接器显示名称进入查询（多数据源文案用）
+
+            def fetchone(self):
+                return dict(row)
+
+        class _Conn:
+            def cursor(self, *a, **k):
+                return _Cur()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return _Conn()
+
+    def _patch_connector(self, monkeypatch, raiser):
+        monkeypatch.setattr(
+            "src.services.data_analysis.db_connector.DatabaseConnector.load_table",
+            lambda self, config, table_name, **kwargs: raiser(),
+        )
+
+    @pytest.mark.asyncio
+    async def test_connection_error_raises_connection_class(self, analyzer, monkeypatch):
+        """OperationalError（建连失败）→ 连接类；单数据源文案不带名称，多数据源带名称"""
+        from sqlalchemy.exc import OperationalError
+
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        self._patch_connector(
+            monkeypatch,
+            lambda: (_ for _ in ()).throw(OperationalError("conn", {}, "connection refused")),
+        )
+
+        with patch("src.db.database.get_db_connection", return_value=self._fake_conn()), \
+                patch("src.services.data_analysis.database_source.decrypt_password",
+                      return_value="pw"):
+            with pytest.raises(DatabaseTableLoadError) as exc_info:
+                await analyzer.load_table({
+                    "table_id": "db1", "table_name": "订单表",
+                    "source": {"type": "database", "connector_id": "c1",
+                               "db_table_name": "orders", "owner_tenant_id": "t1"},
+                })
+        exc = exc_info.value
+        assert exc.connection_failure is True
+        assert exc.source_name == "销售库"
+        # 单数据源：固定文案不带名称；不暴露主机/账号/原始异常
+        assert exc.user_message(1) == "数据库无法连接，暂时无法分析"
+        assert exc.user_message(2) == "数据库无法连接（数据源：销售库），暂时无法分析"
+        assert "connection refused" not in exc.user_message(2)
+
+    @pytest.mark.asyncio
+    async def test_programming_error_raises_table_class(self, analyzer, monkeypatch):
+        """ProgrammingError（表被删除/权限不足）→ 非连接类，文案固定为表无法读取"""
+        from sqlalchemy.exc import ProgrammingError
+
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        self._patch_connector(
+            monkeypatch,
+            lambda: (_ for _ in ()).throw(
+                ProgrammingError("stmt", {}, 'relation "orders" does not exist')),
+        )
+
+        with patch("src.db.database.get_db_connection", return_value=self._fake_conn()), \
+                patch("src.services.data_analysis.database_source.decrypt_password",
+                      return_value="pw"):
+            with pytest.raises(DatabaseTableLoadError) as exc_info:
+                await analyzer.load_table({
+                    "table_id": "db1", "table_name": "订单表",
+                    "source": {"type": "database", "connector_id": "c1",
+                               "db_table_name": "orders", "owner_tenant_id": "t1"},
+                })
+        exc = exc_info.value
+        assert exc.connection_failure is False
+        assert exc.table_name == "订单表"
+        assert exc.user_message(1) == "数据表「订单表」无法读取，暂时无法分析"
+        assert "does not exist" not in exc.user_message(1)
+
+    @pytest.mark.asyncio
+    async def test_missing_connector_id_raises_table_class(self, analyzer):
+        """database source 缺 connector_id：不再静默 (None, False)，按非连接类失败"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        with pytest.raises(DatabaseTableLoadError) as exc_info:
+            await analyzer.load_table({
+                "table_id": "db_bad", "table_name": "坏表",
+                "source": {"type": "database"},
+            })
+        assert exc_info.value.connection_failure is False
+        assert exc_info.value.user_message(1) == "数据表「坏表」无法读取，暂时无法分析"
+
+    def test_database_source_count_dedupes_connectors(self):
+        """失败文案的名称触发条件：按 connector_id 去重统计涉及的数据源数"""
+        from src.tools.data_analysis.data_analyzer import database_source_count
+        metas = [
+            {"source": {"type": "database", "connector_id": "c1"}},
+            {"source": {"type": "database", "connector_id": "c1"}},
+            {"source": {"type": "database", "connector_id": "c2"}},
+            {"source": {"type": "excel", "file_path": "a.xlsx"}},
+            {"table_id": "no_source"},
+        ]
+        assert database_source_count(metas) == 2
+
+
+class TestStateDirCleanup:
+    """§5.10：状态目录在分析结束后删除；租户 temp 顺带清理 1 天残留目录
+    与 7 天过期产物 CSV。"""
+
+    def test_cleanup_state_dir_removes_directory(self, analyzer):
+        analyzer._write_state(pd.DataFrame({"a": [1]}), "table_x")
+        assert os.path.exists(analyzer.state_dir)
+        analyzer.cleanup_state_dir()
+        assert not os.path.exists(analyzer.state_dir)
+
+    def test_cleanup_state_dir_workspace_mode_keeps_workspace(self, tmp_path):
+        """skill_workdir 模式：只删 analysis_vars 子目录，workspace 其余内容不动"""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "keep.txt").write_text("data", encoding="utf-8")
+        analyzer = DataAnalyzer(session_id="s", workspace_dir=str(workspace))
+        analyzer._write_state(pd.DataFrame({"a": [1]}), "table_x")
+        analyzer.cleanup_state_dir()
+        assert not os.path.exists(analyzer.state_dir)
+        assert (workspace / "keep.txt").exists()
+
+    def test_cleanup_state_dir_missing_is_ok(self, analyzer):
+        analyzer.cleanup_state_dir()
+        analyzer.cleanup_state_dir()  # 重复清理不抛错（并发清理容忍）
+
+    def test_cleanup_tenant_temp_removes_stale_only(self, tmp_path):
+        import time as _time
+
+        # 顺带清理只在有租户上下文时执行
+        analyzer = DataAnalyzer(session_id="s", tenant_id="t1")
+        temp_dir = analyzer.data_output_dir
+        os.makedirs(temp_dir, exist_ok=True)
+        old_dir = os.path.join(temp_dir, "analysis_vars_deadbeef")
+        new_dir = os.path.join(temp_dir, "analysis_vars_fresh")
+        os.makedirs(old_dir)
+        os.makedirs(new_dir)
+        old_csv = os.path.join(temp_dir, "analysis_output_a.csv")
+        new_csv = os.path.join(temp_dir, "analysis_output_b.csv")
+        open(old_csv, "w").close()
+        open(new_csv, "w").close()
+        keep_txt = os.path.join(temp_dir, "analysis_registry_sess.json")
+        open(keep_txt, "w").close()
+        stale = _time.time() - 2 * 24 * 3600
+        ancient = _time.time() - 8 * 24 * 3600
+        os.utime(old_dir, (stale, stale))
+        os.utime(old_csv, (ancient, ancient))
+
+        analyzer.cleanup_tenant_temp()
+
+        assert not os.path.exists(old_dir)   # >1 天的 analysis_vars_* 删除
+        assert os.path.exists(new_dir)       # 新目录保留
+        assert not os.path.exists(old_csv)   # >7 天的产物 CSV 删除
+        assert os.path.exists(new_csv)       # 新产物保留
+        assert os.path.exists(keep_txt)      # 非目标文件不动
+
+    def test_cleanup_tenant_temp_without_tenant_skips(self):
+        analyzer = DataAnalyzer(session_id="s")  # tenant_id 为空
+        temp_dir = analyzer.data_output_dir
+        os.makedirs(temp_dir, exist_ok=True)
+        stale_dir = os.path.join(temp_dir, "analysis_vars_old")
+        os.makedirs(stale_dir)
+        analyzer.cleanup_tenant_temp()
+        assert os.path.exists(stale_dir)  # 无租户上下文不清理
+
+    def test_cleanup_tenant_temp_swallows_list_errors(self, analyzer, monkeypatch):
+        def boom(path):
+            raise RuntimeError("fs broken")
+
+        monkeypatch.setattr(os, "listdir", boom)
+        analyzer.cleanup_tenant_temp()  # 清理异常不影响分析（只写日志）

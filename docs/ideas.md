@@ -20,23 +20,30 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261216-2212 | Embedding 模型迁移（v3 → qwen3.7-text-embedding） | 📋 待开发（设计完成待评审） | 存量 6.7M token 重嵌入约 3.3 元定案全量重嵌入；阶段 0 需真机验证老 SDK 入口兼容性，硬前置还有 token_cost_prices 单价行。 | [设计](system/knowledge-base/embedding-model-qwen37-migration-design.md) | — |
 | 20261113-1600 | 测试套件提速（Runtime/CLI/BOSS TS 三包） | 🔧 部分完成（整改完成待 CR） | 挂死 2 文件修复、5 项确定性红+2 项摇摆闭环、boss 全量 14s 全绿、去强制重建；余项留档。 | — | [计划](plans/plan-test-suite-speedup.md) |
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
 | 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
+| 20261221-1130 | 实发形态重放修复跨轮前缀缓存失配 | 🔧 已完成开发（待部署验证） | 2026-12-21 指纹插桩定位实锤：时间戳前缀（48 字符）+ prompt_augmentations 不落库致每轮重建前缀失配（企微代理会话轮首 71~91%，叠加服务端 0% 命中单笔 13~16 积分）；wire 形态存主 user 消息 metadata + 重建重放 + P0-3 标记豁免，27 单测绿。 | [排查手册 §7](incidents/llm-prefix-cache-mismatch-credit-investigation-20261217.md) | — |
 
 ## 系统功能
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261214-1654 | 知识库大表格上传分流闸门（结构化表走数据表注册） | 📋 待开发（讨论稿待决策） | table 型大 sheet 不做全量行级嵌入，按租户数据分析能力三档分流（schema 注册/知情确认/现状链路），token 消耗 850 万→几百。 | [设计](system/knowledge-base/excel-large-table-routing-gate-design.md) | — |
 | 20261209-1600 | 智能体职责边界规则（平台层统一注入） | ✅ 已完成开发（待部署） | 正向白名单收口替代不可穷尽的负面清单：`_build_scope_rule` 与语言规则同位注入，全智能体（master/文件版/DB 自定义）零配置生效，scope 取各智能体 description；含批量遍历知识库禁令与数据分析等固有业务流程豁免；14+123 单测绿。 | [设计](system/agent-scope-rule-design.md) | — |
 | 20261203-1520 | 密码管理去短信依赖（管理员重置） | 🔧 部分完成 | 第一层管理员重置已实现（临时密码+首登强制改密+登录态改密页），渠道重置链接/扫码免密登录为后续阶段。 | — | — |
+| 20261201-2326 | Runner 技能子进程文档归属 | 📋 待开发 | 纯文件命令需继承可信调用身份，并保持免连数据库。 | [问题与约束](plans/plan-runner-skill-child-document-identity.md#问题与约束) | [计划](plans/plan-runner-skill-child-document-identity.md) |
+| 20261130-word-docx-service | Word DOCX 样版复刻服务 | 🔧 部分完成 | 工具与现用复刻技能并存复审通过，候选技能待业务样版和渠道验收。 | [设计](tools/word/word_tool_design.md#12-docx-样版复刻服务) | [计划](plans/plan-word-docx-service.md) |
 | 20261123-2314 | Runtime 桌面实时画面（网页远程查看） | 🔧 部分完成 | agent2 STUN 已独立配置，发布预检查通过。 | [设计](system/runtime-screen-stream-design.md) / [调研](research/runtime-screen-stream-feasibility-research.md) / [原型](design/prototypes/runtime-screen-stream-prototype.html) | [计划](plans/plan-runtime-screen-stream.md) |
+| 20261213-2120 | 企微桌面驱动复用与 Node 迁移 | 🔧 部分完成 | 已复用发送进程并补齐共享短文本能力，待分步切换 Node。 | [设计](design/wecom/wecom-cli-design.md#p53-桌面驱动复用与-node-迁移) | [计划](plans/plan-wecom-proxy-event-driven.md#p53-桌面驱动复用与-node-迁移) |
 | 20261129-1843 | AID Remote Runtime 2.0.0 | 🔧 部分完成 | Runtime 2.0.10 已验包，企微固定签名目录已验证。 | [设计](system/runtime-plugin-host-architecture-design.md#17-runtime-200-客户端与桌面实时画面2026-11-29) / [原型](prototypes/runtime-console/index.html) | [计划](plans/plan-runtime-console-updates.md) |
 | 20261118-1130 | 教程文档中心 | 🔧 部分完成（待页面冒烟验收） | 开发阶段已完成，Portal 登录后的页面冒烟待验。 | [设计](design/guides-center/guides-center-design.md) | — |
 | 20261110-2032 | 技能目录重复注入去重 | ✅ 已完成开发（已合并 master，模型选型待真机观察） | use_skill 工具 schema 去名单只留使用规则，名单唯一保留系统提示；独立测试回归+CR 通过。模型选型行为待真机观察。master 专属子智能体目录重复不在本轮。 | — | [计划](plans/plan-skill-catalog-injection-dedup.md) |
 | 20261110-2201 | 系统健康真实模型错误率 | 📋 待规划 | 模型网关侧 LLM 调用失败率统计（KeyPool/CircuitBreaker 补失败计数），发现「限流被重试兜住、对话未失败」隐患；替代已删除的同源重复行（2026-11-10） | — | — |
 | 20261113-1000 | Runner 重工具服务化 | 🔧 部分完成（B1 压测达标，验收修复已部署 agent2） | 2026-11-14 真机压测：23 并发混合负载全过（排队 p95 12.9s、DB 34、看门狗零误杀、busy/allowlist/认证/计费扫描达标）；F1 重放接管/F3 取消传播/F4 guard 脚本已修并部署 agent2（f45016ca）、F2 heavy 内存已调 2g、F5 口径登记；B2（analyze_data 远程派发）、验收 7 四工具本地全链路回归、验收 11 真实模板端到端待办。 | [设计](system/runner-heavy-tool-service-design.md) | — |
 | 20261020-recruiting-error-perf | 招聘链路单点错误治理与 Win32 输入性能修复 | 🔧 部分完成 | 单份跳过+多轮CR+读取链路PS全迁Node完成（双通道对照验证），Phase 6 真机观察待做 | [复盘](incidents/recruiting-runtime-filter-timeout-and-resume-blocked-20261020.md) | [计划](plans/plan-recruiting-error-containment-and-input-performance.md) |
+| 20261211-1730 | 知识库大 Excel 上传内存放大审计与优化 | 🔧 部分完成（P0 已部署诺度；A 并发嵌入 + B 异步上传已实现待部署） | 诺度 4.78MB xlsx（561 万字符/40251 chunks）两次 memcg OOM + 重复入库重复计费；P0（numpy 向量 165MB + 准入闸门）已部署诺度复测通过（峰值 990MB 零 OOM，但总耗时 31.5min 仍超 nginx 1800s）；第二轮 A（embed_batch 并发 4 路嵌入 22min→~6min）+ B（上传秒回入队 knowledge_ingest_tasks + 后台调度器并发闸门 1 + md5 判重 + 前端轮询状态）已实现，单测+隔离库集成+i18n+构建全绿。剩余：落库 9.3min 优化（pgvector HNSW 批量）、解析驻留削减。 | [审计与方案](system/knowledge-base/excel-large-upload-memory-audit.md) | — |
 | 20261020-1223 | 腾讯文档知识库导入 | ✅ 已完成开发（待生产部署） | 2026-12-03 真机验收全通（双路径入库）；12-04 扩展支持表格（sheet）与 PDF 类型：原格式导出 XLSX/PDF 复用既有解析入库，sheet 导出实际格式待真机确认。 12-04 增加批次级「保留 Word 原件」开关（tdoc_import_batches.keep_original）：tree 路径在线文档额外导出 DOCX 登记 metadata.original_file，文档列表「下载原件」；12-04 二次导入沿用旧文档现有栏目，不再重置回默认分类。 | — | [计划](plans/plan-tencent-docs-knowledge-import.md) |
 | 20261204-1400 | 乐享知识库导入 | 🔧 部分完成（待部署联调） | Phase 1 已合并 master 7b1870cb：租户级 AK/SK + page/file 导入 + 树浏览，97 单测绿、CR P0/P1/P2 已修；遗留 content 响应形态待真机确认。 | — | [计划](plans/plan-lexiang-kb-import.md) |
 | 20261130-1031 | 金山文档知识库导入（Phase 2A kdocs / 2B WPS365） | 📋 方案已定 | 两体系调研核对完毕（ext/kdocs-integration/ 快照可溯源）；先 kdocs 个人版（复用腾讯沉淀，刷新即失效需 single-flight）后 WPS365；服务商/应用审核为最长前置待发起。 | — | [计划](plans/plan-kdocs-knowledge-import.md) |
@@ -68,7 +75,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261203-1224 | 企微当前会话只读探测实验 | 🔧 部分完成（已归档待启用） | 保留驱动、测试和接线补丁，正式 CLI 与安装包不含实验入口。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
+| 20261209-1158 | 数据分析支持百万行数据库表 | 🔧 部分完成 | 清洗快速路径、执行框架、大表取数、缓存与关联已完成，集成验收中。 | [设计](system/design-data-analysis-large-table-design.md) | — |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
 | 20261203-1130 | 企微自动聊天停住（Halt）全量自动检测与恢复 | 🔧 部分完成（待真机验收） | 运行中会话自动复检恢复，历史停止任务启动后续跑，页面提供恢复指引。 | [设计](design/wecom/wecom-proxy-halt-recovery-design.md) | [计划](plans/plan-wecom-proxy-halt-recovery.md) |
@@ -84,10 +91,12 @@
 
 ## 渠道集成
 
-> 本区覆盖企业微信（客服 wecom_kf / 应用）、钉钉、飞书渠道接入。
+> 本区覆盖企业微信（客服 wecom_kf / 应用）、钉钉、飞书、个人微信 RPA（wechat_rpa）渠道接入。
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261216-1130 | wechat_rpa 微信渠道（个人微信 RPA） | 📋 待开发（设计待评审） | 连接器（wechat_rpa_connector，顶层独立目录）+ 渠道适配器双组件接入个人微信：群/单聊监控、触发判定、知识库回答、计费审计与风控限频；Phase 1 仅触发式回复，主动发消息分档灰度。 | [设计](weixin/wechat-rpa-channel-design.md) | — |
+| 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（78327ef4 + web_c hint 口径对齐，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故；web_c 按指南核对前提并统一留资归属 hint。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
 | 20261106-1145 | wecom_kf 人工超时智能体接管 | 📋 待开发（设计待评审） | 转人工后人工超时限无发言且客户来新消息时，自动结束人工会话切回智能体接待（企业微信状态图 3 只能转 4，无热切换）；含 reason 白名单豁免、接管标记与审计字段、配置字段及前端表单。 | [设计](channel/wecom_kf/wecom_kf_design.md)（§十五） | — |
 | 20261109-2203 | 三渠道入站文件消息支持（飞书/钉钉/企微应用） | 💡 灵感 | 非图片文件输出侧三渠道已具备（textcard/文件消息直发），输入侧缺文件消息分支；机制与图片分支同构（媒体模块已有下载接口），有实际需求时按图片模式补齐。 | — | — |
 | 20261018-0930 | 微信侧大文件交付 OSS 化（>=20MB iOS 下载卡死） | 📋 待开发（讨论稿待决策） | ≤20MB 已走 file 消息直发（d8c18929）；>=20MB 仍卡死，方案为交付文件迁腾讯云 COS + 标准->归档分层 + 按次转积分，含 cp 复制改引用、知识库原始文件是否同迁等待决策点。 | [讨论稿](plans/plan-wecom-large-file-oss-delivery.md) | — |

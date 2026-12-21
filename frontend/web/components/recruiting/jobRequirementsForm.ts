@@ -7,7 +7,7 @@ export const DEFAULT_REQUIREMENT_OPTIONS: JobRequirementOptions = {
   salary: ['3-5K', '5-10K', '10-15K', '15-25K', '25-50K', '50K以上'],
   job_statuses: ['离职-随时到岗', '在职-暂不考虑', '在职-考虑机会', '在职-月内到岗'],
   vip_filters: {
-    activity: ['刚刚活跃', '今日活跃', '3日内活跃', '本周活跃', '本月活跃'],
+    activity: ['在线', '刚刚活跃', '今日活跃', '3日内活跃', '本周活跃', '本月活跃'],
     gender: ['男', '女'], not_viewed: ['近14天没有'], not_exchanged: ['近一个月没有'],
     schools: ['985', '211', '双一流院校', '留学', '公办本科', 'QS 100', 'QS 500'],
     job_hopping: ['5年少于3份', '平均每份工作大于1年'],
@@ -25,7 +25,7 @@ export interface RequirementsFormState {
   salary_max: string
   age_min: string
   age_max: string
-  activity: string
+  activity: string[]
   gender: string
   not_viewed: string
   not_exchanged: string
@@ -50,6 +50,10 @@ export function parseLegacySalary(salary?: string | null): JobRequirements['sala
   return undefined
 }
 
+function activityValues(value: JobVipFilters['activity']): string[] {
+  return Array.isArray(value) ? [...value] : value && value !== '不限' ? [value] : []
+}
+
 export function requirementsToForm(reqs: JobRequirements = {}): RequirementsFormState {
   const vip = reqs.vip_filters || {}
   const salary = reqs.salary_range || parseLegacySalary(reqs.salary)
@@ -60,7 +64,7 @@ export function requirementsToForm(reqs: JobRequirements = {}): RequirementsForm
     salary_legacy: reqs.salary || '', salary_min: salary?.min == null ? '' : String(salary.min),
     salary_max: salary?.max == null ? '' : String(salary.max),
     age_min: vip.age?.min == null ? '' : String(vip.age.min), age_max: vip.age?.max == null ? '' : String(vip.age.max),
-    activity: vip.activity || '', gender: vip.gender || '', not_viewed: vip.not_viewed || '',
+    activity: activityValues(vip.activity), gender: vip.gender || '', not_viewed: vip.not_viewed || '',
     not_exchanged: vip.not_exchanged || '', schools: [...(vip.schools || [])],
     first_degree_only: !!vip.first_degree_only, job_hopping: vip.job_hopping || '',
     boss_keywords: [...(vip.boss_keywords || [])], keywords: (reqs.keywords || []).join(', '),
@@ -100,10 +104,10 @@ export function buildRequirements(form: RequirementsFormState): JobRequirements 
   const vip: JobVipFilters = {}
   const age = readRange(form.age_min, form.age_max, true)
   if (age) vip.age = { ...age, ...(age.max == null ? { max: null } : {}) }
-  for (const key of ['activity', 'gender', 'not_viewed', 'not_exchanged', 'job_hopping'] as const) {
+  for (const key of ['gender', 'not_viewed', 'not_exchanged', 'job_hopping'] as const) {
     if (form[key] && form[key] !== '不限') vip[key] = form[key]
   }
-  for (const key of ['schools', 'boss_keywords'] as const) if (form[key].length) vip[key] = [...form[key]]
+  for (const key of ['activity', 'schools', 'boss_keywords'] as const) if (form[key].length) vip[key] = [...form[key]]
   if (form.first_degree_only) {
     if (!form.schools.length) throw new Error(i18n.global.t('recruiting.job.error.firstDegreeRequiresSchools'))
     vip.first_degree_only = true
@@ -127,9 +131,10 @@ export function requirementGroups(reqs: JobRequirements = {}): { key: 'ordinary'
   if (range) ordinary.push([t('recruiting.job.reqLabel.salary'), range.min != null && range.max != null ? t('recruiting.job.reqValue.salaryRange', { min: range.min, max: range.max }) : range.min != null ? t('recruiting.job.reqValue.salaryAbove', { min: range.min }) : t('recruiting.job.reqValue.salaryBelow', { max: range.max })])
   else if (reqs.salary) ordinary.push([t('recruiting.job.reqLabel.salary'), reqs.salary])
   const vip = reqs.vip_filters || {}
-  if (vip.age) vipEntries.push([t('recruiting.job.reqLabel.age'), t('recruiting.job.reqValue.ageRange', { min: vip.age.min ?? 16, max: vip.age.max ?? t('recruiting.common.unlimited') })])
+  if (vip.age) ordinary.push([t('recruiting.job.reqLabel.age'), t('recruiting.job.reqValue.ageRange', { min: vip.age.min ?? 16, max: vip.age.max ?? t('recruiting.common.unlimited') })])
+  const activity = activityValues(vip.activity)
+  if (activity.length) ordinary.push([t('recruiting.job.reqLabel.activity'), activity.join('、')])
   const labels: Record<string, string> = {
-    activity: 'recruiting.job.reqLabel.activity',
     gender: 'recruiting.job.reqLabel.gender',
     not_viewed: 'recruiting.job.reqLabel.notViewed',
     not_exchanged: 'recruiting.job.reqLabel.notExchanged',

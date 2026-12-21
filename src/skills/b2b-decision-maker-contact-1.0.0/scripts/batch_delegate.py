@@ -76,6 +76,50 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+# ---- 代理出口/反向隧道 tlog（独立落盘 log/temp/websearch-tunnel.log） ----
+# 与 web_search.py 的 websearch-tunnel 主题共用同一文件：本层记批量分片计划
+# 与整批结果（ok/failed/remaining），子进程 web_search.py 记单请求级
+# 代理失败熔断与成功里程碑。同款自落盘实现（独立子进程，不 import
+# src.core.temp_logger），按脚本位置解析项目根，不可写时回落 /tmp。
+_TUNNEL_TOPIC = "websearch-tunnel"
+_tlog_dir = None
+
+
+def _tlog(topic, message, level="INFO"):
+    """独立子进程版 tlog：绝对路径落盘，失败静默（临时日志不影响主流程）。"""
+    global _tlog_dir
+    try:
+        if _tlog_dir is None:
+            candidates = [Path(__file__).resolve().parents[4] / "log" / "temp",
+                          Path("/tmp") / "log" / "temp"]
+            for cand in candidates:
+                try:
+                    cand.mkdir(parents=True, exist_ok=True)
+                    probe = cand / ".tlog_write_probe"
+                    probe.touch()
+                    probe.unlink()
+                    _tlog_dir = cand
+                    break
+                except Exception:  # noqa: BLE001
+                    continue
+        if _tlog_dir is None:
+            return
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} | {level:<8} | {message}\n"
+        with open(_tlog_dir / f"{topic}.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _proxy_label(proxy):
+    """日志展示用代理标识：去 BasicAuth 凭据，仅保留 host:port。"""
+    try:
+        netloc = urlparse(proxy).netloc.rsplit("@", 1)[-1]
+        return netloc or "proxy"
+    except Exception:
+        return "proxy"
+
+
 class ExitPacer:
     """出口级限速：同一代理出口的相邻任务至少间隔 delay 秒再派生。
 
@@ -514,6 +558,9 @@ def main() -> int:
         if args.exit_delay > 0:
             pacing = ExitPacer(args.exit_delay)
         log(f"[批量] 出口分片: {n} 个出口, 出口限速 {args.exit_delay}s")
+        _tlog(_TUNNEL_TOPIC,
+              f"批量分片: tasks={len(tasks)} exits={n} exit_delay={args.exit_delay}s "
+              f"exits={[_proxy_label(p) for p in proxies]}")
 
     deadline = (time.time() + args.max_runtime) if args.max_runtime > 0 else None
 
@@ -603,6 +650,12 @@ def main() -> int:
 
     index_path = out_dir / "index.json"
     index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    _tlog(_TUNNEL_TOPIC,
+          f"批量完成: mode={args.mode} total={len(tasks)} ok={ok_n} "
+          f"failed={len(results) - ok_n} skipped={skipped_n} remaining={remaining} "
+          f"elapsed={index['elapsed_sec']}s",
+          level="INFO" if ok_n else "ERROR")
 
     # stdout 唯一一行：外层智能体只需把这一行贴回，不要把几十份 JSON 灌进上下文。
     # hits/emails/fallback 让「整批成功但零命中」在摘要里一眼可见（v3.3.7）；

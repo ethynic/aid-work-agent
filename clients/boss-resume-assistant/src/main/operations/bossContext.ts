@@ -26,6 +26,7 @@ import {
 import { mapExecutorError } from './errorMapping.js'
 import { attachReceipt1_1, type ReceiptAttachOptions } from './receipt.js'
 import { rememberBrowserTarget, resolveBrowserTarget, targetBindingStale, updateBrowserTarget, type BrowserPageContext } from '../boss/browserTargetBinding.js'
+import { LocalCacheError } from '../boss/cacheDirectory.js'
 import { captureBrowserPageContext, restoreBrowserPageContext, rememberFilterResult } from '../boss/browserPageRecovery.js'
 import { PerfCollector } from '../perf.js'
 
@@ -341,6 +342,7 @@ export async function runBossOperation(
   let ok = false
   let browserTargetRef = ctx.browserTargetRef
   let targetAuthorized = false
+  let bodyStarted = false
   const boundData = (data: Record<string, unknown>): Record<string, unknown> => {
     if (!browserTargetRef) return data
     const result: Record<string, unknown> = { ...data, browser_target_ref: browserTargetRef }
@@ -366,6 +368,7 @@ export async function runBossOperation(
       if (page) await updateBrowserTarget(browserTargetRef, ctx.cdpPort ?? DEFAULT_CDP_PORT, targetId,
         b => ({ ...b, page_context: page }))
     }
+    bodyStarted = true
     const outcome = await perf.time('body', () => body(instrumentSession(session!, perf), tracker, perf))
     const effect = outcome.effect ?? (spec.kind === 'readonly' ? 'none' : writeEffect(true, 'OK', tracker.completed))
     ctx.progress({ stage: 'done', message: outcome.message })
@@ -379,6 +382,8 @@ export async function runBossOperation(
     const mapped = mapExecutorError(err)
     logOpFailure(runId, mapped.code, mapped.message)
     const data: Record<string, unknown> = err instanceof CodedOperationError ? { ...err.data } : {}
+    const bindingFailed = !bodyStarted && err instanceof LocalCacheError
+    if (bindingFailed) data.input_status = 'not_started'
     const facts = data.operation_recovery as Record<string, unknown> | undefined
     const business = facts?.business_effect as { status?: string; completed_count?: number } | undefined
     // Preserve confirmed work when a later preview or close fails.
@@ -386,7 +391,7 @@ export async function runBossOperation(
       && business!.completed_count! > 0 && Array.isArray(data.confirmed_items)
       && data.confirmed_items.length >= business!.completed_count!
     const completed = confirmed ? Math.max(tracker.completed, business!.completed_count!) : tracker.completed
-    const effect = spec.kind === 'readonly' ? 'none' : confirmed && business?.status === 'confirmed'
+    const effect = spec.kind === 'readonly' || bindingFailed ? 'none' : confirmed && business?.status === 'confirmed'
       ? 'partial' : facts?.operation_class === 'external_effect' && business?.status === 'not_started' && completed === 0
         ? 'none' : writeEffect(false, mapped.code, completed)
     if (spec.kind === 'write' && completed > 0) data.completed = completed

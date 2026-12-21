@@ -1472,7 +1472,7 @@ def _default_llm(
             return content, usage
         return content
 
-    if provider in ("zhipu", "deepseek"):
+    if provider in ("zhipu", "deepseek", "deepseek_qn"):
         import httpx
         cfg = getattr(settings.llm, provider)
         keys = cfg.get_effective_keys()
@@ -1491,7 +1491,7 @@ def _default_llm(
             "temperature": 0.0,
             "max_tokens": max_tokens,
         }
-        if provider == "deepseek" and not enable_thinking:
+        if provider in ("deepseek", "deepseek_qn") and not enable_thinking:
             payload["thinking"] = {"type": "disabled"}
         data = _observed_skill_llm_request(api_url,payload,keys[0],timeout,provider,model)
         content = data["choices"][0]["message"]["content"]

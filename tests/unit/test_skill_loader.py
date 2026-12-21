@@ -110,3 +110,64 @@ description: 最小技能
         assert skill.allowed_tools is None
         assert skill.user_invocable is True
         assert skill.disable_model_invocation is False
+
+
+class TestSkillIdentityMode(unittest.TestCase):
+    """SKILL.md frontmatter identity_mode 声明解析"""
+
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _create_skill_md(self, content: str) -> Path:
+        skill_dir = Path(self.temp_dir) / "test-skill"
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        skill_md = skill_dir / "SKILL.md"
+        skill_md.write_text(content, encoding="utf-8")
+        return skill_md
+
+    def test_parse_visitor_self(self):
+        skill_md = self._create_skill_md("""---
+name: test-skill
+description: 测试技能
+identity_mode: visitor_self
+---
+# body
+""")
+        skill = SkillLoader(Path(self.temp_dir)).parse_skill_md(skill_md)
+        self.assertEqual(skill.identity_mode, "visitor_self")
+
+    def test_parse_assignee_proxy(self):
+        skill_md = self._create_skill_md("""---
+name: test-skill
+description: 测试技能
+identity_mode: assignee_proxy
+---
+# body
+""")
+        skill = SkillLoader(Path(self.temp_dir)).parse_skill_md(skill_md)
+        self.assertEqual(skill.identity_mode, "assignee_proxy")
+
+    def test_missing_identity_mode_is_none(self):
+        skill_md = self._create_skill_md("""---
+name: test-skill
+description: 测试技能
+---
+# body
+""")
+        skill = SkillLoader(Path(self.temp_dir)).parse_skill_md(skill_md)
+        self.assertIsNone(skill.identity_mode)
+
+    def test_invalid_identity_mode_ignored(self):
+        skill_md = self._create_skill_md("""---
+name: test-skill
+description: 测试技能
+identity_mode: something_else
+---
+# body
+""")
+        skill = SkillLoader(Path(self.temp_dir)).parse_skill_md(skill_md)
+        self.assertIsNone(skill.identity_mode)

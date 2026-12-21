@@ -1,3 +1,4 @@
+import { withLoadedCity } from './cityFixture.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { nativeWindowInputFailure, WinClickError } from '../src/main/input/WinMouseClicker.js'
@@ -228,19 +229,10 @@ for (const change of ['account', 'job'] as const) {
     const session: BossSession = {
       snapshot: async () => {
         const snap = loadedSnapshot([{ name: '合成甲', y: 160, baseInfo: '30岁本科' }])
-        const root = snap.documents[0]!, index = (root.nodes.nodeValue as number[]).length
-        const filter = snap.strings.push('筛选') - 1, text = snap.strings.push('#text') - 1
-        ;(root.nodes.nodeValue as number[]).push(filter)
-        ;(root.nodes.nodeName as number[]).push(text)
-        ;(root.nodes.parentIndex as number[]).push(1)
-        ;(root.nodes.attributes as number[][]).push([])
-        root.layout.nodeIndex.push(index); root.layout.bounds.push([850, 65, 80, 20])
-        root.layout.clientRects!.push([0, 0, 80, 20])
-        root.layout.styles!.push([...root.layout.styles![1]!])
         if (sessions > 1) snap.strings = snap.strings.map(value => change === 'account'
           ? value.replace('https://example.com/test-account.png', 'https://example.com/other-account.png')
           : value.replace('PHP 开发工程师 _ 上海 15-30K', '其他合成职位 _ 上海 15-30K'))
-        return snap
+        return withLoadedCity(snap)
       },
       getUrl: async () => 'https://www.zhipin.com/web/chat/recommend', close: async () => {},
       click: async () => { clicks++; throw new WinClickError(message, 2) },

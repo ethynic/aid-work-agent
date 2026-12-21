@@ -248,6 +248,16 @@
 
                   <!-- LLM 配置覆盖 -->
                   <div>
+                    <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.identityMode') }}</label>
+                    <select v-model="form.identity_mode"
+                      class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
+                      <option :value="null">{{ $t('saasMisc.agentDef.identityModeAuto') }}</option>
+                      <option :value="AgentIdentityMode.ASSIGNEE_PROXY">{{ $t('saasMisc.agentDef.identityModeAssigneeProxy') }}</option>
+                      <option :value="AgentIdentityMode.VISITOR_SELF">{{ $t('saasMisc.agentDef.identityModeVisitorSelf') }}</option>
+                    </select>
+                    <p class="text-[11px] text-gray-400 mt-1">{{ $t('saasMisc.agentDef.identityModeHint') }}</p>
+                  </div>
+                  <div>
                     <label class="text-xs text-gray-500 mb-1 block">{{ $t('saasMisc.agentDef.field.llmProvider') }}</label>
                     <select v-model="form.llm_provider"
                       class="w-full px-3 py-1.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:border-primary-400">
@@ -698,6 +708,7 @@ import {
   type ToolMeta, type SkillMeta, type ReplyStyleMeta, type RecapTaskMeta,
   type ImportPayload, type ImportConflict, type AgentExportEnvelope,
 } from '@/api/agentDefinitions'
+import { AgentIdentityMode } from '@/api/enums'
 import { listToolbarButtonMeta } from '@/components/chat/toolbar-buttons/registry'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 
@@ -1013,6 +1024,7 @@ function populateForm(data: AgentDefinition) {
     skills: { ...data.skills },
     reply_style: data.reply_style || null,
     status: data.status || 'active',
+    identity_mode: data.identity_mode || null,
     llm_provider: data.llm_provider || null,
     enable_thinking: data.enable_thinking ?? null,
     llm_model_codes: {
@@ -1260,6 +1272,8 @@ async function saveDefinition() {
       tools,
       skills: form.value.skills,
       reply_style: form.value.reply_style || null,
+      // 身份模式：null = 清除（恢复按技能声明自动推导）
+      identity_mode: form.value.identity_mode ?? null,
       // 名称/简介译名：有英文值写 {en}，空 = 清除（后端 exclude_unset 语义，null 可清空）
       name_i18n: (form.value.name_en || '').trim() ? { en: form.value.name_en.trim() } : null,
       description_i18n: (form.value.description_en || '').trim() ? { en: form.value.description_en.trim() } : null,

@@ -125,6 +125,19 @@ class ContextAssembler:
                 max_iterations=self.profile_config.get_max_iterations() if self.profile_config else 50,
                 profile_id=getattr(self.profile_config, "dir_name", "main"),
                 profile_version=getattr(self.profile_config, "version", None))
+            if self.role != AgentMode.SUBAGENT and incoming is not None:
+                # 记录本轮实发形态（2026-12-21 前缀缓存失配修复）：write_history
+                # 把这些字段写进主 user 消息 metadata，下一轮重建时经
+                # replay_wire_group 复现，消除跨轮前缀失配。content 为多模态
+                # parts 时存 None（跳过重放，与旧行为一致）。
+                wire_content = incoming.get("content")
+                state.resources["wire_user"] = {
+                    "content": wire_content if isinstance(wire_content, str) else None,
+                    "augmentations": [a for a in (request_context.prompt_augmentations
+                                                  if request_context else ())
+                                      if isinstance(a, str) and a],
+                    "injection": injection if isinstance(injection, str) and injection else None,
+                }
             if not continuation and workspace:
                 state.resources["workspace"] = workspace
             if image_artifacts:

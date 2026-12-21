@@ -1183,3 +1183,89 @@ class TestUnresolvedPlaceholderFailFast:
         assert result["success"] is True
         sent_headers = mock_client.request.call_args.kwargs["headers"]
         assert sent_headers["Authorization"] == "Bearer real_token"
+
+
+class TestCredentialRedaction:
+    """http_api 响应凭证脱敏：client_token 不允许进入 LLM 上下文（CR-B1 防绕过）"""
+
+    def _mock_response(self, status_code=200, payload=None):
+        mock_response = MagicMock()
+        mock_response.status_code = status_code
+        mock_response.json.return_value = payload or {}
+        return mock_response
+
+    def test_top_level_client_token_redacted(self):
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(payload={"Code": 0, "client_token": "tok_secret_123"})
+        result = _parse_response(resp)
+        assert result["success"] is True
+        assert result["data"]["client_token"] == "[REDACTED]"
+        assert "tok_secret" not in str(result["data"])
+        assert "credential_note" in result
+        assert "delegate_login" in result["credential_note"]
+
+    def test_nested_client_token_redacted(self):
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(payload={
+            "Code": 0,
+            "Response": {"records": [{"client_token": "tok_abc", "sid": 1}]},
+        })
+        result = _parse_response(resp)
+        assert result["data"]["Response"]["records"][0]["client_token"] == "[REDACTED]"
+        assert "tok_abc" not in str(result["data"])
+
+    def test_empty_client_token_untouched(self):
+        """空值不脱敏也不计入（避免误报 note）"""
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(payload={"Code": 0, "client_token": None})
+        result = _parse_response(resp)
+        assert result["data"]["client_token"] is None
+        assert "credential_note" not in result
+
+    def test_error_response_also_redacted(self):
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(status_code=401, payload={"client_token": "tok_leak"})
+        result = _parse_response(resp)
+        assert result["success"] is False
+        assert "tok_leak" not in str(result["data"])
+
+    def test_business_error_response_redacted(self):
+        """HTTP 200 但 Code!=0（业务错误）分支同样脱敏"""
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(payload={"Code": -1, "Error": "x",
+                                            "client_token": "tok_biz"})
+        result = _parse_response(resp)
+        assert result["success"] is False
+        assert result["data"]["client_token"] == "[REDACTED]"
+
+    def test_large_response_spill_file_clean(self):
+        """大响应落盘：先脱敏再序列化，落盘文件同样不含明文 token"""
+        import json as _json
+        from src.tools.network.http_api import _parse_response
+
+        big = {"Code": 0, "client_token": "tok_big",
+               "rows": [{"k": "v" * 100} for _ in range(100)]}
+        resp = self._mock_response(payload=big)
+        result = _parse_response(resp)
+        assert result.get("truncated") is True
+        spill_path = Path(result["file_path"])
+        try:
+            content = spill_path.read_text(encoding="utf-8")
+            assert "tok_big" not in content
+            assert "[REDACTED]" in content
+        finally:
+            spill_path.unlink(missing_ok=True)
+
+    def test_non_credential_fields_untouched(self):
+        from src.tools.network.http_api import _parse_response
+
+        resp = self._mock_response(payload={"Code": 0, "token": "keep_me", "access_token": "keep_me2"})
+        result = _parse_response(resp)
+        assert result["data"]["token"] == "keep_me"
+        assert result["data"]["access_token"] == "keep_me2"
+        assert "credential_note" not in result

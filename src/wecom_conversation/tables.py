@@ -217,6 +217,8 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_batches (
     runner_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     submit_text TEXT,
+    reply_mode TEXT,
+    reply_plan JSONB,
     send_results JSONB NOT NULL DEFAULT '[]'::jsonb,
     end_json JSONB,
     cli_error TEXT,
@@ -259,6 +261,8 @@ _ALTER_STATEMENTS = (
     "ALTER TABLE bs_wecom_daily_summaries ADD COLUMN IF NOT EXISTS source_runner_id TEXT",
     # P6 评审补充：持久化提交意图（submit_text），服务端重启后孤儿重提原样使用
     "ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS submit_text TEXT",
+    "ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_mode TEXT",
+    "ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS reply_plan JSONB",
     "ALTER TABLE bs_wecom_proxy_batches ADD COLUMN IF NOT EXISTS send_results JSONB NOT NULL DEFAULT '[]'::jsonb",
     # P7 评审补充（加性）：空闲读取轮次计数与批次回答积分累计
     "ALTER TABLE bs_wecom_proxy_task_sessions ADD COLUMN IF NOT EXISTS idle_read_count INTEGER NOT NULL DEFAULT 0",

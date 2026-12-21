@@ -174,29 +174,24 @@ class TestExecuteWithMock:
 
     @pytest.mark.asyncio
     async def test_execute_explicit_excel_load_off_event_loop(self):
-        """显式 tables_metadata 的 Excel/文件源加载必须走线程池隔离（2026-11-26
-        agent2 看门狗中断事故回归测试）：此前直接 await 在事件循环里同步跑
-        pandas.read_excel，3 万行表阻塞心跳超 15 秒被误判 interrupted。
-        数据库源分支仍走原生协程，不在本测试覆盖范围。"""
-        import threading
-
+        """显式 tables_metadata 的 Excel/文件源加载不再在线程里嵌套 asyncio.run：
+        Phase 2（§5.2）把阻塞隔离下沉到 DataAnalyzer.load_table 内部（文件读取/
+        清洗/落盘在工作线程），_load_one_table 对所有来源统一 await——线程内
+        再起事件循环的旧写法已移除。工作线程隔离由 test_data_analyzer 的
+        TestLoadTableOffEventLoop 在真实实现上验证。"""
         server_meta = {
             "table_id": "t1", "table_name": "销售",
             "columns": [{"name": "region", "data_type": "text"}],
             "source": {"type": "excel", "file_path": "/srv/real.xlsx"},
         }
-        load_thread_idents = []
-
-        async def fake_load_table(meta):
-            load_thread_idents.append(threading.get_ident())
-            return meta["table_id"]
 
         with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
              patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
-             patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch:
+             patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+             patch("asyncio.run", side_effect=AssertionError("不应在线程里嵌套事件循环")):
             mock_fetch.return_value = server_meta
             mock_analyzer_instance = MockAnalyzer.return_value
-            mock_analyzer_instance.load_table = AsyncMock(side_effect=fake_load_table)
+            mock_analyzer_instance.load_table = AsyncMock(return_value="t1")
             mock_agent_instance = MockAgent.return_value
             mock_agent_instance.run = AsyncMock(return_value={
                 "success": True, "conclusion": "ok", "artifacts": [],
@@ -213,9 +208,6 @@ class TestExecuteWithMock:
 
             assert result["success"] is True
             assert mock_analyzer_instance.load_table.await_count == 1
-            # 加载发生在工作线程，不是主事件循环线程
-            main_loop_ident = threading.get_ident()
-            assert load_thread_idents and load_thread_idents[0] != main_loop_ident
 
     @pytest.mark.asyncio
     async def test_execute_load_table_failure(self):
@@ -478,7 +470,9 @@ class TestBatchSelectAndLoad:
 
     @pytest.mark.asyncio
     async def test_execute_without_metadata_batch_loads_all_tables(self):
-        """表数 <= 阈值：全量选中，回查完整 metadata 批量加载后传入 AnalysisAgent"""
+        """表数 <= 阈值：全量选中回查完整 metadata 传入 AnalysisAgent。
+        Phase 2（§5.5）：数据库来源的表开局只登记元数据不连源库（延迟加载），
+        Excel/文件源照旧开局读取——库表加载细节见 TestLazyPreloadBatchSelect。"""
         summaries = [
             {"table_id": "11", "table_name": "销售", "description": "d1", "columns_count": 1, "loaded": False},
             {"table_id": "12", "table_name": "库存", "description": "d2", "columns_count": 1, "loaded": False},
@@ -508,9 +502,11 @@ class TestBatchSelectAndLoad:
                 result = await tool.execute(requirement="各区域销售情况")
 
             assert result["success"] is True
-            # 完整 metadata 列表经 tables_metadata 参数传入 AnalysisAgent
+            # 完整 metadata 列表（含延迟库表）经 tables_metadata 参数传入 AnalysisAgent
             assert MockAgent.call_args.kwargs["tables_metadata"] == [meta_11, meta_12]
-            assert mock_analyzer_instance.load_table.await_count == 2
+            assert MockAgent.call_args.kwargs["lazy_table_ids"] == {"11"}
+            # 开局只物理加载文件表（库表延迟）
+            mock_analyzer_instance.load_table.assert_awaited_once_with(meta_12)
             # 列表查询先按名单过滤（身份 main 来自可信上下文），过滤后计数决定阈值
             mock_query.assert_called_once_with("", "t1", None, None, "main")
 
@@ -1233,3 +1229,325 @@ class TestTableNameResolution:
             mock_fetch.assert_not_called()
             mock_analyzer_instance.load_table.assert_not_awaited()
             MockAgent.assert_not_called()
+
+
+# ============================================================
+# Phase 2（数据分析大表）：§5.5 库表延迟加载 / §5.5 加载失败整体失败 / §5.10 清理
+# ============================================================
+
+
+class TestLazyPreloadBatchSelect:
+    """自动选表路径：数据库来源的表开局只登记元数据不连源库（首次使用才加载）；
+    Excel/CSV 照旧开局读取；给模型的 tables_metadata 仍包含全部选中的表。"""
+
+    def _mock_result(self):
+        return {"success": True, "conclusion": "ok", "artifacts": [],
+                "analysis_meta": {"iterations": 1, "duration_ms": 10, "tokens_used": 10,
+                                  "tables_used": [], "trace_id": "t"}}
+
+    @pytest.mark.asyncio
+    async def test_db_tables_registered_not_loaded_at_startup(self):
+        """2 张数据库表 + 1 张 Excel 表：开局只加载 Excel，库表进入延迟登记"""
+        summaries = [
+            {"table_id": "11", "table_name": "订单", "description": "d1", "columns_count": 1, "loaded": False},
+            {"table_id": "12", "table_name": "库存", "description": "d2", "columns_count": 1, "loaded": False},
+            {"table_id": "13", "table_name": "附件", "description": "d3", "columns_count": 1, "loaded": False},
+        ]
+        meta_11 = {"table_id": "11", "table_name": "订单",
+                   "columns": [{"name": "region", "data_type": "text"}],
+                   "source": {"type": "database", "connector_id": "c1", "db_table_name": "orders"}}
+        meta_12 = {"table_id": "12", "table_name": "库存",
+                   "columns": [{"name": "sku", "data_type": "text"}],
+                   "source": {"type": "database", "connector_id": "c1", "db_table_name": "stock"}}
+        meta_13 = {"table_id": "13", "table_name": "附件",
+                   "columns": [{"name": "a", "data_type": "text"}],
+                   "source": {"type": "excel", "file_path": "att.xlsx"}}
+
+        with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
+                patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.query_data_tables_list") as mock_query, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_query.return_value = summaries
+            mock_fetch.side_effect = lambda tid, tenant, sub, aid: {
+                "11": meta_11, "12": meta_12, "13": meta_13}[tid]
+            mock_analyzer_instance = MockAnalyzer.return_value
+            mock_analyzer_instance.load_table = AsyncMock(return_value="ok")
+            mock_agent_instance = MockAgent.return_value
+            mock_agent_instance.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            from src.tools.context import ToolExecutionContext, tool_execution_scope
+            with tool_execution_scope(ToolExecutionContext(tenant_id="t1")):
+                result = await tool.execute(requirement="各区域销售情况")
+
+            assert result["success"] is True
+            # 全部选中表（含延迟库表）经 tables_metadata 传入 AnalysisAgent
+            assert MockAgent.call_args.kwargs["tables_metadata"] == [meta_11, meta_12, meta_13]
+            # 延迟登记集合：两张库表的 table_id
+            assert MockAgent.call_args.kwargs["lazy_table_ids"] == {"11", "12"}
+            # 开局只物理加载 Excel 表，未连源库
+            assert mock_analyzer_instance.load_table.await_count == 1
+            mock_analyzer_instance.load_table.assert_awaited_with(meta_13)
+
+    @pytest.mark.asyncio
+    async def test_explicit_metadata_still_eager_for_db_tables(self):
+        """调用方显式指定表的路径不变：数据库表开局立即加载（延迟集合为空）"""
+        db_meta = {"table_id": "11", "table_name": "订单",
+                   "columns": [{"name": "region", "data_type": "text"}],
+                   "source": {"type": "database", "connector_id": "c1", "db_table_name": "orders"}}
+        with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
+                patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_fetch.return_value = db_meta
+            mock_analyzer_instance = MockAnalyzer.return_value
+            mock_analyzer_instance.load_table = AsyncMock(return_value="ok")
+            mock_agent_instance = MockAgent.return_value
+            mock_agent_instance.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            result = await tool.execute(
+                requirement="各区域销售情况",
+                tables_metadata=[{"table_id": "11"}],
+            )
+
+            assert result["success"] is True
+            mock_analyzer_instance.load_table.assert_awaited_once_with(db_meta)
+            assert MockAgent.call_args.kwargs["lazy_table_ids"] == set()
+
+    @pytest.mark.asyncio
+    async def test_load_one_table_no_nested_event_loop(self, tmp_path, monkeypatch):
+        """_load_one_table 对所有来源统一 await analyzer.load_table：
+        不再在线程里嵌套 asyncio.run（阻塞隔离已下沉到 DataAnalyzer.load_table）"""
+        from src.core import storage as storage_mod
+        monkeypatch.setattr(storage_mod, "_TENANTS_ROOT", str(tmp_path / "tenants"))
+
+        from src.tools.data_analysis.data_analyzer import DataAnalyzer
+        from src.tools.data_analysis.smart_analysis_tool import _load_one_table
+
+        csv_path = tmp_path / "inv.csv"
+        csv_path.write_text("sku,qty\nA,1\nB,2\n", encoding="utf-8")
+        analyzer = DataAnalyzer(session_id="s1")
+
+        with patch("asyncio.run", side_effect=AssertionError("不应嵌套事件循环")):
+            table_id = await _load_one_table(analyzer, {
+                "table_id": "12",
+                "table_name": "库存",
+                "source": {"type": "excel", "file_path": str(csv_path)},
+            })
+
+        assert table_id == "12"
+        assert analyzer.table_rows("12") == 2
+
+
+class TestExplicitDbLoadFailure:
+    """§5.5（用户确认硬要求）：显式指定路径的库表加载失败返回固定文案，
+    不暴露主机/端口/账号/原始异常；工具描述带「原样告知稍后重试」指引。"""
+
+    def _db_meta(self, connector_id="c1"):
+        return {"table_id": "11", "table_name": "订单",
+                "columns": [{"name": "region", "data_type": "text"}],
+                "source": {"type": "database", "connector_id": connector_id,
+                           "db_table_name": "orders"}}
+
+    def test_description_guides_retry_on_db_unreachable(self):
+        assert "数据库无法连接" in SmartDataAnalysisTool.description
+        assert "稍后重试" in SmartDataAnalysisTool.description
+
+    @pytest.mark.asyncio
+    async def test_explicit_connection_failure_fixed_message(self):
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
+                patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_fetch.return_value = self._db_meta()
+            mock_analyzer_instance = MockAnalyzer.return_value
+            mock_analyzer_instance.load_table = AsyncMock(side_effect=DatabaseTableLoadError(
+                "connection refused to host", connection_failure=True, source_name="销售库"))
+
+            tool = SmartDataAnalysisTool()
+            result = await tool.execute(
+                requirement="分析", tables_metadata=[{"table_id": "11"}],
+            )
+
+            assert result["success"] is False
+            assert result["error"] == "数据库无法连接，暂时无法分析"  # 单数据源不带名称
+            assert "host" not in result["error"] and "refused" not in result["error"]
+            MockAgent.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_explicit_table_read_failure_fixed_message(self):
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
+                patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch:
+            mock_fetch.return_value = self._db_meta()
+            MockAnalyzer.return_value.load_table = AsyncMock(side_effect=DatabaseTableLoadError(
+                'relation "orders" does not exist', connection_failure=False, table_name="订单"))
+
+            tool = SmartDataAnalysisTool()
+            result = await tool.execute(
+                requirement="分析", tables_metadata=[{"table_id": "11"}],
+            )
+
+            assert result["success"] is False
+            assert result["error"] == "数据表「订单」无法读取，暂时无法分析"
+            MockAgent.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_explicit_multi_source_message_with_name(self):
+        """涉及两个数据库数据源时文案带连不上的数据源显示名称"""
+        from src.tools.data_analysis.data_analyzer import DatabaseTableLoadError
+
+        meta_a = self._db_meta("c1")
+        meta_b = self._db_meta("c2")
+        with patch("src.tools.data_analysis.data_analyzer.DataAnalyzer") as MockAnalyzer, \
+                patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_fetch.side_effect = lambda tid, tenant, sub, aid: {
+                "11": meta_a, "12": {**meta_b, "table_id": "12"}}[tid]
+            MockAnalyzer.return_value.load_table = AsyncMock(side_effect=DatabaseTableLoadError(
+                "connection refused", connection_failure=True, source_name="销售库"))
+
+            tool = SmartDataAnalysisTool()
+            result = await tool.execute(
+                requirement="分析", tables_metadata=[{"table_id": "11"}, {"table_id": "12"}],
+            )
+
+            assert result["error"] == "数据库无法连接（数据源：销售库），暂时无法分析"
+            MockAgent.assert_not_called()
+
+
+class TestStateDirCleanupOnExecute:
+    """§5.10：execute 结束（成功失败都算）删除本次分析的状态目录；
+    开始时顺带清理租户 temp 过期残留且失败不阻断分析。"""
+
+    def _mock_result(self):
+        return {"success": True, "conclusion": "ok", "artifacts": [],
+                "analysis_meta": {"iterations": 1, "duration_ms": 10, "tokens_used": 10,
+                                  "tables_used": [], "trace_id": "t"}}
+
+    def _analysis_vars_dirs(self, tenant_id):
+        from src.core.storage import get_tenant_storage_dir
+        temp_dir = get_tenant_storage_dir(tenant_id, "temp")
+        if not os.path.isdir(temp_dir):
+            return []
+        return [d for d in os.listdir(temp_dir) if d.startswith("analysis_vars_")]
+
+    @pytest.mark.asyncio
+    async def test_execute_cleans_state_dir_on_success(self, tmp_path, monkeypatch):
+        from src.core import storage as storage_mod
+        monkeypatch.setattr(storage_mod, "_TENANTS_ROOT", str(tmp_path / "tenants"))
+
+        csv_path = tmp_path / "real.csv"
+        csv_path.write_text("region,amount\n华东,1\n华北,2\n", encoding="utf-8")
+        excel_meta = {"table_id": "t1", "table_name": "销售",
+                      "columns": [{"name": "region", "data_type": "text"}],
+                      "source": {"type": "excel", "file_path": str(csv_path)}}
+
+        with patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_fetch.return_value = excel_meta
+            MockAgent.return_value.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            from src.tools.context import ToolExecutionContext, tool_execution_scope
+            with tool_execution_scope(ToolExecutionContext(tenant_id="t1")):
+                result = await tool.execute(
+                    requirement="分析", tables_metadata=[{"table_id": "t1"}], session_id="s1",
+                )
+
+            assert result["success"] is True
+            assert self._analysis_vars_dirs("t1") == []  # 状态目录已删除
+
+    @pytest.mark.asyncio
+    async def test_execute_cleans_state_dir_on_failure(self, tmp_path, monkeypatch):
+        from src.core import storage as storage_mod
+        monkeypatch.setattr(storage_mod, "_TENANTS_ROOT", str(tmp_path / "tenants"))
+
+        missing_meta = {"table_id": "t1", "table_name": "销售",
+                        "columns": [{"name": "region", "data_type": "text"}],
+                        "source": {"type": "excel", "file_path": str(tmp_path / "missing.xlsx")}}
+
+        with patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch:
+            mock_fetch.return_value = missing_meta
+            MockAgent.return_value.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            from src.tools.context import ToolExecutionContext, tool_execution_scope
+            with tool_execution_scope(ToolExecutionContext(tenant_id="t1")):
+                result = await tool.execute(
+                    requirement="分析", tables_metadata=[{"table_id": "t1"}],
+                )
+
+            assert result["success"] is False
+            assert "加载数据表失败" in result["error"]
+            assert self._analysis_vars_dirs("t1") == []  # 失败路径同样清理
+
+    @pytest.mark.asyncio
+    async def test_execute_workspace_mode_deletes_only_analysis_vars(self, tmp_path, monkeypatch):
+        """skill_workdir 模式：只删 analysis_vars 子目录，workspace 其余内容保留"""
+        from src.core import storage as storage_mod
+        monkeypatch.setattr(storage_mod, "_TENANTS_ROOT", str(tmp_path / "tenants"))
+
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (workspace / "task_state.json").write_text("{}", encoding="utf-8")
+        csv_path = tmp_path / "real.csv"
+        csv_path.write_text("region,amount\n华东,1\n", encoding="utf-8")
+        excel_meta = {"table_id": "t1", "table_name": "销售",
+                      "columns": [{"name": "region", "data_type": "text"}],
+                      "source": {"type": "excel", "file_path": str(csv_path)}}
+
+        with patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"):
+            mock_fetch.return_value = excel_meta
+            MockAgent.return_value.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            from src.tools.context import ToolExecutionContext, tool_execution_scope
+            with tool_execution_scope(ToolExecutionContext(
+                    tenant_id="t1", skill_workdir=str(workspace))):
+                result = await tool.execute(
+                    requirement="分析", tables_metadata=[{"table_id": "t1"}],
+                )
+
+            assert result["success"] is True
+            assert not os.path.isdir(workspace / "analysis_vars")  # 子目录已删
+            assert (workspace / "task_state.json").exists()        # 其余内容保留
+
+    @pytest.mark.asyncio
+    async def test_execute_survives_tenant_temp_cleanup_failure(self, tmp_path, monkeypatch):
+        from src.core import storage as storage_mod
+        monkeypatch.setattr(storage_mod, "_TENANTS_ROOT", str(tmp_path / "tenants"))
+
+        csv_path = tmp_path / "real.csv"
+        csv_path.write_text("region,amount\n华东,1\n", encoding="utf-8")
+        excel_meta = {"table_id": "t1", "table_name": "销售",
+                      "columns": [{"name": "region", "data_type": "text"}],
+                      "source": {"type": "excel", "file_path": str(csv_path)}}
+
+        with patch("src.tools.data_analysis.analysis_agent.AnalysisAgent") as MockAgent, \
+                patch("src.tools.data_analysis.analysis_agent.fetch_table_metadata_from_db") as mock_fetch, \
+                patch("src.core.master_agent"), \
+                patch("src.tools.data_analysis.data_analyzer.DataAnalyzer.cleanup_tenant_temp",
+                      side_effect=RuntimeError("fs broken")):
+            mock_fetch.return_value = excel_meta
+            MockAgent.return_value.run = AsyncMock(return_value=self._mock_result())
+
+            tool = SmartDataAnalysisTool()
+            from src.tools.context import ToolExecutionContext, tool_execution_scope
+            with tool_execution_scope(ToolExecutionContext(tenant_id="t1")):
+                result = await tool.execute(
+                    requirement="分析", tables_metadata=[{"table_id": "t1"}],
+                )
+
+            assert result["success"] is True  # 顺带清理失败不影响分析

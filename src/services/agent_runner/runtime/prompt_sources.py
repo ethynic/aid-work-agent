@@ -190,6 +190,10 @@ class PromptSources:
                 else:
                     # 文件系统子智能体：直接用 system_prompt
                     subagent_constraint = self.subagent_config.system_prompt
+                    # 仅新建招聘任务补充分段规则，已受理任务沿用原提示词与严格配置指纹。
+                    if getattr(self.subagent_config, 'dir_name', None) == 'recruiting-operator':
+                        from src.local_tools.proxy_tool import GREETING_RULES
+                        subagent_constraint += "\n\n" + GREETING_RULES
 
                 # 注入租户级知识库约束（区分栏目授权语义，2026-09-20 设计 §4.5）
                 ks = self._load_knowledge_sources()

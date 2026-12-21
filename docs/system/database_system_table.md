@@ -279,12 +279,19 @@ chunks_vec（向量）      chunks_fts（全文搜索）
 - `total_chunks` — 分块数量
 - `embedding_model` — 使用的嵌入模型
 - `raw_text` — 提取的原始文本
+- `upload_content_hash` — 文件上传的同租户内容判重依据，随有效文档保留。历史任务过期不影响它，未经过该上传入口的文档留空。
 - `summary` — AI 生成的文档摘要
 - `uuid` — 带前缀的业务唯一 ID（如 `doc_abc123def456`）
 - `origin` — 内容来源（默认 `manual_upload`；外部源如 `wechat_mp`，2026-09-14 公众号入知识库 WP1 新增）
 - `external_id` — 外部源规范身份（如公众号 `appid:article_id:item_key`）；`UNIQUE(tenant_id, origin, external_id) WHERE external_id IS NOT NULL` 部分唯一索引防重
 - `status` — 生命周期（默认 `active`；外部源软删除置 `deleted`）
 - `expires_at` — 时效截止时间（NULL=永不过期；仅限制检索，过期仍可管理查看）
+
+#### 导入执行归属
+
+`knowledge_ingest_tasks`、`tdoc_import_items` 和 `lxkb_import_items` 中的 `claim_version` 每次领取递增，`lease_until` 用数据库时间记录到期时刻。续租和写回要求租户、任务、轮次、执行中状态及未过期租约都匹配。成功写回与文档、分块、向量、来源映射、批次汇总及本次用量落账共用事务。详见[开发计划](../plans/plan-knowledge-import-reliability.md)。
+
+旧版腾讯文档和乐享的无租约 `running` 项可能已落账。升级时同租户、同来源、同非空版本的映射指向有效文档才恢复成功。其余旧执行显示失败并提醒核实后手动重试。新版本有领取轮次的任务仍按租约接管。
 
 ### 5.3 `chunks` — 文本块表
 
@@ -694,6 +701,7 @@ events/outbox/audit/quota 等系统生成行 `user_id` 可 NULL。DDL 三处同�
   request_id/target_version/payload_hash/epoch/resource；token 只存 hash；
   quota_reservation 持 R9 预留凭据）。
 - 2026-10-27 WeCom未知入站恢复：原读取结果的私有`_wecom_inbound`只保存本批待处理位置，`_wecom_recovered`保存可重投影的恢复候选；客户端原文/迟到事实不改。`idx_lt_inv_wecom_inbound_pending`仅索引当前有待处理项的WeCom读取，按租户、用户、会话、原Runner/执行、设备及创建顺序有界扫描；消费后记录退出部分索引，不新增队列表。对应[W10计划](../plans/plan-wecom-cli-group-chat-experiment.md#w10-真机前综合收敛2026-10-27)。
+- `local_tool_invocations.boss_ranking` JSONB 可空。仅 BOSS 按分数任务使用，云端在本批评分入库后写一次，保存当前段评分、原范围摘要及已用额度。发送结果沿原单人调用回执核对。
 - `local_tool_invocations` v2 扩列：`provider_key`（NULL=旧聊天链路任何设备可领；非 NULL
   需设备能力含该 provider）、`business_kind`（'desktop_automation'）、`business_ref`、
   `dedupe_key`（部分唯一索引 (tenant_id, business_kind, dedupe_key) 幂等）、`deadline_at`

@@ -981,6 +981,8 @@ def create_invocation_in_tx(
     owners enable verify_binding to reject a key bound to a different request.
     The caller owns authorization, execution fencing and transaction rollback.
     """
+    if tool_name == 'boss_followup_batch' and business_kind != 'boss_greeting_poll':
+        raise DeviceOperationUnresolved('BOSS_FOLLOWUP_UNAVAILABLE')
     if verify_binding and (not business_kind or not dedupe_key):
         raise ValueError("LOCAL_INVOCATION_BINDING_REQUIRES_DEDUPE")
     lock_operation_admission(cursor, tenant_id)
@@ -1002,6 +1004,10 @@ def create_invocation_in_tx(
         readback_of=readback.original_invocation_id,
         invocation=dict(provider_key=provider_key, tool_name=tool_name, business_kind=business_kind,
                         business_ref=business_ref))
+    if (tool_name == 'boss_greet_selected' and str(arguments.get('candidate_ref')).startswith('boss-ranked-v1:')
+            or tool_name in ('boss_resume_batch', 'boss_resume_next') and arguments.get('ranked')):
+        from .ranked_greeting import authorize
+        authorize(cursor, (tenant_id, user_id, session_id, device_id), tool_name, arguments)
     if tool_name == 'boss_resume_next':
         # Lock the parent in the same transaction as insertion. Competing calls
         # cannot fork the cursor, without changing the Runner's own dedupe key.
@@ -1012,6 +1018,8 @@ def create_invocation_in_tx(
             (arguments.get('continue_from'), tenant_id, user_id, session_id, device_id))
         parent = cursor.fetchone()
         parent = observed_invocation(dict(parent)) if parent else {}
+        if (parent.get('arguments_json') or {}).get('ranked') and not arguments.get('ranked'):
+            raise DeviceOperationUnresolved('RANKED_ACTION_CHANGED')
         if parent.get('state') != 'succeeded' or parent.get('effect') != 'none':
             raise ValueError('INVALID_CONTINUATION')
         cursor.execute("""SELECT id,business_kind,dedupe_key,state,effect,result_json,error_code FROM local_tool_invocations
@@ -1042,6 +1050,9 @@ def create_invocation_in_tx(
     )
     row = cursor.fetchone()
     if row is not None:
+        if tool_name in ('boss_send_to', 'boss_read_chat') and ('followup' in arguments or 'exchange' in arguments):
+            from .boss_followup import reserve
+            reserve(cursor, tenant_id, user_id, tool_name, arguments, str(row["id"]))
         return str(row["id"])
     # The conflicting insert must have committed before DO NOTHING returns.
     # Lock the actual fact before comparing its complete immutable binding.
@@ -1316,6 +1327,12 @@ def claim_next(
         if not row:
             conn.commit()
             return None
+        if row.get('tool_name') == 'boss_followup_batch':
+            from . import boss_poll
+            if not boss_poll.reserve(cursor, row):
+                request_cancel_in_tx(cursor, row['id'], tenant_id)
+                conn.commit()
+                return None
         if row.get('tool_name') in LOCAL_ONLY_WEIXIN_TOOLS:
             # Retire stale queued reads before issuing credentials to any Runtime.
             result = {'success': False, 'code': 'TOOL_NOT_ALLOWED', 'message': LOCAL_ONLY_WEIXIN_MESSAGE,
@@ -1680,7 +1697,10 @@ def write_result(
         # 计费预判：仅 succeeded 首次落终态。price>0 落台账+扣费；price=0（免费）仅回写占位。
         # 先 ceil 到分再判断，与 insert_tool_usage_row 的台账舍入保持同一数值
         bill_price: Optional[float] = None
-        if success and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
+        exchange = row.get('tool_name') == 'boss_send_to' and (row.get('arguments_json') or {}).get('exchange')
+        chargeable = not exchange or (effect == 'applied' and isinstance(data, dict)
+            and data.get('status') == 'requested' and data.get('replied') is True)
+        if success and chargeable and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
             bill_price = math.ceil(tool_credit_price(row.get("tool_name"), provider_key=row.get("provider_key")) * 100) / 100
             if bill_price > 0:
                 balance_after: Optional[float] = None
@@ -1773,6 +1793,13 @@ def write_result(
         params.append(invocation_id)
         cursor.execute(sql, tuple(params))
         updated = dict(cursor.fetchone())
+        if updated.get('business_kind') == 'boss_greeting_poll':
+            from . import boss_poll
+            boss_poll.record(cursor, observed_invocation(updated))
+        if updated.get('tool_name') in ('boss_greet', 'boss_greet_detail', 'boss_greet_selected',
+                                         'boss_read_chat', 'boss_send_to'):
+            from .boss_followup import record
+            record(cursor, observed_invocation(updated))
         conn.commit()
 
     if billed_tenant_id:

@@ -91,6 +91,23 @@ class RecordLeadCaptureTool(BaseTool):
                 "hint": "此工具仅在微信客服渠道下有效，请勿继续尝试留资",
             }
 
+        # 访客本人模式（visitor_self）：微信侧访客即数据主人，无"留资线索归属"语义，
+        # fail-closed 拒绝（防止自动填表类智能体误用留资链路）
+        from src.services.subagent_identity import IDENTITY_MODE_VISITOR_SELF, resolve_identity_mode
+        from src.tools.context import current_tool_execution_context
+
+        tool_ctx = current_tool_execution_context()
+        if resolve_identity_mode(getattr(tool_ctx, "subagent_id", None)) == IDENTITY_MODE_VISITOR_SELF:
+            logger.info(
+                f"客户留资被拒绝（访客本人模式不适用）: subagent_id={getattr(tool_ctx, 'subagent_id', None)}"
+            )
+            return {
+                "success": False,
+                "error": "当前智能体为访客本人模式，客户留资工具不适用",
+                "hint": "访客本人模式下对话用户即数据主人，信息登记走短信验证 + 表单代填流程，"
+                        "不要调用本工具",
+            }
+
         if not (phone or landline or email):
             return {
                 "success": False,

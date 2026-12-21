@@ -9,10 +9,12 @@ import asyncio
 import os
 import threading
 import time
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from typing import Optional
 
 from loguru import logger
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -25,6 +27,7 @@ from src.core.cache_utils import CacheKeys
 _SCHEDULER_LOCK_KEY = redis_client.make_key(CacheKeys.SCHEDULER_LOCK, "manager")
 # 锁重试接管间隔（强杀残留幽灵锁场景：TTL 300s 过期后重试即可抢到）
 _LOCK_RETRY_SECONDS = 30
+_WECOM_PROXY_JOB_PREFIX = 'job_system_wecom_proxy_'
 
 
 def _ensure_any_session_scenario_registered() -> bool:
@@ -59,6 +62,10 @@ class ScheduledTaskManager:
         self._wecom_monitor_wake = None
         self._wecom_monitor_active = set()
         self._wecom_monitor_active_lock = threading.Lock()
+        self._wecom_proxy_active = Counter()
+        self._wecom_proxy_pending = set()
+        self._wecom_proxy_wake_lock = threading.Lock()
+        self._wecom_preparing_groups = set()
         self._running = False
         self._lock_value: Optional[str] = None
         # 锁重试接管线程（强杀残留幽灵锁场景）；None=未启动，启动成功后自然退出
@@ -103,6 +110,7 @@ class ScheduledTaskManager:
             }
         )
 
+        self._scheduler.add_listener(self._after_wecom_proxy_job, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
         self._scheduler.start()
         self._running = True
 
@@ -110,7 +118,9 @@ class ScheduledTaskManager:
         self._register_system_jobs()
 
         from src.wecom_conversation.monitor_wake import start_monitor_wake_listener
-        self._wecom_monitor_wake = start_monitor_wake_listener(self._wake_wecom_proxy_monitor)
+        self._wecom_monitor_wake = start_monitor_wake_listener(
+            self._wake_wecom_proxy_monitor, dispatch_wake=self._wake_wecom_proxy_dispatch,
+            batch_wake=self._wake_wecom_proxy_batch_monitor)
 
         logger.info("后端日志：定时任务调度器已启动（仅系统级 job；用户任务由 dispatch 循环驱动）")
 
@@ -709,6 +719,12 @@ class ScheduledTaskManager:
                 logger.debug("后端日志：boss_conversation 未启用，跳过投影 job 注册")
         except Exception as e:
             logger.error(f"后端日志：注册 boss_conversation 投影 job 失败: {e}")
+
+        from src.local_tools.boss_poll import run_tick as run_boss_poll_tick
+        self._scheduler.add_job(
+            run_boss_poll_tick, IntervalTrigger(minutes=1), id="job_system_boss_followup",
+            name="BOSS Greeting Follow-up", max_instances=1, coalesce=True,
+        )
 
         from src.local_tools.weixin_tracking_schedule import run_tick as run_weixin_tracking_tick
 
@@ -1488,7 +1504,14 @@ class ScheduledTaskManager:
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                f'''SELECT tenant_id, device_id, wecom_account_id FROM (
+                f'''SELECT groups.tenant_id, groups.device_id, groups.wecom_account_id,
+                         EXISTS (SELECT 1 FROM bs_wecom_proxy_batches b JOIN bs_wecom_proxy_tasks t
+                            ON t.id=b.task_id AND t.tenant_id=b.tenant_id AND t.user_id=b.user_id
+                           WHERE t.tenant_id=groups.tenant_id AND t.device_id=groups.device_id
+                             AND t.wecom_account_id=groups.wecom_account_id AND b.reply_mode='prepare'
+                             AND b.reply_plan IS NULL AND (b.status='running' OR
+                                 (t.status='running' AND b.status IN ('pending','waiting')))) AS preparing
+                     FROM (
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_tasks t
                       WHERE t.status='running' AND (t.stop_requested=TRUE OR EXISTS (
@@ -1499,7 +1522,7 @@ class ScheduledTaskManager:
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_batches b
                        JOIN bs_wecom_proxy_tasks t ON t.id=b.task_id AND t.tenant_id=b.tenant_id
-                      WHERE b.status='running'
+                      WHERE b.status='running' OR (b.status='reconcile_hold' AND b.reply_mode='prepare')
                      UNION
                      SELECT t.tenant_id, t.device_id, t.wecom_account_id
                        FROM bs_wecom_proxy_task_sessions s
@@ -1525,19 +1548,26 @@ class ScheduledTaskManager:
                               OR i.result_json ? '_late_result' OR r.result_json ? '_late_result'
                               OR r.state IN ('queued','claimed','running','cancel_requested','succeeded')))
                    ) groups ORDER BY tenant_id, device_id, wecom_account_id''')
-            return [(row['tenant_id'], str(row['device_id']), row['wecom_account_id'])
-                    for row in cursor.fetchall()]
+            groups = {(row['tenant_id'], str(row['device_id']), row['wecom_account_id']): row['preparing']
+                      for row in cursor.fetchall()}
+            self._wecom_preparing_groups = {group for group, preparing in groups.items() if preparing}
+            return list(groups)
 
     def _refresh_wecom_proxy_group_jobs(self):
         """只登记设备组；各组慢调用在各自 APScheduler job 中执行。"""
         if self._scheduler is None:
             return
         try:
+            from src.wecom_conversation.proxy_prepared import pilot_groups
+
             groups = self._load_wecom_proxy_groups()
+            preparing = pilot_groups() | self._wecom_preparing_groups
             desired = set()
             for group in groups:
-                for kind, callback in (('monitor', self._run_wecom_proxy_monitor),
-                                       ('dispatch', self._run_wecom_proxy_dispatch)):
+                callbacks = [('monitor', self._run_wecom_proxy_monitor), ('dispatch', self._run_wecom_proxy_dispatch)]
+                if group in preparing:
+                    callbacks.append(('prepare', self._run_wecom_proxy_prepare))
+                for kind, callback in callbacks:
                     job_id = f'job_system_wecom_proxy_{kind}:{group[0]}:{group[1]}:{group[2]}'
                     desired.add(job_id)
                     if self._scheduler.get_job(job_id) is None:
@@ -1547,10 +1577,11 @@ class ScheduledTaskManager:
                             max_instances=1, coalesce=True,
                             next_run_time=datetime.now(self._scheduler.timezone))
             for job in self._scheduler.get_jobs():
-                if (job.id.startswith('job_system_wecom_proxy_monitor:')
-                        or job.id.startswith('job_system_wecom_proxy_dispatch:')) \
+                if job.id.startswith(tuple(_WECOM_PROXY_JOB_PREFIX + kind + ':' for kind in ('monitor', 'dispatch', 'prepare'))) \
                         and job.id not in desired:
                     self._scheduler.remove_job(job.id)
+            with self._wecom_proxy_wake_lock:
+                self._wecom_proxy_pending.intersection_update(desired)
         except Exception as e:  # noqa: BLE001 登记失败保留已注册的设备组 job
             logger.opt(exception=True).error(f'后端日志：企微代理设备组登记异常: {e}')
 
@@ -1562,6 +1593,20 @@ class ScheduledTaskManager:
         """
         with self._wecom_monitor_active_lock:
             self._wecom_monitor_active.add(group_key)
+        # Batch receipt wakes use the APScheduler completion event, which runs
+        # after the executor releases the job's single-instance slot.
+        receipt_wake = self._begin_wecom_proxy_job('monitor', group_key)
+        idle_due = None
+
+        def defer_idle(delay):
+            nonlocal idle_due
+            scheduler = self._scheduler
+            job = scheduler and scheduler.get_job(_WECOM_PROXY_JOB_PREFIX + 'monitor:' + ':'.join(group_key))
+            if not job or job.next_run_time is None:
+                return False
+            idle_due = datetime.now(scheduler.timezone) + timedelta(seconds=delay)
+            return True
+
         loop = None
         # 后台线程无 HTTP 上下文，显式挂租户归属供日志展示（日志降噪规范 2026-12-10）
         with logger.contextualize(tenant=group_key[0]):
@@ -1569,8 +1614,14 @@ class ScheduledTaskManager:
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 from src.wecom_conversation.proxy_monitor import run_tick
-                if loop.run_until_complete(run_tick(group_key)):
-                    self._wake_wecom_proxy_job('dispatch', group_key)
+                tick = run_tick(group_key, receipt_wake=True, defer_idle=defer_idle) if receipt_wake else run_tick(group_key)
+                if loop.run_until_complete(tick):
+                    if receipt_wake:
+                        self._wake_wecom_proxy_dispatch(group_key)
+                    else:
+                        self._wake_wecom_proxy_job('dispatch', group_key)
+                        self._record_wecom_proxy_wake('prepare', group_key)
+                return idle_due
             except Exception as e:
                 logger.opt(exception=True).error(f"后端日志：企微代理监控轮询异常: {e}")
             finally:
@@ -1583,10 +1634,73 @@ class ScheduledTaskManager:
                     self._wecom_monitor_active.discard(group_key)
 
     def _wake_wecom_proxy_monitor(self, group_key):
-        # APScheduler 会推进被单实例限制跳过的轮询，忙时保留原到期时间。
+        # APScheduler advances skipped ticks. While the legacy monitor runs,
+        # keep the original poll time.
         with self._wecom_monitor_active_lock:
             if group_key not in self._wecom_monitor_active:
                 self._wake_wecom_proxy_job('monitor', group_key)
+
+    def _wake_wecom_proxy_batch_monitor(self, group_key):
+        self._record_wecom_proxy_wake('monitor', group_key)
+
+    def _wake_wecom_proxy_dispatch(self, group_key):
+        self._record_wecom_proxy_wake('dispatch', group_key)
+        self._record_wecom_proxy_wake('prepare', group_key)
+
+    def _begin_wecom_proxy_job(self, kind, group_key):
+        job_id = f'{_WECOM_PROXY_JOB_PREFIX}{kind}:' + ':'.join(group_key)
+        with self._wecom_proxy_wake_lock:
+            self._wecom_proxy_active[job_id] += 1
+            pending = job_id in self._wecom_proxy_pending
+            self._wecom_proxy_pending.discard(job_id)
+            return pending
+
+    def _record_wecom_proxy_wake(self, kind, group_key):
+        scheduler = self._scheduler
+        if scheduler is None:
+            return
+        job_id = f'{_WECOM_PROXY_JOB_PREFIX}{kind}:' + ':'.join(group_key)
+        job = scheduler.get_job(job_id)
+        if job is None or job.args != (group_key,) or job.next_run_time is None:
+            return
+        with self._wecom_proxy_wake_lock:
+            self._wecom_proxy_pending.add(job_id)
+            active = self._wecom_proxy_active[job_id]
+        if not active:
+            self._wake_wecom_proxy_job(kind, group_key)
+
+    def _after_wecom_proxy_job(self, event):
+        job_id = event.job_id
+        kind = job_id.partition(':')[0].removeprefix(_WECOM_PROXY_JOB_PREFIX)
+        if kind not in ('monitor', 'dispatch', 'prepare'):
+            return
+        # The executor has released max_instances. Keep recording receipts as
+        # pending until the timer is armed so a concurrent wake still wins.
+        scheduler = self._scheduler
+        due = getattr(event, 'retval', None)
+        timer_failed = False
+        if kind == 'monitor' and due is not None and scheduler is not None:
+            try:
+                job = scheduler.get_job(job_id)
+                if job is not None and job.next_run_time is not None and job.next_run_time > due:
+                    job.modify(next_run_time=max(due, datetime.now(scheduler.timezone)))
+            except JobLookupError:
+                pass
+            except Exception as error:
+                timer_failed = True
+                logger.warning(f'后端日志：企微空闲监控提前调度异常，立即唤醒 error={type(error).__name__}')
+        # APScheduler emits completion after releasing its single-instance slot.
+        # Count overlapping callbacks in case the next tick starts before this listener.
+        with self._wecom_proxy_wake_lock:
+            if self._wecom_proxy_active[job_id] > 1:
+                self._wecom_proxy_active[job_id] -= 1
+                return
+            self._wecom_proxy_active.pop(job_id, None)
+            pending = job_id in self._wecom_proxy_pending
+        if (pending or timer_failed) and scheduler is not None:
+            job = scheduler.get_job(job_id)
+            if job is not None:
+                self._wake_wecom_proxy_job(kind, job.args[0])
 
     def _wake_wecom_proxy_job(self, kind, group_key):
         """提前同组已注册的作业，保留原定期轮询及单实例限制。"""
@@ -1610,13 +1724,27 @@ class ScheduledTaskManager:
         代理任务契约 §5/§6（P6）：核定终态 Runner、释放等待、恢复驱动与派发；
         与监控循环同进程（Q1 单持有者），组级锁互斥见两模块 docstring。
         """
+        self._run_wecom_proxy_reply_job(group_key, 'dispatch')
+
+    def _run_wecom_proxy_prepare(self, group_key):
+        self._run_wecom_proxy_reply_job(group_key, 'prepare')
+
+    def _run_wecom_proxy_reply_job(self, group_key, kind):
+        self._begin_wecom_proxy_job(kind, group_key)
         # 后台线程无 HTTP 上下文，显式挂租户归属供日志展示（日志降噪规范 2026-12-10）
         with logger.contextualize(tenant=group_key[0]):
             loop = asyncio.new_event_loop()
             try:
                 asyncio.set_event_loop(loop)
                 from src.wecom_conversation.proxy_dispatcher import run_tick
-                loop.run_until_complete(run_tick(group_key))
+                if kind == 'prepare':
+                    tick = run_tick(group_key, lane='prepare',
+                                    wake_delivery=lambda key: self._record_wecom_proxy_wake('dispatch', key))
+                elif self._scheduler and self._scheduler.get_job(_WECOM_PROXY_JOB_PREFIX + 'prepare:' + ':'.join(group_key)):
+                    tick = run_tick(group_key, lane='device', wake_monitor=self._wake_wecom_proxy_batch_monitor)
+                else:
+                    tick = run_tick(group_key)
+                loop.run_until_complete(tick)
             except Exception as e:
                 logger.opt(exception=True).error(f"后端日志：企微代理派发轮询异常: {e}")
             finally:
@@ -1665,8 +1793,12 @@ class ScheduledTaskManager:
             self._wecom_monitor_wake.stop()
             self._wecom_monitor_wake = None
         if self._scheduler:
+            self._scheduler.remove_listener(self._after_wecom_proxy_job)
             self._scheduler.shutdown(wait=True)
             self._scheduler = None
+        with self._wecom_proxy_wake_lock:
+            self._wecom_proxy_active.clear()
+            self._wecom_proxy_pending.clear()
         self._running = False
 
         # 释放分布式锁

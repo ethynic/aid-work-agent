@@ -65,7 +65,9 @@ Path(""" + repr(str(proof)) + ").write_text(json.dumps(proof))\n")
     assert not observed["main_loaded"]
     destination = workers.storage / "tenants" / (actor.tenant_id or "_anonymous") / "conversation"
     paths = [Path(path) for path in observed["paths"]]
-    assert all(path.parent == destination and path.exists() for path in paths)
+    assert paths[0].parent.parent == destination and paths[0].name == "fixture-word.docx"
+    assert all(path.parent == destination for path in paths[1:])
+    assert all(path.is_file() for path in paths)
     from docx import Document
     import fitz, openpyxl
     from pptx import Presentation

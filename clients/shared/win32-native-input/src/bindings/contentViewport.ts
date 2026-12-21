@@ -1,4 +1,5 @@
 import koffi from 'koffi'
+import { ContentDocumentCountError } from '../errors.js'
 import type { ContentViewport, Rect } from '../types.js'
 
 // UIAutomationClient.h: IUIAutomation / IUIAutomationElement / TreeWalker vtables.
@@ -53,6 +54,7 @@ export function openContentViewport(hwnd: number): ContentViewport {
   const root: (ComPointer | null)[] = [null]
   const walker: (ComPointer | null)[] = [null]
   const documents: ComPointer[] = []
+  let offscreen = 0
   let closed = false
   const close = () => {
     if (closed) return
@@ -73,7 +75,7 @@ export function openContentViewport(hwnd: number): ContentViewport {
           const addRef = koffi.decode(koffi.decode(element, 'void *'), koffi.sizeof('void *'), 'void *')
           koffi.call(addRef, releaseType, element)
           documents.push(element)
-        }
+        } else offscreen++
         return // Exclude iframe documents and all web page descendants.
       }
       const child: (ComPointer | null)[] = [null]
@@ -89,7 +91,7 @@ export function openContentViewport(hwnd: number): ContentViewport {
       }
     }
     visit(root[0]!)
-    if (documents.length !== 1) throw new Error(`Expected exactly one visible browser content document; found ${documents.length}; input refused`)
+    if (documents.length !== 1) throw new ContentDocumentCountError(documents.length, offscreen)
     return {
       readRect(): Rect {
         if (closed || integer(documents[0]!, 38)) throw new Error('Browser content observation is no longer visible; input refused')

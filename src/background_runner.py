@@ -242,6 +242,19 @@ async def _run():
             f"background runner: 乐享知识库导入调度器启动失败（不影响 runner）: {e}",
         )
 
+    # 6c. 知识库异步上传调度（P1：上传秒回入队，background 逐个处理；单副本
+    # Redis 锁，启动失败不影响 runner）
+    _kb_ingest_scheduler = None
+    try:
+        from src.knowledge.ingest_scheduler import KnowledgeIngestScheduler
+
+        _kb_ingest_scheduler = KnowledgeIngestScheduler()
+        await _kb_ingest_scheduler.start()
+    except Exception as e:
+        logger.opt(exception=True).error(
+            f"background runner: 知识库上传调度器启动失败（不影响 runner）: {e}",
+        )
+
     # 7. 租户定制模块调度按需加载（configs/config.yaml tenant_custom_modules 清单
     # 控制；每个工厂返回带 start()/stop() 的调度器，启动失败不影响 runner）
     _optional_schedulers = []
@@ -333,6 +346,12 @@ async def _run():
             await _lxkb_scheduler.stop()
     except Exception as e:
         logger.opt(exception=True).error(f"background runner: 乐享知识库导入调度器 stop error: {e}")
+
+    try:
+        if _kb_ingest_scheduler is not None:
+            await _kb_ingest_scheduler.stop()
+    except Exception as e:
+        logger.opt(exception=True).error(f"background runner: 知识库上传调度器 stop error: {e}")
 
     try:
         if _wmp_scheduler is not None:

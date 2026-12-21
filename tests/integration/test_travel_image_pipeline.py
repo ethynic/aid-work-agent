@@ -11,14 +11,14 @@
      dict 形式返回到 `results[i].cover_image`
 3. `test_inline_file_id_to_word`
    - 验证含 `![](file_id:file_xxx)` 的 Markdown 经过 `inline_images` 后被替换为本地
-     路径，并返回对应的 ImageRef（不真实跑 Pandoc，避免依赖系统二进制）
+     路径，并返回对应的 ImageRef
 4. `test_e2e_attraction_search_to_word_pipeline`
    - 模拟完整管线（attraction_search → 拼接 Markdown → convert_async），
-     mock Pandoc 与 ImageRegistry，断言 inline_images 被触发且 tenant_id 已传递
+     用真实租户存储文件验证 file_id 寻址与 Word Service 生成的可编辑文档
 
 mock 策略说明（与计划一致）：
-- 不真启 FastAPI、不真连 PostgreSQL、不真调 LLM / dashscope
-- 不真实跑 Pandoc（依赖系统二进制，CI 不稳），仅断言到 inline_images 输出
+- 直接调用工具和服务，不依赖业务数据库数据、LLM 或 dashscope
+- 内联单测检查图片替换，完整管线直接检查原生 DOCX
 - 单元级别的「集成」测试：直接调 retriever / tool 方法，跳过 HTTP 路由层
 - 真实文件用 tmp_path fixture，路径用 pathlib.Path（Windows 兼容）
 """
@@ -315,7 +315,7 @@ async def test_inline_file_id_to_word(tmp_png, mock_image_ref):
     """验证含 `![](file_id:file_xxx)` 的 Markdown 经过 inline_images 后
     被替换为本地路径，并返回 ImageRef 列表。
 
-    不真实跑 Pandoc（依赖系统二进制，CI 不稳）；只断言到 inline_images 输出。
+    此用例只检查 inline_images 输出。
     """
     from src.tools._image_inliner import inline_images
 
@@ -347,19 +347,18 @@ async def test_inline_file_id_to_word(tmp_png, mock_image_ref):
 # ============================================================
 
 @pytest.mark.asyncio
-async def test_e2e_attraction_search_to_word_pipeline(mock_image_ref, tmp_png):
+async def test_e2e_attraction_search_to_word_pipeline(mock_image_ref, tmp_png, tmp_path, monkeypatch):
     """完整管线模拟：attraction_search 返回带 cover_image 的结果 → 拼接 Markdown → convert_async。
 
     mock 策略：
     - 不真实跑 attraction_search（避免依赖 DB/embedding）：构造一个等价的 results
     - 从 results 提取 cover_image.file_id，拼成含 `![](file_id:file_xxx)` 的 Markdown
-    - mock ImageRegistry（让 inline_images 能解析 file_id）
-    - mock `src.tools.word.md_to_word._pandoc_convert`（避免依赖真实 Pandoc 二进制），
-      返回一个简单 Document
+    - 在当前租户的附件目录放入景点图，按 file_id 寻址
     - 调 await convert_async(md_text, tenant_id="t1")
-    - 断言：convert_async 内 inline_images 被触发（输出 markdown 不含 file_id:，含本地路径），
-      _pandoc_convert 被调用且参数中 markdown 已被 inline 处理
+    - 断言产出的 DOCX 保留章节、行程表和原生图片
     """
+    from io import BytesIO
+
     from docx import Document
 
     from src.tools.word.md_to_word import convert_async
@@ -379,54 +378,19 @@ async def test_e2e_attraction_search_to_word_pipeline(mock_image_ref, tmp_png):
         "*黄果树瀑布是亚洲第一大瀑布*\n"
     )
 
-    # 3. mock ImageRegistry（让 inline_images 解析 file_id 为本地路径）
-    fake_registry = MagicMock(
-        get_ref_by_file_id=AsyncMock(return_value=mock_image_ref),
-        resolve_local_path=AsyncMock(return_value=Path(tmp_png)),
-    )
+    # 3. 使用租户存储中的真实文件，验证 Word 通过 file_id 定位图片。
+    monkeypatch.setenv("AGENT_RUNNER_STORAGE_ROOT", str(tmp_path))
+    cover = tmp_path / "tenants" / "t1" / "images" / f"{file_id}.png"
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(Path(tmp_png).read_bytes())
+    doc = await convert_async(md_text, tenant_id="t1", user_id="u1")
 
-    # 4. mock _pandoc_convert，捕获传入的 markdown 并返回简单 Document
-    captured_markdown = {"value": ""}
-
-    def fake_pandoc_convert(md_text_arg, reference_doc=None, title="", author=""):
-        # 记录 inline 处理后的 markdown（验证 file_id: 已被替换为本地路径）
-        captured_markdown["value"] = md_text_arg
-        return Document()
-
-    with patch(
-        # _image_inliner 顶层 import 绑定到本模块的 get_image_registry，
-        # 必须在该模块的引用上 patch
-        "src.tools._image_inliner.get_image_registry",
-        return_value=fake_registry,
-    ), patch(
-        "src.tools.word.md_to_word._pandoc_convert",
-        side_effect=fake_pandoc_convert,
-    ), patch(
-        "src.tools.word.md_to_word._ensure_cjk_fonts",
-        return_value=None,
-    ), patch(
-        "src.tools.word.md_to_word._apply_template_table_style",
-        return_value=None,
-    ):
-        doc = await convert_async(md_text, tenant_id="t1", user_id="u1")
-
-    # 1. convert_async 返回 Document 实例（mock 版）
-    assert doc is not None, "convert_async 未返回 Document"
-
-    # 2. inline_images 被触发：传入 _pandoc_convert 的 markdown 不应再含 file_id:file_xxx
-    captured = captured_markdown["value"]
-    assert f"file_id:{file_id}" not in captured, \
-        f"file_id: 标记未被替换为本地路径，captured: {captured}"
-
-    # 3. 本地路径应在 captured 中出现（替换成功）
-    # inline_images 把 src 替换为本地路径字符串
-    assert tmp_png in captured or Path(tmp_png).name in captured, \
-        f"captured markdown 未含本地图片路径: {captured}"
-
-    # 4. 章节结构应保留（图集标题 / 三级标题）
-    assert "景点图集" in captured, f"图集章节丢失: {captured}"
-    assert "黄果树瀑布" in captured, f"景点名丢失: {captured}"
-
-    # 5. ImageRegistry.get_ref_by_file_id 被调用（说明 inline_images 解析了 file_id）
-    assert fake_registry.get_ref_by_file_id.called, \
-        "ImageRegistry.get_ref_by_file_id 未被调用（inline_images 未触发）"
+    output = BytesIO()
+    doc.save(output)
+    reopened = Document(output)
+    assert len(reopened.inline_shapes) == 1
+    assert reopened.tables[0].cell(1, 1).text == "游览景点"
+    assert [paragraph.text for paragraph in reopened.paragraphs if paragraph.style.name == "Heading 3"] == ["黄果树瀑布"]
+    assert [paragraph.text for paragraph in reopened.paragraphs if paragraph.text == "黄果树瀑布"] == [
+        "黄果树瀑布", "黄果树瀑布",
+    ]

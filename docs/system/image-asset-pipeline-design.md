@@ -7,6 +7,7 @@
 > **关联规范**：[file_usage.md](file_usage.md) / [cache_usage.md](cache_usage.md) / [backend_dev.md](../../.claude/rules/backend_dev.md)
 > **关联想法登记**：[ideas.md](../ideas.md) 系统功能 #37
 > **关联开发计划**：[plan-image-asset-pipeline.md](../plans/plan-image-asset-pipeline.md)
+> **Word 路径更新（2026-11-30）**：Word 适配层解析实际渲染的图片节点，按租户授权本地附件和公开网络图片，再将路径交给原生 Word Service。下文的 Pandoc 路径是初版设计记录。 [Word 原生渲染设计](../tools/word/word_tool_design.md#13-markdown-转-word-原生渲染)
 
 ---
 

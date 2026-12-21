@@ -532,6 +532,7 @@ CREATE TABLE IF NOT EXISTS documents (
     height INTEGER,
     mime_type TEXT,
     raw_text TEXT,
+    upload_content_hash TEXT,
     metadata TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -552,6 +553,9 @@ ALTER TABLE documents ADD COLUMN IF NOT EXISTS external_id TEXT;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'active';
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS upload_content_hash TEXT;
+CREATE INDEX IF NOT EXISTS idx_documents_upload_hash ON documents(tenant_id, upload_content_hash)
+    WHERE upload_content_hash IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_tenant ON documents(tenant_id);
@@ -627,6 +631,31 @@ CREATE TABLE IF NOT EXISTS tdoc_credentials (
     UNIQUE(tenant_id, user_id)
 );
 
+-- 知识库异步上传任务队列（诺度 2026-12-11 事故 P1：上传秒回入队，后台逐个处理）
+CREATE TABLE IF NOT EXISTS knowledge_ingest_tasks (
+    id SERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
+    task_uuid TEXT UNIQUE NOT NULL,
+    tenant_id TEXT NOT NULL,
+    user_id TEXT,
+    file_path TEXT NOT NULL,
+    file_filename TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    source_type TEXT,
+    sub_category TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    error_code TEXT,
+    doc_id INTEGER,
+    started_at TIMESTAMP,
+    finished_at TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_kit_tenant_status ON knowledge_ingest_tasks(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_kit_tenant_hash ON knowledge_ingest_tasks(tenant_id, content_hash);
+
 -- 腾讯文档导入批次表
 CREATE TABLE IF NOT EXISTS tdoc_import_batches (
     batch_id TEXT PRIMARY KEY,
@@ -647,6 +676,8 @@ CREATE INDEX IF NOT EXISTS idx_tdoc_batches_tenant ON tdoc_import_batches(tenant
 -- 腾讯文档导入批次项表（每篇文档一行）
 CREATE TABLE IF NOT EXISTS tdoc_import_items (
     id BIGSERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
     batch_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
     tdoc_file_id TEXT NOT NULL,
@@ -706,6 +737,8 @@ CREATE INDEX IF NOT EXISTS idx_lxkb_batches_tenant ON lxkb_import_batches(tenant
 -- 乐享知识库导入批次项表（每个知识节点一行）
 CREATE TABLE IF NOT EXISTS lxkb_import_items (
     id BIGSERIAL PRIMARY KEY,
+    claim_version BIGINT NOT NULL DEFAULT 0,
+    lease_until TIMESTAMPTZ,
     batch_id TEXT NOT NULL,
     tenant_id TEXT NOT NULL,
     lxkb_entry_id TEXT NOT NULL,
@@ -1185,6 +1218,7 @@ CREATE TABLE IF NOT EXISTS subagent_definitions (
     upload_accept TEXT,
     recap JSONB DEFAULT '{}',
     enable_thinking BOOLEAN,
+    identity_mode TEXT,
     PRIMARY KEY (id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_subagent_def_agent_id ON subagent_definitions USING btree (agent_id);
@@ -1335,6 +1369,7 @@ CREATE TABLE IF NOT EXISTS local_tool_invocations (
     claim_token_hash TEXT,
     lease_expires_at TIMESTAMP,
     result_json JSONB,
+    boss_ranking JSONB,
     error_code TEXT,
     error_message TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -2091,6 +2126,21 @@ CREATE TABLE IF NOT EXISTS work_report_preferences (
 -- =================== 招聘操作智能体（recruiting-operator）===================
 -- 简历库：保存从 BOSS 直聘 CLI 采集的候选人简历（截图图片 file_id 引用、OCR 全文、
 -- 基本信息 JSONB、关联职位、获取日期）。与 deploy/db_update.sql 2026-08-16 条目保持一致。
+CREATE TABLE IF NOT EXISTS bs_recruiting_operator_boss_polls (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    job_id UUID NOT NULL,
+    device_id UUID NOT NULL,
+    enabled BOOLEAN NOT NULL,
+    scope TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    window_hours INT NOT NULL,
+    interval_minutes INT NOT NULL,
+    enabled_at TIMESTAMP NOT NULL DEFAULT LOCALTIMESTAMP,
+    batch_id UUID,
+    PRIMARY KEY (tenant_id,user_id,job_id)
+);
+
 CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     id SERIAL PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -2110,6 +2160,8 @@ CREATE TABLE IF NOT EXISTS bs_recruiting_operator_resumes (
     match_summary TEXT,
     match_status TEXT,
     key_info JSONB,
+    boss_target JSONB,
+    boss_followup JSONB,
     fetched_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -6080,6 +6132,8 @@ CREATE TABLE IF NOT EXISTS bs_wecom_proxy_batches (
     runner_id TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     submit_text TEXT,
+    reply_mode TEXT,
+    reply_plan JSONB,
     send_results JSONB NOT NULL DEFAULT '[]'::jsonb,
     end_json JSONB,
     cli_error TEXT,

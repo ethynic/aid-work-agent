@@ -59,7 +59,7 @@ async def original_invocation(proxy, operation, device, arguments, *, plugin_man
         options['automatic_provider'] = provider
     return await operation.owner.bind_invocation(branch=operation.branch,
         ordinal=operation.ordinal, tool_name=proxy.name, device=device,
-        arguments=arguments, provider_key=proxy.invocation_provider_key,
+        arguments=arguments, provider_key=provider if plugin_manifest_digest else proxy.invocation_provider_key,
         deadline_at=deadline, **options)
 
 

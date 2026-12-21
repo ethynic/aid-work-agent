@@ -37,7 +37,9 @@
 """
 from __future__ import annotations
 
+import asyncio
 import re
+from uuid import UUID
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
@@ -45,6 +47,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
+from src.local_tools import boss_poll
 from src.saas.context import get_current_tenant_id
 from src.api.auth import get_current_user
 from src.services import recruiting_resume_service as resume_service
@@ -505,6 +508,7 @@ class CreateJobRequest(BaseModel):
     notes: Optional[str] = Field(None, description="职位备注（技术栈/团队说明等）")
     status: Optional[str] = Field(None, description="职位状态：active=正常可选（默认）/ paused=暂停存档")
     match_threshold: Optional[int] = Field(None, description="匹配及格线 0-100（默认 70，服务层校验取值范围）")
+    greeting_mode: Optional[str] = Field(None, description="自动打招呼方式 immediate / ranked，不代表发送授权")
     job_requirements: Optional[Dict[str, Any]] = Field(
         None,
         description="职位筛选模板：experiences/educations/job_statuses 多选、salary_range 手填 K 范围、vip_filters 高级筛选；兼容旧 experience/salary。keywords 为评分关键词，不是 BOSS 牛人关键词",
@@ -516,6 +520,7 @@ class UpdateJobRequest(BaseModel):
     notes: Optional[str] = Field(None, description="职位备注")
     status: Optional[str] = Field(None, description="职位状态：active/paused")
     match_threshold: Optional[int] = Field(None, description="匹配及格线 0-100（服务层校验取值范围）")
+    greeting_mode: Optional[str] = Field(None, description="自动打招呼方式 immediate / ranked，不代表发送授权")
     job_requirements: Optional[Dict[str, Any]] = Field(
         None, description="结构化职位要求（结构校验同创建；传 {} 清空）"
     )
@@ -593,6 +598,7 @@ async def create_job(req: CreateJobRequest, request: Request):
                 status=req.status,
                 match_threshold=req.match_threshold,
                 job_requirements=req.job_requirements,
+                greeting_mode=req.greeting_mode,
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)
@@ -621,6 +627,32 @@ async def get_job(job_id: str, request: Request):
         return _error_response("职位详情查询失败", str(e))
 
 
+@router.get("/jobs/{job_id}/boss-poll")
+async def get_boss_poll(job_id: UUID, request: Request):
+    return await _boss_poll(request, job_id)
+
+
+@router.put("/jobs/{job_id}/boss-poll")
+async def set_boss_poll(job_id: UUID, request: Request, body: boss_poll.PollSettings):
+    return await _boss_poll(request, job_id, body)
+
+
+async def _boss_poll(request, job_id, body=None):
+    tenant, user = _require_tenant(), get_current_user(request)
+    if not tenant or not user or not user.get("user_id"):
+        return _error_response("无法确认当前用户", "Missing poll owner", 403)
+    try:
+        scope = tenant, user['user_id'], str(job_id)
+        data = await asyncio.to_thread(boss_poll.get, *scope) if body is None else await asyncio.to_thread(
+            boss_poll.save, *scope, body)
+        return {"success": True, "data": data}
+    except ValueError as error:
+        return _error_response(str(error), "Invalid poll settings", 400)
+    except Exception as error:
+        logger.error("BOSS 跟进设置操作失败，error={}", type(error).__name__)
+        return _error_response("跟进设置操作失败", type(error).__name__)
+
+
 @router.patch("/jobs/{job_id}")
 async def update_job(job_id: str, req: UpdateJobRequest, request: Request):
     """更新职位（仅传的字段：job_name/notes/status/match_threshold/job_requirements），updated_at=NOW()"""
@@ -637,6 +669,7 @@ async def update_job(job_id: str, req: UpdateJobRequest, request: Request):
                 status=req.status,
                 match_threshold=req.match_threshold,
                 job_requirements=req.job_requirements,
+                greeting_mode=req.greeting_mode,
             )
         except ValueError as e:
             return _error_response(str(e), str(e), 400)

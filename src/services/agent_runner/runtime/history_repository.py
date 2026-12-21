@@ -45,7 +45,16 @@ class HistoryRepository:
                   AND (m.compacted = FALSE OR m.compacted IS NULL)
                 ORDER BY m.id DESC LIMIT %s
             """, (session_id, self.identity.tenant_id, self.identity.user_id, limit))
-            return list(reversed([dict(row) for row in cursor.fetchall()]))
+            messages = list(reversed([dict(row) for row in cursor.fetchall()]))
+        # metadata 为 TEXT 列（JSON 字符串）：与 read_channel 同口径在仓库边界统一解析。
+        # 不解析会导致压缩模块 _format_messages_for_prompt 对 tool 消息调用
+        # meta.get() 抛 AttributeError -> 压缩持续跳过 -> DeepSeek 前缀缓存失效、积分暴涨
+        # （2026-12-14 生产事故）。非对象 JSON（数组/双编码字符串）降级为 {}。
+        for message in messages:
+            message["metadata"] = self._decode_json_field(message.get("metadata"), {})
+            if not isinstance(message["metadata"], dict):
+                message["metadata"] = {}
+        return messages
 
     def read_channel(self, session_id, limit=100, include_recalled=False):
         if self.identity.session_kind != "channel" or session_id != self.identity.session_id:
@@ -66,13 +75,14 @@ class HistoryRepository:
             """, (session_id, self.identity.tenant_id, limit))
             messages = [dict(row) for row in cursor.fetchall()]
         for message in messages:
-            for field in ("metadata", "attachments"):
-                value = message.get(field)
-                if isinstance(value, str):
-                    try:
-                        message[field] = json.loads(value)
-                    except ValueError:
-                        message[field] = {} if field == "metadata" else []
+            # 同 read_web：仓库边界统一解析并保证 dict 形态，非对象 JSON 降级为 {}，
+            # 防止下游 meta.get() 在 list/str 形态上抛 AttributeError
+            message["metadata"] = self._decode_json_field(message.get("metadata"), {})
+            if not isinstance(message["metadata"], dict):
+                message["metadata"] = {}
+            message["attachments"] = self._decode_json_field(message.get("attachments"), [])
+            if not isinstance(message["attachments"], list):
+                message["attachments"] = []
         return messages
 
     @staticmethod

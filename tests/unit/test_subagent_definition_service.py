@@ -116,3 +116,95 @@ class TestApplySkillRequirements:
         assert applied == []
         assert tools == {"inherit": True, "additional": []}
         assert recap == {"tasks": []}
+
+
+class TestValidateIdentityMode:
+    """agent_definitions._validate_identity_mode 定版规则"""
+
+    def _skill_mock(self, identity_mode):
+        from unittest.mock import MagicMock
+        return MagicMock(identity_mode=identity_mode)
+
+    def _patch_registry(self, skill_map):
+        """skill_map: {skill_name: identity_mode 或 None}"""
+        from unittest.mock import MagicMock, patch
+
+        registry = MagicMock()
+        registry.get_all_skill.side_effect = (
+            lambda name: MagicMock(identity_mode=skill_map.get(name)) if name in skill_map else None
+        )
+        agent = MagicMock()
+        agent.skill_registry = registry
+        return patch("src.core.agent.get_master_agent", return_value=agent)
+
+    def test_auto_apply_from_single_declaration(self):
+        from src.api.agent_definitions import _NO_CHANGE, _validate_identity_mode
+
+        with self._patch_registry({"form-filling-api": "visitor_self"}):
+            mode, err, _ = _validate_identity_mode(
+                {"allowed": ["form-filling-api"]}, None, False)
+        assert err is None
+        assert mode == "visitor_self"
+
+    def test_no_declaration_no_change(self):
+        from src.api.agent_definitions import _NO_CHANGE, _validate_identity_mode
+
+        with self._patch_registry({"some-skill": None}):
+            mode, err, _ = _validate_identity_mode(
+                {"allowed": ["some-skill"]}, None, False)
+        assert err is None
+        assert mode is _NO_CHANGE
+
+    def test_explicit_matching_declaration_ok(self):
+        from src.api.agent_definitions import _validate_identity_mode
+
+        with self._patch_registry({"form-filling-api": "visitor_self"}):
+            mode, err, _ = _validate_identity_mode(
+                {"allowed": ["form-filling-api"]}, "visitor_self", True)
+        assert err is None
+        assert mode == "visitor_self"
+
+    def test_explicit_conflicting_declaration_rejected(self):
+        from src.api.agent_definitions import _validate_identity_mode
+
+        with self._patch_registry({"form-filling-api": "visitor_self"}):
+            mode, err, _ = _validate_identity_mode(
+                {"allowed": ["form-filling-api"]}, "assignee_proxy", True)
+        assert mode is None
+        assert err and "冲突" in err
+
+    def test_explicit_invalid_value_rejected(self):
+        from src.api.agent_definitions import _validate_identity_mode
+
+        mode, err, _ = _validate_identity_mode(None, "owner_proxy", True)
+        assert mode is None
+        assert err and "非法" in err
+
+    def test_explicit_null_clears_to_auto(self):
+        """显式 null（清除）→ 恢复自动推导；无声明时落 None"""
+        from src.api.agent_definitions import _validate_identity_mode
+
+        mode, err, _ = _validate_identity_mode(None, None, True)
+        assert err is None
+        assert mode is None
+
+    def test_conflicting_skill_declarations_rejected(self):
+        from src.api.agent_definitions import _validate_identity_mode
+
+        with self._patch_registry({"form-filling-api": "visitor_self",
+                                   "pre-sales-api": "assignee_proxy"}):
+            mode, err, involved = _validate_identity_mode(
+                {"allowed": ["form-filling-api", "pre-sales-api"]}, None, False)
+        assert mode is None
+        assert err and "冲突" in err
+        assert "form-filling-api" in involved and "pre-sales-api" in involved
+
+    def test_no_declaration_explicit_value_accepted(self):
+        """无技能声明时管理员可显式指定（身份语义手动定版）"""
+        from src.api.agent_definitions import _validate_identity_mode
+
+        with self._patch_registry({"some-skill": None}):
+            mode, err, _ = _validate_identity_mode(
+                {"allowed": ["some-skill"]}, "visitor_self", True)
+        assert err is None
+        assert mode == "visitor_self"

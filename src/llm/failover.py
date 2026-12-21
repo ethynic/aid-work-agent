@@ -276,6 +276,7 @@ class FailoverGateway:
             "qwen": self._settings.llm.qwen,
             "zhipu": self._settings.llm.zhipu,
             "deepseek": self._settings.llm.deepseek,
+            "deepseek_qn": self._settings.llm.deepseek_qn,
             "moonshot": self._settings.llm.moonshot,
         }
         return mapping.get(name)
@@ -641,6 +642,7 @@ class FailoverGateway:
             "qwen": self._settings.llm.qwen.model,
             "zhipu": self._settings.llm.zhipu.model,
             "deepseek": self._settings.llm.deepseek.model,
+            "deepseek_qn": self._settings.llm.deepseek_qn.model,
         }
         return mapping.get(self._primary_name, "unknown")
 

@@ -1,10 +1,14 @@
 /** Three-tool DB read facade. Locators identify conversations; they grant no authority. */
-import { basename } from 'node:path'
+import { basename, dirname } from 'node:path'
+import { statSync, watch, type FSWatcher } from 'node:fs'
 import { CodedOperationError, CancelledError, type ErrorCode, type OpContext } from '../../operations/types.js'
 import type { OperationOutcome } from '../../operations/context.js'
-import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailable } from './access.js'
+import { admitLocaldbVersion, fileIdentity, hash, prepareDecryptedDbs, unavailable,
+  type PreparedDecryptedDbs, type PrepareDecryptedParams } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
+import { probeMonitorLoginState } from './login.js'
+import { createDpapiSession } from '../../security/dpapi.js'
 import { runLocaldbPy } from './driver.js'
 import { normalizeMessages, type RawMessageRow } from './messages.js'
 import type { LocaldbReadDeps } from './readSession.js'
@@ -14,8 +18,10 @@ export const SESSION_RESULT_BYTES = 16 * 1024
 /** 日期模式每页默认条数（设计 §4.1：每页总数默认 100，预算不足可更少并续页）。 */
 export const DAY_READ_LIMIT = 100
 export interface AttachmentRead { message_id: number; offset?: number; max_bytes?: number }
+interface MonitorBatch { version: 1; targets: { session: string; cursor: string }[]
+  wait_for_change_ms?: number; change_token?: string; priority_candidates?: string[] }
 export interface SessionReadArgs { sessions?: string[]; cursor?: string; limit?: number; single?: boolean; metadataOnly?: boolean; attachment?: AttachmentRead;
-  date?: string; timezone?: string; include_context?: boolean; include_recent_context?: boolean }
+  date?: string; timezone?: string; include_context?: boolean; include_recent_context?: boolean; monitor_batch?: MonitorBatch }
 interface Locator { account: string; conversation_id: string }
 interface Cursor { account: string; generation: string; single: boolean; scope: string[] | null; state: Record<string, unknown>;
   targets?: ({ conversation_id: string } | { name: string })[] | null; requested?: string[] | null }
@@ -43,6 +49,25 @@ export function parseSession(value: string, account: string): { conversation_id:
 }
 export function validateSessionRead(args: SessionReadArgs): string | null {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return '参数必须是对象'
+  if (args.monitor_batch !== undefined) {
+    const batch = args.monitor_batch
+    if (!batch || batch.version !== 1 || !Array.isArray(batch.targets) || !batch.targets.length || batch.targets.length > 50 ||
+        Object.keys(args).some(key => !['monitor_batch', 'limit'].includes(key)) ||
+        Object.keys(batch).some(key => !['version', 'targets', 'wait_for_change_ms', 'change_token', 'priority_candidates'].includes(key)) ||
+        batch.targets.some(target => !target || Object.keys(target).some(key => !['session', 'cursor'].includes(key)) ||
+          typeof target.session !== 'string' || !target.session.startsWith('ws1.') || target.session.length > 2048 ||
+          typeof target.cursor !== 'string' || !target.cursor.startsWith('wb1.') || target.cursor.length > 16384) ||
+        new Set(batch.targets.map(target => target.session)).size !== batch.targets.length) return '批量监控须提供独立的稳定会话和各自原游标'
+    if (batch.priority_candidates !== undefined && (
+        batch.wait_for_change_ms !== undefined || !Array.isArray(batch.priority_candidates) ||
+        !batch.priority_candidates.length || batch.priority_candidates.length > 500 ||
+        batch.priority_candidates.some(value => typeof value !== 'string' || !/^[0-9a-f]{16}$/.test(value)))) return '批量优先提示仅接受1–500个会话指纹'
+    if (batch.wait_for_change_ms !== undefined || batch.change_token !== undefined) {
+      if (batch.targets.length !== 1 || !Number.isInteger(batch.wait_for_change_ms) ||
+          batch.wait_for_change_ms! < 1 || batch.wait_for_change_ms! > 55000 ||
+          typeof batch.change_token !== 'string' || !/^[0-9a-f]{64}$/.test(batch.change_token)) return '等待库变化须提供单个原游标、上次变化标记和1–55000毫秒等待时间'
+    }
+  }
   if (args.sessions !== undefined && (!Array.isArray(args.sessions) || !args.sessions.length || args.sessions.length > 50 ||
       args.sessions.some(value => typeof value !== 'string' || !value.trim() || value.length > (value.startsWith('ws1.') ? 2048 : 100)))) return 'sessions须为1–50个会话名称或读取返回的会话标识'
   if (args.single && args.sessions?.length !== 1) return '单会话读取须提供一个session'
@@ -258,8 +283,11 @@ export async function readSessionDay(
 
 type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   workDir: string
+  windowPid: number
+  windowVersion: string
   sourceId: string
   context: Record<string, unknown>
+  baseline?: unknown
   assertFresh: (ctx: OpContext) => Promise<void>
 }) => Promise<void>
 
@@ -273,15 +301,248 @@ type BusinessSession<T> = { conversation_id: string; name: string | null; kind: 
 function normalizeBusinessMessages(rows: BusinessMessage[], account: string, baseline: boolean) {
   const byId = new Map(rows.map(row => [row.message_id, row]))
   return normalizeMessages(rows, account).map(message => ({ ...message,
+    ...(message.content_type === 1011 && message.flag === 32
+      ? { side: 'timeline' as const, kind: 'system' as const, system: true, text: '[消息已撤回]' } : {}),
     mentions: byId.get(message.msg_id)?.mentions ?? [],
     mentions_complete: byId.get(message.msg_id)?.mentions_complete ?? false,
     sender_name_source: byId.get(message.msg_id)?.sender_name_source ?? 'unresolved',
     baseline: byId.get(message.msg_id)?.baseline ?? baseline }))
 }
 
+type MonitorBatchSource = { index: number; status: 'ok' | 'failed' | 'deferred'; code?: ErrorCode;
+  rows: { message: BusinessMessage; anchor: string }[]; has_more?: boolean;
+  empty_point?: { after_id: number; anchor: string }; recent_context?: BusinessMessage[] }
+type MonitorBatchResult = { index: number; status: MonitorBatchSource['status']; code?: ErrorCode; next_cursor?: string;
+  messages?: ReturnType<typeof normalizeBusinessMessages>; has_more?: boolean;
+  recent_context?: RecentContext<ReturnType<typeof normalizeBusinessMessages>[number]> }
+
+async function readMonitorBatch(batch: MonitorBatch, limit: number, current: CurrentAccount, generation: string,
+  prepared: PreparedDecryptedDbs & { changeToken?: string }, ctx: OpContext, runPy: typeof runLocaldbPy): Promise<OperationOutcome> {
+  const valid = new Map<number, { conversation_id: string; state: Cursor['state'] }>()
+  const seen = new Set<string>()
+  const results: MonitorBatchResult[] = batch.targets.map(({ session, cursor }, index) => {
+    try {
+      const locator = parseSession(session, current.account)
+      const old = decode(cursor, 'wb1.') as Cursor
+      if (!('conversation_id' in locator) || !old || old.account !== current.account || old.generation !== generation ||
+          old.single !== false || !Array.isArray(old.scope) || old.scope.length !== 1 || old.scope[0] !== locator.conversation_id ||
+          !old.state || typeof old.state !== 'object' || seen.has(locator.conversation_id)) {
+        return { index, status: 'failed', code: 'CURSOR_UNSUPPORTED' }
+      }
+      seen.add(locator.conversation_id)
+      valid.set(index, { ...locator, state: old.state })
+      return { index, status: 'deferred' }
+    } catch (error) {
+      return { index, status: 'failed', code: error instanceof CodedOperationError ? error.code : 'CURSOR_UNSUPPORTED' }
+    }
+  })
+  const payload = { channel: 'local-db', scope: 'current_account_local_synced', navigated: false,
+    self_user_id: current.account, source_generation: generation, monitor_batch: { version: 1, targets: results } }
+  if (!valid.size) return { message: '本轮批量监控没有可用的原游标', data: payload }
+  const raw = await runPy(['sessions', '--workdir', prepared.work.dir, '--account', current.account], {
+    signal: ctx.signal, stdin: JSON.stringify({ account_dir: current.dataDir.dir, limit,
+      priority_candidates: batch.priority_candidates,
+      monitor_batch: Array.from(valid, ([index, target]) => ({ index, ...target })) }),
+  })
+  checkCancelled(ctx.signal)
+  if (!raw.ok || raw.data?.ok !== true || !Array.isArray(raw.data.monitor_batch)) {
+    const error = raw.data?.error
+    const code = error === 'IDENTITY_UNCONFIRMED' ? error : error === 'SCHEMA_UNSUPPORTED' ? 'VERSION_UNSUPPORTED' : 'LOCALDB_UNAVAILABLE'
+    throw new CodedOperationError(code, '批量监控读取失败，保留原游标', 'none')
+  }
+  // 转写超时时源库可能没有新写入，本次读取不能作为等待库变化的依据。
+  if (raw.data.voice_pending === true) delete prepared.changeToken
+  const entries = raw.data.monitor_batch as MonitorBatchSource[]
+  function nextCursor(index: number, point: { after_id: number; anchor: string }) {
+    const target = valid.get(index)!
+    const cursor: Cursor = { account: current.account, generation, single: false, scope: [target.conversation_id],
+      requested: null, targets: null, state: { ...target.state, ...point,
+        start_fence: target.state.start_fence ?? target.state.after_id } }
+    return 'wb1.' + Buffer.from(JSON.stringify(cursor)).toString('base64url')
+  }
+  const resultBytes = () => Buffer.byteLength(JSON.stringify(payload), 'utf8')
+  const fits = () => resultBytes() <= SESSION_RESULT_BYTES - 512
+  const increments = entries.filter(entry => entry.rows.length).map(entry => {
+    const messages = normalizeBusinessMessages(entry.rows.map(row => row.message), current.account, false)
+    // Normalization sorts for display. The next cursor always follows insertion order.
+    messages.sort((a, b) => a.msg_id - b.msg_id)
+    return { entry, messages, stopped: messages.length !== entry.rows.length }
+  })
+  for (const entry of entries) {
+    if (entry.status === 'failed') results[entry.index] = { index: entry.index, status: 'failed', code: entry.code }
+    else if (entry.status === 'ok' && !entry.rows.length) results[entry.index] = { index: entry.index, status: 'ok' }
+  }
+  let retained = 0
+  for (let depth = 0; depth < limit; depth += 1) {
+    for (const increment of increments) {
+      const { entry, messages } = increment
+      if (increment.stopped || depth >= messages.length) continue
+      const message = messages[depth]!
+      const previous = results[entry.index]!
+      results[entry.index] = { index: entry.index, status: 'ok', messages: [...(previous.messages ?? []), message],
+        next_cursor: nextCursor(entry.index, { after_id: message.msg_id, anchor: entry.rows[depth]!.anchor }),
+        has_more: depth + 1 < messages.length || entry.has_more === true }
+      if (!fits()) {
+        // A single row that cannot share even the empty batch envelope goes to
+        // the original one-target reader so an all-deferred page cannot spin.
+        results[entry.index] = retained === 0
+          ? { index: entry.index, status: 'failed', code: 'CONTENT_UNAVAILABLE' } : previous
+        increment.stopped = true
+      } else retained += 1
+    }
+  }
+  const prefixes = increments.flatMap(({ entry }) => {
+    const result = results[entry.index]!
+    if (!result.messages?.length || !entry.recent_context) return []
+    const messages = normalizeBusinessMessages(entry.recent_context, current.account, false)
+    if (messages.length !== entry.recent_context.length) return []
+    const available = messages.sort((a, b) => b.msg_id - a.msg_id)
+    const recent = { before_msg_id: result.messages[0]!.msg_id, complete: true as const, messages: [] as typeof messages }
+    result.recent_context = recent
+    if (!fits()) {
+      delete result.recent_context
+      return []
+    }
+    return [{ result, recent, available, stopped: false }]
+  })
+  // Give each responding conversation a chance at its nearest preceding message
+  // before spending the remaining byte budget deeper in any one conversation.
+  for (let depth = 0; depth < limit; depth += 1) {
+    for (const prefix of prefixes) {
+      if (prefix.stopped || depth >= prefix.available.length) continue
+      prefix.recent.messages.unshift(prefix.available[depth]!)
+      if (!fits()) {
+        prefix.recent.messages.shift()
+        prefix.stopped = true
+      }
+    }
+  }
+  for (const { result, recent, available } of prefixes) {
+    if (available.length && !recent.messages.length) delete result.recent_context
+  }
+  for (const entry of entries) {
+    if (!entry.empty_point) continue
+    const result = results[entry.index]!
+    result.next_cursor = nextCursor(entry.index, entry.empty_point)
+    if (!fits()) delete result.next_cursor
+  }
+  // Hints only consume unused bytes after the messages, contexts and cursors.
+  if (batch.priority_candidates && Array.isArray(raw.data.priority_matches)) {
+    const wanted = new Set(batch.priority_candidates)
+    const matches: string[] = []
+    const remaining = SESSION_RESULT_BYTES - 512 - resultBytes() - Buffer.byteLength(',"priority_matches":[]')
+    for (const key of raw.data.priority_matches) {
+      if (matches.length >= 50 || (matches.length + 1) * 19 > remaining) break
+      if (wanted.delete(key)) matches.push(key)
+    }
+    if (matches.length) Object.assign(payload.monitor_batch, { priority_matches: matches })
+  }
+  return { message: '已检查各会话的原游标及增量', data: payload }
+}
+
+// A revision is only a wake hint. A missing WAL is a valid revision, but an
+// unreadable file cannot certify that the snapshot stayed unchanged.
+function messageRevision(current: CurrentAccount): string | undefined {
+  const path = current.dataDir.db_paths!.message!
+  try {
+    const files = [path, path + '-wal'].map(name => {
+      const stat = statSync(name, { bigint: true, throwIfNoEntry: false })
+      return stat && [stat.ino, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs, stat.size].map(String)
+    })
+    return files[0] && hash([current.account, current.windowPid, path, files])
+  } catch { return undefined }
+}
+
+async function waitForMessageChange(current: CurrentAccount, batch: MonitorBatch, signal: AbortSignal) {
+  const { session, cursor } = batch.targets[0]!
+  const locator = parseSession(session, current.account)
+  const old = decode(cursor, 'wb1.') as Cursor
+  if (!('conversation_id' in locator) || old?.account !== current.account || old.single !== false ||
+      !Array.isArray(old.scope) || old.scope.length !== 1 || old.scope[0] !== locator.conversation_id) {
+    throw new CodedOperationError('CURSOR_UNSUPPORTED', '等待目标与原游标不一致')
+  }
+  checkCancelled(signal)
+  const path = current.dataDir.db_paths!.message!
+  const names = [basename(path).toLowerCase(), basename(path).toLowerCase() + '-wal']
+  return new Promise<'timeout' | 'changed'>((resolve, reject) => {
+    let watcher: FSWatcher | undefined
+    const changed = () => messageRevision(current) !== batch.change_token
+    const timeout = setTimeout(() => finish(changed() ? 'changed' : 'timeout'), batch.wait_for_change_ms)
+    // Some filesystems do not deliver notifications reliably. Stat only the two
+    // source files as a fallback; never open or decrypt them in a wait.
+    const poll = setInterval(() => { if (changed()) finish('changed') }, 1000)
+    const abort = () => finish('cancelled')
+    function finish(status: 'changed' | 'timeout' | 'cancelled') {
+      clearTimeout(timeout)
+      clearInterval(poll)
+      watcher?.close()
+      signal.removeEventListener('abort', abort)
+      if (status === 'cancelled') reject(new CancelledError())
+      else resolve(status)
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    try {
+      watcher = watch(dirname(path), (_, name) => {
+        if (name ? names.includes(name.toLowerCase()) : changed()) finish('changed')
+      })
+      watcher.on('error', () => watcher?.close())
+    } catch { /* Polling remains active when the directory cannot be watched. */ }
+    // Check after subscribing to cover writes between capture and registration.
+    if (changed()) finish('changed')
+  })
+}
+
+// Only in-flight monitor captures are shared. A later read, including a send
+// confirmation, must never reuse a snapshot whose capture has completed.
+type MonitorCapture = {
+  changeToken?: string
+  result: Promise<PreparedDecryptedDbs>
+  controller: AbortController
+  readers: number
+  waiting: number
+}
+const monitorCaptures = new WeakMap<LocaldbReadDeps, Map<string, MonitorCapture>>()
+
+async function monitorSnapshot(paths: Parameters<typeof prepareDecryptedDbs>[0], identities: string[],
+  params: PrepareDecryptedParams): Promise<PreparedDecryptedDbs & { changeToken?: string }> {
+  const { ctx, current, deps } = params
+  checkCancelled(ctx.signal)
+  const key = JSON.stringify([current.account, current.windowPid, current.dataDir.dir, paths, identities,
+    params.version, params.algorithm, params.expected])
+  const captures = monitorCaptures.get(deps) ?? new Map<string, MonitorCapture>()
+  monitorCaptures.set(deps, captures)
+  let capture = captures.get(key)
+  if (!capture || capture.controller.signal.aborted) {
+    const controller = new AbortController()
+    const changeToken = messageRevision(current)
+    const crypto = deps.dpapiRunFn ? undefined : createDpapiSession(controller.signal)
+    const result = prepareDecryptedDbs(paths, { ...params, ctx: { ...ctx, signal: controller.signal },
+      deps: crypto ? { ...deps, dpapiRunFn: crypto.runFn } : deps })
+      .finally(() => { if (captures.get(key)?.controller === controller) captures.delete(key) })
+      .finally(() => crypto?.close())
+    capture = { result, changeToken, controller, readers: 0, waiting: 0 }
+    captures.set(key, capture)
+  }
+  const shared = capture
+  shared.readers++
+  shared.waiting++
+  const cancel = () => { if (--shared.waiting === 0) shared.controller.abort() }
+  ctx.signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const { work, sourceId } = await shared.result
+    return { sourceId, changeToken: shared.changeToken, work: { ...work, cleanup: () => --shared.readers > 0 || work.cleanup() } }
+  } finally {
+    ctx.signal.removeEventListener('abort', cancel)
+  }
+}
+
 export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext, deps: LocaldbReadDeps = {},
   prepareSend?: PrepareSessionSend): Promise<OperationOutcome> {
-  const current = await (deps.probeAccountFn ?? probeCurrentAccount)(ctx)
+  const attachmentRead = args.single === true && !!args.attachment && !args.cursor
+  const probeAccount = deps.probeAccountFn ?? (args.monitor_batch || attachmentRead
+    ? (op: OpContext) => probeCurrentAccount(op, { probeLoginStateFn: probeMonitorLoginState })
+    : probeCurrentAccount)
+  const current = await probeAccount(ctx)
   const previous = args.cursor ? decode(args.cursor, 'wb1.') as Cursor : undefined
   let targets = args.sessions?.map(value => parseSession(value, current.account))
   if (previous) {
@@ -304,31 +565,44 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
   const getFileId = deps.fileIdentityFn ?? fileIdentity
   const sourcePaths = [paths.message, paths.user, paths.session]
   const identities = sourcePaths.map(path => getFileId(path))
-  const { work, sourceId } = await prepareDecryptedDbs(paths, {
+  const params: PrepareDecryptedParams = {
     ctx, current, ...admission, state, getState, putState, workPrefix: 'read-session', tolerateSessionFailure: false, deps,
-  })
-  const assertFresh = async (verificationCtx: OpContext) => {
-    const after = await (deps.probeAccountFn ?? probeCurrentAccount)(verificationCtx)
+    combineRequiredDecrypts: !!prepareSend || !!args.monitor_batch || attachmentRead,
+  }
+  const verifyAccount = async (verificationCtx: OpContext) => {
+    const after = await probeAccount(verificationCtx)
     if (after.account !== current.account || after.windowPid !== current.windowPid || after.dataDir.dir !== current.dataDir.dir) throw new CodedOperationError('IDENTITY_UNCONFIRMED', '读取期间当前账号发生变化，未返回结果')
+    checkCancelled(verificationCtx.signal)
+  }
+  if (args.monitor_batch?.wait_for_change_ms) {
+    const change_status = await waitForMessageChange(current, args.monitor_batch, ctx.signal)
+    await verifyAccount(ctx)
+    return { message: '已结束等待本地消息库变化', data: { channel: 'local-db', scope: 'current_account_local_synced',
+      navigated: false, self_user_id: current.account, monitor_batch: { version: 1, targets: [], change_status } } }
+  }
+  const crypto = attachmentRead && !deps.dpapiRunFn ? createDpapiSession(ctx.signal) : undefined
+  const prepared: PreparedDecryptedDbs & { changeToken?: string } = args.monitor_batch
+    ? await monitorSnapshot(paths, identities, params)
+    : crypto
+      ? await prepareDecryptedDbs(paths, { ...params, deps: { ...deps, dpapiRunFn: crypto.runFn } }).finally(crypto.close)
+      : await prepareDecryptedDbs(paths, params)
+  const { work, sourceId } = prepared
+  const assertFresh = async (verificationCtx: OpContext) => {
+    await verifyAccount(verificationCtx)
     if (sourceId !== identities[0] || sourcePaths.some((path, index) => getFileId(path) !== identities[index])) throw new CodedOperationError('SNAPSHOT_UNSTABLE', '读取期间源库发生替换，原游标未推进')
     checkCancelled(verificationCtx.signal)
   }
   let outcome: OperationOutcome | undefined
   let failure: unknown
   try {
+    checkCancelled(ctx.signal)
     const runPy = deps.runPyFn ?? runLocaldbPy
-    const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
-    if (!meta.ok || meta.data?.ok !== true || meta.data.self_user_id !== current.account || !Number.isSafeInteger(meta.data.schema_version)) {
-      throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前账号与本地消息身份未确认')
-    }
-    const generation = hash([sourceId, meta.data.schema_version])
-    if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
-        !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
     let limit = args.limit ?? SESSION_READ_LIMIT
-    for (;;) {
+    const readPage = async () => {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
-          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
+          metadata_only: args.metadataOnly, prepare_send: preparedSend || undefined,
+          attachment: args.attachment, account_dir: current.dataDir.dir,
           include_recent_context: args.include_recent_context }),
       })
       checkCancelled(ctx.signal)
@@ -340,6 +614,31 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
         throw new CodedOperationError(code, '本地库会话读取未完成，原游标未推进；请按原因恢复后继续', 'none',
           { stage: 'read', cause: data?.error ?? 'DRIVER_UNAVAILABLE', recovery_action: 'retry_original_read' })
       }
+      return data
+    }
+    // Attachments and stable send preparation can use the identity already checked by sessions.
+    // All cursor reads must verify the source generation before reading a page.
+    const preparedSend = prepareSend && args.metadataOnly && args.single && !args.cursor &&
+      targets?.length === 1 && 'conversation_id' in targets[0]!
+    let preparedPage = attachmentRead || preparedSend ? await readPage() : undefined
+    let context: Record<string, unknown> | null
+    if (preparedPage) {
+      context = attachmentRead ? preparedPage : preparedPage.send_context as Record<string, unknown>
+    } else {
+      const meta = await runPy(['query', '--workdir', work.dir, '--task', 'context', '--account', current.account], { signal: ctx.signal })
+      context = meta.ok ? meta.data : null
+    }
+    if (context?.ok !== true || context.self_user_id !== current.account || !Number.isSafeInteger(context.schema_version)) {
+      throw new CodedOperationError('IDENTITY_UNCONFIRMED', '当前账号与本地消息身份未确认')
+    }
+    const generation = hash([sourceId, context.schema_version])
+    if (previous && (previous.account !== current.account || previous.generation !== generation || previous.single !== !!args.single ||
+        !previous.state || typeof previous.state !== 'object')) throw new CodedOperationError('CURSOR_UNSUPPORTED', '原游标的账号、消息库或读取范围已变化；保留原进度后核对')
+    let baseline
+    if (args.monitor_batch) outcome = await readMonitorBatch(args.monitor_batch, limit, current, generation, prepared, ctx, runPy)
+    while (!outcome) {
+      const data = preparedPage ?? await readPage()
+      preparedPage = undefined
       const selected = data.selected_sessions as string[] | undefined
       if (args.attachment) {
         const id = selected?.[0]
@@ -402,6 +701,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
           messages: row?.messages ?? [], new_messages: row?.messages.filter(message => !message.baseline) ?? [] })
       }
       if (args.metadataOnly) {
+        baseline = data.send_baseline
         for (const key of ['cursor', 'messages', 'new_messages', 'pending_sessions', 'sessions', 'has_more', 'baseline', 'history_truncated', 'source_generation']) delete result[key]
         result.resolve_only = true
       }
@@ -431,8 +731,12 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       if (limit === 1) throw new CodedOperationError('CONTENT_UNAVAILABLE', '单个会话结果或恢复进度超出响应大小；原游标未推进', 'none', { stage: 'read', recovery_action: 'inspect_original_message' })
       limit = Math.max(1, Math.floor(limit / 2))
     }
-    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, sourceId, context: meta.data, assertFresh })
+    if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, windowPid: current.windowPid,
+      windowVersion: admission.version, sourceId, context, baseline, assertFresh })
     await assertFresh(ctx)
+    if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
+      Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })
+    }
   } catch (error) { failure = error }
   finally {
     if (!work.cleanup()) {

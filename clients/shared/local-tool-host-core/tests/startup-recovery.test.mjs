@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,6 +24,23 @@ function fixture(t) {
 }
 const request = (host, method, params = {}) => host.request({ request_id: 'isolated-request', method, params })
 const open = (f, overrides = {}) => RuntimeHost.open({ home: f.home, version: 'test', supervisor: 'runtime_app', adapter: f.a, readOnlyOnFailure: true, ...overrides })
+
+test('the 8.3 alias cannot start a second host against the same management files', { skip: process.platform !== 'win32' }, async t => {
+  const f = fixture(t)
+  const short = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:FIXTURE).ShortPath'],
+    { env: { ...process.env, FIXTURE: f.home }, encoding: 'utf8', windowsHide: true }).trim()
+  if (short.toLowerCase() === f.home.toLowerCase()) return t.skip('volume does not provide 8.3 names')
+  const host = await open(f)
+  try {
+    const duplicate = await acquireHostLease(short)
+    await duplicate?.release()
+    assert.equal(duplicate, null)
+  } finally { await host.dispose() }
+  const next = await acquireHostLease(short)
+  assert.ok(next)
+  await next.release()
+})
 
 test('existing readonly operation file opens normally and running projection never rewrites old bytes', async t => {
   const f = fixture(t); writeFileSync(join(f.home, 'management-secret.bin'), Buffer.from('b'.repeat(64)).toString('base64'))

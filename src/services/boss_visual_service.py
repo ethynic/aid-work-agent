@@ -23,7 +23,7 @@ from src.db.client_binding_db import (
     BossVisualConflictError, BossVisualInsufficientCreditError, BossVisualUsageDB,
 )
 from src.db.models import TokenCostPriceDB
-from src.llm.gateway import llm_gateway
+from src.llm.gateway import glm_request_model, llm_gateway
 from src.services.billing import calculate_token_cost_decimal, get_boss_visual_billing_factor
 
 
@@ -517,7 +517,7 @@ async def diagnose_visual(req: BossVisualRequest | BossVisualRequestV2, binding:
     started = time.perf_counter()
     try:
         response = await asyncio.wait_for(llm_gateway.chat_direct(
-            provider, model, temperature=0.1,
+            provider, model, temperature=0.1, use_glm_alias=True,
             messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": [
                 {"type": "text", "text": json.dumps(model_context, ensure_ascii=False)},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64," + image_b64}},
@@ -541,7 +541,8 @@ async def diagnose_visual(req: BossVisualRequest | BossVisualRequestV2, binding:
         await asyncio.to_thread(BossVisualUsageDB.mark_unknown, binding.tenant_id, binding.binding_id, request_id)
         raise _error(502, "MODEL_USAGE_UNKNOWN")
     actual_model, actual_provider = response.get("model") or model, response.get("provider") or provider
-    if actual_model.casefold() != model.casefold() or actual_provider != provider:
+    expected_models = {model.casefold(), glm_request_model(provider, model).casefold()}
+    if not isinstance(actual_model, str) or actual_model.casefold() not in expected_models or actual_provider != provider:
         await asyncio.to_thread(BossVisualUsageDB.mark_unknown, binding.tenant_id, binding.binding_id, request_id)
         raise _error(502, "MODEL_IDENTITY_MISMATCH")
     try:

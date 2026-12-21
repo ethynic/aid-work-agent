@@ -467,3 +467,45 @@ class TestRecordLeadCaptureExecute:
 
         assert result["success"] is True
         assert result["assignee_phone"] is None
+
+
+class TestVisitorSelfModeGating:
+    """访客本人模式（visitor_self）：留资语义不适用，fail-closed 拒绝"""
+
+    @pytest.mark.asyncio
+    async def test_visitor_self_mode_rejected(self):
+        from src.tools.lead_capture.record_lead_capture import RecordLeadCaptureTool
+
+        with patch(
+            "src.channels.wecom_kf.context.get_kf_context",
+            return_value=_make_ctx(),
+        ), patch("src.tools.context.current_tool_execution_context",
+                 return_value=MagicMock(subagent_id="auto-form-filler-v2")), \
+             patch("src.services.subagent_identity.resolve_identity_mode",
+                   return_value="visitor_self"):
+            tool = RecordLeadCaptureTool()
+            result = await tool.execute(phone="13800138000")
+
+        assert result["success"] is False
+        assert "访客本人模式" in result["error"]
+        assert "短信验证" in result["hint"]
+
+    @pytest.mark.asyncio
+    async def test_assignee_proxy_mode_not_blocked_by_gate(self):
+        """代理归属员工模式（默认/售前）：不被身份门禁拦截（LeadCaptureDB.create 返回
+        None 走「保存失败」分支，只断言失败原因不是身份门禁）"""
+        from src.tools.lead_capture.record_lead_capture import RecordLeadCaptureTool
+
+        with patch(
+            "src.channels.wecom_kf.context.get_kf_context",
+            return_value=_make_ctx(),
+        ), patch("src.tools.context.current_tool_execution_context",
+                 return_value=MagicMock(subagent_id="pre-sales")), \
+             patch("src.services.subagent_identity.resolve_identity_mode",
+                   return_value="assignee_proxy"), \
+             patch("src.saas.db.lead_capture_db.LeadCaptureDB.create", return_value=None):
+            tool = RecordLeadCaptureTool()
+            result = await tool.execute(phone="13800138000")
+
+        assert result["success"] is False
+        assert result["error"] == "留资记录保存失败，请稍后重试"

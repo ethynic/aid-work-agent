@@ -24,6 +24,19 @@ if action == 'setup':
         conn.executemany('INSERT INTO conversation_table VALUES(?,?)', [('R:fixture-a', '合成群甲'), ('R:fixture-b', '合成群乙')])
     for logical in ('message', 'user', 'session'):
         encrypted(base, logical)
+elif action == 'voice-table':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('CREATE TABLE msg_voice2text(message_id INTEGER PRIMARY KEY, text TEXT)')
+    encrypted(base, 'message')
+elif action == 'voice':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('INSERT INTO message_table(sender_id,conversation_id,content_type,send_time,server_id) VALUES(?,?,?,?,?)',
+                     (PEER, 'R:fixture-a', 16, int(time.time()), '9007199254740993'))
+    encrypted(base, 'message')
+elif action == 'transcribe':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('INSERT INTO msg_voice2text VALUES(?,?)', (9007199254740993, '合成语音'))
+    encrypted(base, 'message')
 elif action == 'append':
     item = json.loads(sys.argv[3])
     content = text_content(item['text'])
@@ -34,6 +47,11 @@ elif action == 'append':
             conn.execute('INSERT INTO message_table(sender_id,conversation_id,content_type,send_time,content) VALUES(?,?,?,?,?)',
                      (SELF if item.get('self') else PEER, item.get('conversation_id', 'R:fixture-a'), 2,
                       item.get('send_time', int(time.time())), content))
+    encrypted(base, 'message')
+elif action == 'recall-last':
+    with sqlite3.connect(base / 'message.plain.db') as conn:
+        conn.execute('UPDATE message_table SET content_type=1011,flag=32,content=NULL '
+                     'WHERE message_id=(SELECT MAX(message_id) FROM message_table)')
     encrypted(base, 'message')
 elif action == 'replace':
     encrypted(base, 'message', replace=True)

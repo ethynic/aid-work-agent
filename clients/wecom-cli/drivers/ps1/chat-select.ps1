@@ -27,13 +27,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.ChatSelect' -Body {
     $mainHwnd = Resolve-WeComMainWindow
     $point = Get-WeComCachedPoints -Hwnd $mainHwnd
     if ($null -eq $point) { Throw-DriverError 'UI_CHANGED' '进入会话后窗口尺寸或 DPI 变化' }
-    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $point
+    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $point -RetryUnconfirmed
     $titleMatches = Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -AllowPlainWechatTitle:$AllowPlainWechatTitle
     if (-not $titleMatches) {
+        try { Write-DriverLog 'title_copy phase=title_mismatch scope=target' } catch {}
         if ($point.source -eq 'cache' -and (Test-Path -LiteralPath $point.cache_path)) {
             Remove-Item -LiteralPath $point.cache_path -Force
         }
-        Throw-DriverError 'UI_CHANGED' ('会话标题「' + $title + '」与目标「' + $TargetName + '」不一致')
+        Throw-DriverError 'UI_CHANGED' '会话标题与目标不一致'
     }
     $sw.Stop()
     return @{ title = $title; timing_ms = @{ total = [int]$sw.ElapsedMilliseconds }; screenshot_paths = @() }

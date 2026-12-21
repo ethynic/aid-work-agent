@@ -7,6 +7,11 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-1703 | BOSS 本城期望筛选 | ✅ 已完成开发，切换职位和开始筛选时确认本城期望，已选不反勾。 | [设计](design/recruiting/boss-resume-assistant-native-cdp-design.md#107-职位切换list-jobs--select-job) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
+| 20261215-1456 | BOSS 启动与登录后恢复 | ✅ 已完成开发，修复推荐页就绪、登录后内容区识别和视觉模型兼容问题。 | [设计](design/recruiting/boss-overlay-heal-design.md) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
+| 20261215-1152 | Windows 短路径兼容 | ✅ 已完成开发，修复 BOSS 本机缓存、浏览器上传和 Runtime 实例锁的短路径问题。 | [设计](design/recruiting/boss-overlay-heal-design.md) | [计划](plans/desktop-automation/plan-boss-operation-verification-visual-recovery.md) |
+| 20261212-2053 | 知识库三类导入可靠执行 | ✅ 已完成开发，文件、腾讯文档与乐享导入支持失联接管，防止重复入库记账。 | [设计](system/knowledge-base/excel-large-upload-memory-audit.md) | [计划](plans/plan-knowledge-import-reliability.md) |
+| 20261212-2051 | 受信技能子进程按需访问数据库 | ✅ 已完成开发，表单查号、绑定与委托登录在新进程中按需建池。 | [设计](subagent/auto-form-filler/auto-form-filling-agent-design.md) | [计划](plans/plan-skill-database-bootstrap.md) |
 | 20261203-0858 | 全量测试套件对齐后续修复 | ✅ 已完成开发，修复桌面、知识库和招聘测试并更新两处指引。 | — | [计划](plans/plan-test-suite-alignment-followups.md) |
 | 20261201-1400 | 聊易错误日志排查（11-24~12-01） | ✅ 已完成：窗口 49 条 log_error 全归因，6 项随 3336c9c5 部署闭环，遗留 3 项已修待部署确认。 | [排查文档](deploy/liaoyi/错误日志排查_20261201.md) | — |
 | 20261130-1030 | 聊易私有云验收报告 | ✅ 已完成（2026-11-30 复测核验通过）：平台访问/健康/容器/短信/渠道/副本/数据同步/备份十项端到端验收报告。 | [验收报告](deploy/聊易私有云验收报告.md) | — |
@@ -35,7 +40,7 @@
 | 20261023-1226 | wecom CLI 三工具与持续恢复 | ✅ 已完成开发；打包兼容复核完成，旧包验签/MCP、长路径及CR通过。 | [设计](design/wecom/wecom-cli-design.md#12-持续监控端到端收敛2026-10-27) | [开发计划](plans/plan-wecom-cli-group-chat-experiment.md) |
 | 20261013-1434 | 结构化提问交互（ask_user 提问卡片） | ✅ 已完成开发；选项焦点白屏已修，独立48项/CR、构建及原卡片实测通过。 | [设计](system/design-ask-user-interactive-question.md) | — |
 | 20261030-1710 | 追踪库保留清理调度化（obs_* 表保留 30 天） | ✅ 已完成并部署 243：每日 01:30 分批删 30 天前 obs_* 数据 + 周日 VACUUM（82ea04b2），生产实测连续 3 天正常执行，存量已收敛。 | [设计 §8](infrastructure/observability-design.md) | — |
-| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)、[12-03 报告](audit/weekly-2026-12-03.md)、[12-10 报告](audit/weekly-2026-12-10.md)） | — |
+| 20261030-1644 | 每周例行巡检（计费/存储/日志/tool_error/tlog） | ✅ 已完成：每周五项巡检，11-19 起改手动触发（cron 已取消）。 | [巡检规范](audit/weekly-inspection.md)（[11-12](audit/weekly-2026-11-12.md)、[11-19](audit/weekly-2026-11-19.md)、[11-26 报告](audit/weekly-2026-11-26.md)、[12-03 报告](audit/weekly-2026-12-03.md)、[12-10 报告](audit/weekly-2026-12-10.md)、[12-17 报告](audit/weekly-2026-12-17.md)） | — |
 | 20261029-1800 | agent3 在线开发环境拆库启用 | ✅ 已完成：agent3 独立库 aid_work_agent3/logs3（自 agent2 复制）+ runner 容器名参数化 + background3 + test2dev.sh 整库单向同步（d928fc4b），部署验证通过。 | [部署现状 §5.2](deploy/服务器部署现状.md) | — |
 | 20261026-1744 | 测试入口隔离与 Runtime 断言 | ✅ 已完成开发，支持一键复用本地专用 PostgreSQL 运行 SQL 测试。 | [设计](design/devtools/test-database-isolation-design.md) | — |
 | 20261026-1130 | 调度器幽灵锁自愈修复（发版强杀后后台调度器永久罢工） | ✅ 已完成并发布 243：三调度器与 manager 抢锁失败改循环重试自愈（f3410aa1），47 用例+1649 回归通过，CR 无 P0/P1。 | [事故复盘](incidents/scheduler-ghost-lock-stall-20261021.md) | — |
@@ -66,6 +71,7 @@
 | 20260629-1329 | 服务器部署现状文档 | 记录腾讯云服务器（124.222.3.254）当前部署架构：Nginx 反代 + 生产/测试双 Docker 容器 + PostgreSQL 单实例双库 + 腾讯云 Redis，含端口/目录速查、… | [文档](deploy/服务器部署现状.md) | — |
 | 20260701-2009 | 三智能体开发流程规范 | 非平凡开发任务（新功能/Phase/多文件改动）的标准流程：开发智能体→测试智能体（独立测试+回归+启动安全检查）→CodeReview智能体（独立审查+修复必要问题）… | 原规范文档已清理；现行约定见 [AGENTS.md 开发流程](../AGENTS.md#开发流程) | — |
 | 20260624-2005 | 会话内上下文压缩（中期记忆） | 解决单 session 长会话上下文爆 token 问题（web/微信客服/钉钉/飞书 全渠道通用）。 | [设计](infrastructure/memory/context_compression_design.md) / 调研（已清理） | 开发计划（已清理） |
+| 20261215-1500 | 压缩模块 metadata TEXT 格式事故修复 | ✅ 已完成开发：tool 消息 metadata 字符串调 .get() 致压缩持续跳过、DeepSeek 缓存失效积分暴涨；统一在仓库/加载边界归一化 metadata 为 dict（见设计附录 C）。 | [设计附录 C](infrastructure/memory/context_compression_design.md) | — |
 | 20260608-1610 | 租户数据迁移 | 跨数据库租户数据迁移（知识库 + 业务表），UUID 稳定标识符 + replace/merge 模式 + Excel 导出导入。2026-06-08。**功能已于 2026-11-10 删除**（前提失效：生产已迁至 243，跨库直连+共享存储不再成立）；后续个别租户迁移按 [迁移手册](guides/deployment/tenant-data-migration-manual.md) 人工执行 | [迁移手册](guides/deployment/tenant-data-migration-manual.md) | — |
 | 20261110-1449 | 删除租户数据迁移功能 | 测试/生产同机前提随生产迁至 243 失效且数月未用，删除平台功能（后端 API+前端 tab+迁移脚本+单测）；新增迁移手册供后续 AI 按文档执行个别租户迁移。 | [迁移手册](guides/deployment/tenant-data-migration-manual.md) | — |
 | 20260629-1354 | Gunicorn 多 Worker 定时任务单 Worker 执行 | Gunicorn 多 worker 部署下，scheduled_tasks 表内的定时任务会被每个 worker 重复触发。 | — | — |
@@ -88,6 +94,7 @@
 |------|------|------|---------|---------|
 | 20261207-1200 | 数据分析时间列被清洗清空修复 | ✅ 已完成开发（已合并 master，未部署）：原生时间列在值清洗时原样保留并补 8 例回归；c69a29b30。 | [复盘](incidents/data-analysis-datetime-column-wiped-20261207.md) | — |
 | 20261205-1824 | 数据分析数据源导入流程优化（统一导入向导） | ✅ 已完成开发（已合并 master）：四步向导、批量审核入库、按字段说明推断；已在 agent3 部署验证。 | [设计](system/design-data-source-import-optimization-design.md) / [交互设计稿](prototypes/data-source-import/index.html) | [开发进度](system/design-data-source-import-optimization-design.md#开发进度) |
+| 20261130-word-markdown | Word Markdown 原生渲染器 | ✅ 已完成开发，内建样式、参考样式提取及编号重启通过 Word 验收。 | [设计](tools/word/word_tool_design.md#13-markdown-转-word-原生渲染) | [计划](plans/plan-word-markdown-renderer.md) |
 | 20261027-2100 | 引擎 Loop 内同步压缩（长任务上下文膨胀根治） | ⛔ 已停止（改动太大）：属共享引擎核心高风险改动，暂不推进；trace 曾实证 50 迭代 prompt 25.7k→181k 无压缩，现状维持 ContextAssembler 入口压缩+自适应预算。 | — | — |
 | 20261109-1441 | 知识库文档禁用/启用 | ✅ 已完成开发，验收通过：documents 加 disabled 列，检索全入口过滤（收口点+模式B/C+数据分析），页面状态列+禁用/启用按钮；11 单测绿+201 回归绿。 | — | — |
 | 20261104-1639 | 知识库多轮检索新鲜度与结果去重 | ✅ 已完成开发，验收通过：工具说明对照无差异，Web 与正式微信 KF 复验通过。 | [设计](system/knowledge-base/knowledge-search-freshness-design.md) | [计划](plans/plan-knowledge-search-freshness.md) |
@@ -163,6 +170,12 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261215-1401 | BOSS 开启后全量跟进 | ✅ 已完成开发，所有模式按开启后成功招呼时间跟进 24 小时，已有结果即退出。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
+| 20261215-1319 | BOSS 交换联系方式确认与回执 | ✅ 已完成开发，修正电话和微信的遮挡判断、二次确认和申请去重。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
+| 20261215-1042 | BOSS 主动招呼批量轮询 | ✅ 已完成开发，按主动招呼时间和角标批量跟进，后台配置时限、频率与渠道。 | [设计](design/recruiting/resume-job-matching-design.md#54-boss-主动招呼批量轮询) | [计划](plans/desktop-automation/plan-boss-greeting-poll.md) |
+| 20261215-1013 | BOSS 招呼后回复与联系方式交换 | ✅ 已完成开发，按简历记录招呼与回复，分别跟踪电话和微信交换请求。 | [设计](design/recruiting/resume-job-matching-design.md#53-boss-招呼后回复与联系方式交换) | [计划](plans/desktop-automation/plan-boss-greeting-followup.md) |
+| 20261215-0934 | BOSS 年龄与活跃度普通筛选 | ✅ 已完成开发，年龄上下限移至普通筛选，按姓名旁活跃度多选匹配，支持在线。 | [设计](design/recruiting/resume-job-matching-design.md#22-boss-卡片普通筛选) | [计划](plans/desktop-automation/plan-boss-card-activity-filter.md) |
+| 20261214-1450 | BOSS 岗位按评分打招呼 | ✅ 已完成开发，按段筛选后在推荐列表按合格分数降序打招呼，默认每段筛 20 份选 5 人。 | [设计](design/recruiting/resume-job-matching-design.md#52-boss-岗位打招呼方式与按分数排序) / [调研](research/boss-ranked-greeting-20261214.md) | [计划](plans/desktop-automation/plan-boss-ranked-greeting.md) |
 | 20261201-2256 | 数据分析关系数据库接入 | ✅ 已完成开发，PostgreSQL 与 MySQL 真库交测通过。 | [设计](subagent/data-analysis/data-analysis-subagent-design.md) / [审计](audit/data-analysis-relational-readiness.md) | [计划](plans/plan-data-analysis-relational-readiness.md) |
 | 20261123-1700 | 数据源 Excel 上传格式校验与规范化 | ✅ 已完成开发，验收通过：结构三档校验+值级确定性清洗（纯 openpyxl 无 LLM），规范化持久化 _n 派生文件，data_analyzer 结构链路零改动；49 新单测+304 回归绿。 | [设计](subagent/data-analysis/excel-upload-validation-design.md) | — |
 | 20261119-1501 | b2b-lead-research 上游 v1.1.0 合并（国内社媒渠道 + 澄清范围 + 脱敏） | ✅ 已完成开发，验收通过：新增国内社媒 7 渠道+brief 渠道范围澄清+脱敏上游信息；不引入 pack_tools/outreach-pack 文件契约；78 单测绿+前端构建过。 | [设计](subagent/ai-lead-gen/ai-lead-gen-agent-design.md) | — |
@@ -177,6 +190,7 @@
 | 20261110-1440 | AI标书助手（bid-doc-generator 技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植+薄壳，兰香园测试包对齐上游，v1.0.2 增轮次预算纪律；10 单测绿。 | [测试基准与实测记录](../tests/fixtures/bid_doc_lxy/README.md) | — |
 | 20261110-1200 | AI获客联系人手机号放开（扩展提示词开关 + 掩码显码审计） | ✅ 已完成开发，验收通过：租户扩展提示词可放开手机号，服务端掩码+点击显码落 user_behavior_logs 审计；12 单测绿。 | — | — |
 | 20261110-1100 | 供应商资质审查（技能移植 + 薄壳子智能体） | ✅ 已完成开发，验收通过：移植 supplier-qualification-review v1.1.0（四阶段：视觉抽取→真实性审查→外部核查→两份 Word 交付）+薄壳；REG_DEPT 错标修正；8 单测绿。 | — | — |
+| 20261212-0847 | BOSS 简历读取与输入优化 | ✅ 已完成开发。第三阶段完成首开、分段与拼接修复，交付 1.2.7 本地验收包。 | [设计](system/boss-resume-read-speedup-design.md) / [输入](design/recruiting/boss-resume-assistant-native-cdp-design.md) | [计划](plans/plan-boss-resume-read-speedup.md) |
 | 20261110-1003 | BOSS 简历读取链路提速（一期：等待参数与校验精简） | ✅ 已完成开发，验收通过：等待参数 jitter+轮询收紧+首段后快照校验精简（0.3.30 试用包）；快照算法升级与评分并行化留二期。 | [设计](system/boss-resume-read-speedup-design.md) | [计划](plans/plan-boss-resume-read-speedup.md) |
 | 20261109-1603 | 租户数字员工 LLM 提供者定制（移植管理后台配置+租户级开关） | ✅ 已完成开发，验收通过：定制弹框支持指定 LLM 提供者与 Model 覆盖+平台后台「允许修改LLM提供者」租户开关（fail-closed）。 | — | — |
 | 20261108-1110 | AI获客邮件打开追踪（D 项：/api/track 端点） | ✅ 已完成开发，验收通过：像素打点+/api/track/opens 游标回拉+定时合并回写 opens_at/open_count；6 新单测，84 回归绿。 | [方案](plans/plan-ai-lead-gen-open-tracking.md) | — |
@@ -244,6 +258,45 @@
 |---|------|------|---------|---------|
 | 20261210-weixin-decode-prep | 微信 CLI 内部解码准备命令 | ✅ 已完成开发，内部命令不公开；227 测试通过、真机 21 库校验，微信长时间空闲时返回不能解码。 | [设计](design/weixin/weixin-cli-decode-prep.md) | [计划](plans/plan-weixin-cli-decode-prep.md) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
+| 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
+| 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
+| 20261221-1143 | 企微回复计划兼容成员 ID 字符串 | ✅ 已完成开发 | 仅接受对应入站发言人的十进制字符串 ID，保留原发送校验。 | [设计](design/wecom/wecom-proxy-task-contract.md#p70-回复计划成员-id-兼容) | [计划](plans/plan-wecom-proxy-event-driven.md#p70-回复计划成员-id-兼容) |
+| 20261221-1142 | 企微稳定会话按 ID 发送 | ✅ 已完成开发 | 发送时优先确认窗口会话 ID，仅在无法取得时使用唯一名称。 | [设计](design/wecom/wecom-cli-design.md#p69-稳定会话按-id-发送) | [计划](plans/plan-wecom-proxy-event-driven.md#p69-稳定会话按-id-发送) |
+| 20261218-1828 | 企微撤回续读与群聊判断修正 | ✅ 已完成开发 | 撤回后继续监控，同等处理企微提问，减少商品图误判。 | [设计](design/wecom/wecom-proxy-task-contract.md#p68-撤回续读与群聊判断修正) | [计划](plans/plan-wecom-proxy-event-driven.md#p68-撤回续读与群聊判断修正) |
+| 20261218-1619 | 企微本人标定标题分批发布 | ✅ 已完成开发 | 针对同一所有者分批发布剪贴板内容，核验稳定的新读数。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-proxy-event-driven.md#p65-本人标定标题分批发布) |
+| 20261218-1604 | 企微群提及按成员 ID 核验 | ✅ 已完成开发 | 允许企微改用群内别名，保留有序 ID 与正文核验。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-proxy-event-driven.md#p64-群提及按成员-id-核验) |
+| 20261218-0912 | 企微目标会话清稿后发送 | ✅ 已完成开发 | 文本、群提及、图片和文件在核对目标后清空旧草稿再发送。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w53-目标会话清稿后发送) |
+| 20261218-0855 | 企微发送前正文复制核对 | ✅ 已完成开发 | 核对普通正文前确认企微剪贴板序号稳定。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w52-普通正文复制后等待序号稳定) |
+| 20261214-1525 | 企微单图回复计划投递 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p61-企微单图回复计划投递) | [计划](plans/plan-wecom-proxy-event-driven.md#p61-企微单图回复计划投递) |
+| 20261214-1445 | 企微单图提前识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p60-企微单图提前识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p60-企微单图提前识别) |
+| 20261214-1425 | 企微附件按消息取图提速 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p59-附件读取提速) | [计划](plans/plan-wecom-proxy-event-driven.md#p59-附件读取提速) |
+| 20261214-1350 | 企微识图提示词与调度评估 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p58-企微识图提示词与调度评估) | [计划](plans/plan-wecom-proxy-event-driven.md#p58-企微识图提示词与调度评估) |
+| 20261214-1317 | 企微群聊图片识别 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p57-企微图片识别) | [计划](plans/plan-wecom-proxy-event-driven.md#p57-企微图片识别) |
+| 20261213-2047 | 企微 DPAPI 原生调用 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p51-企微-dpapi-原生调用) | [计划](plans/plan-wecom-proxy-event-driven.md#p51-企微-dpapi-原生调用) |
+| 20261213-2025 | 企微登录窗口原生探测 | ✅ 已完成开发 | [设计](design/wecom/wecom-cli-design.md#p50-本地库登录窗口原生探测) | [计划](plans/plan-wecom-proxy-event-driven.md#p50-本地库登录窗口原生探测) |
+| 20261213-1956 | 企微空搜索框清理优化 | ✅ 已完成开发 | [设计](design/wecom/wecom-proxy-task-contract.md#p49-省略空搜索框清理) | [计划](plans/plan-wecom-proxy-event-driven.md#p49-省略空搜索框清理) |
+| 20261212-2301 | 企微单账号发送开销与模型合答评测 | ✅ 已完成开发，单次发送复用只读进程并验证模型合答质量。 | [设计](design/wecom/wecom-proxy-task-contract.md#p48-单账号发送开销与模型合答评测) | [计划](plans/plan-wecom-proxy-event-driven.md#p48-单账号发送开销与模型合答评测) |
+| 20261212-2224 | 企微同群连续消息合答 | ✅ 已完成开发，同文合答保留全部指定提及，复用批内校验器。 | [设计](design/wecom/wecom-proxy-task-contract.md#p47-同群连续消息合答) | [计划](plans/plan-wecom-proxy-event-driven.md#p47-同群连续消息合答) |
+| 20261212-2202 | 企微自动回复分段计时与调度优化 | ✅ 已完成开发，按需查询准备名额，减少空定时队列的重复处理。 | [设计](design/wecom/wecom-proxy-task-contract.md#p46-自动回复分段计时与调度优化) | [计划](plans/plan-wecom-proxy-event-driven.md#p46-自动回复分段计时与调度优化) |
+| 20261212-2136 | 企微监控回执增量刷新 | ✅ 已完成开发，批读回执后按同轮版本刷新变化的会话。 | [设计](design/wecom/wecom-proxy-task-contract.md#p45-监控回执增量刷新) | [计划](plans/plan-wecom-proxy-event-driven.md#p45-监控回执增量刷新) |
+| 20261212-2058 | 企微忙群精准复查 | ✅ 已完成开发，设备读满时停止本轮重复申请，释放后按原流程补位。 | [设计](design/wecom/wecom-proxy-task-contract.md#p44-忙群精准复查) | [计划](plans/plan-wecom-proxy-event-driven.md#p44-忙群精准复查) |
+| 20261212-2027 | 企微忙群结案后优先复查 | ✅ 已完成开发，结案后提前复查已有来信提示的会话。 | [设计](design/wecom/wecom-proxy-task-contract.md#p43-忙群结案后优先复查) | [计划](plans/plan-wecom-proxy-event-driven.md#p43-忙群结案后优先复查) |
+| 20261212-1837 | 企微高频群后续入站提前发现 | ✅ 已完成开发，批读余位探测后续来信，结案后按实际游标重读。 | [设计](design/wecom/wecom-proxy-task-contract.md#p42-高频群后续入站提前发现) | [计划](plans/plan-wecom-proxy-event-driven.md#p42-高频群后续入站提前发现) |
+| 20261212-1503 | 企微 300 群批量监控空回执处理 | ✅ 已完成开发，合并空回执落库与短时复查，验证 300 群持续负载。 | [设计](design/wecom/wecom-proxy-task-contract.md#p41-300-群批量监控空回执处理) | [计划](plans/plan-wecom-proxy-event-driven.md#p41-300-群批量监控空回执处理) |
+| 20261212-1217 | 企微 300 群持续来信与回复积压 | ✅ 已完成开发，修复结案并发时的过期游标，完成持续负载对照。 | [设计](design/wecom/wecom-proxy-task-contract.md#p40-300-群持续来信与回复积压) | [计划](plans/plan-wecom-proxy-event-driven.md#p40-300-群持续来信与回复积压) |
+| 20261212-1158 | 企微 300 群监控与自动回复调度 | ✅ 已完成开发，300 群全活跃首条回执缩短 43.1%，排空未提速。 | [设计](design/wecom/wecom-proxy-task-contract.md#p39-300-群监控与自动回复调度) | [计划](plans/plan-wecom-proxy-event-driven.md#p39-300-群监控与自动回复调度) |
+| 20261212-1131 | 企微连续文本发送复用已核对的当前会话 | ✅ 已完成开发，首批实发 50/50，49 次复用，整批缩短 28.04%。 | [设计](design/wecom/wecom-cli-design.md#p38-连续文本发送复用已核对的当前会话) | [计划](plans/plan-wecom-proxy-event-driven.md#p38-连续文本发送复用已核对的当前会话) |
+| 20261212-1059 | 企微文本搜索等待与前台输入初始化 | ✅ 已完成开发，首批实发 50/50，整批耗时缩短 9.79%。 | [设计](design/wecom/wecom-cli-design.md#p37-文本搜索等待与前台输入初始化) | [计划](plans/plan-wecom-proxy-event-driven.md#p37-文本搜索等待与前台输入初始化) |
+| 20261212-1018 | 企微单次发送内复用登录探测进程 | ✅ 已完成开发，最终实发 50/50，整批耗时缩短 8.12%。 | [设计](design/wecom/wecom-cli-design.md#p36-单次发送内复用登录探测进程) | [计划](plans/plan-wecom-proxy-event-driven.md#p36-单次发送内复用登录探测进程) |
+| 20261212-0940 | 企微发送准备复用身份查询与核验按需解密 | ✅ 已完成开发，单批实发 50/50，两段均值缩短 5.47%。 | [设计](design/wecom/wecom-cli-design.md#p35-发送准备复用身份查询与核验按需解密) | [计划](plans/plan-wecom-proxy-event-driven.md#p35-发送准备复用身份查询与核验按需解密) |
+| 20261212-0854 | 企微发送分段计时与进程版本核验 | ✅ 已完成开发，减少版本查询启动，最终实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p34-发送分段计时与进程版本核验) | [计划](plans/plan-wecom-proxy-event-driven.md#p34-发送分段计时与进程版本核验) |
+| 20261212-0832 | 企微活跃群优先与短文本输入 | ✅ 已完成开发，500 群模拟活跃目标提前一轮，短正文实发 50/50。 | [设计](design/wecom/wecom-cli-design.md#p32p33-活跃群与短文本输入) | [计划](plans/plan-wecom-proxy-event-driven.md#p32p33-活跃群与短文本输入) |
+| 20261212-0758 | 企微变化监控与发送准备 | ✅ 已完成开发，500 群空闲读库批次减少 91.7%，本人会话实发 50/50。 | [设计](design/wecom/wecom-proxy-task-contract.md#p30-变化唤醒与空闲巡检) | [计划](plans/plan-wecom-proxy-event-driven.md#p30p31-变化监控与发送准备) |
+| 20261212-0700 | 企微多群调度与桌面准备提效 | ✅ 已完成开发，修复锁冲突和监控补位，合并并发快照并精简发送准备。 | [设计](design/wecom/wecom-proxy-task-contract.md#p29-积压期间的监控与派发) | [计划](plans/plan-wecom-proxy-event-driven.md#p29-多群调度与桌面准备提效) |
+| 20261211-1700 | 企微多群批量发现与回复准备 | ✅ 已完成开发，100 群持续双槽准备并串行发送，本地回归通过。 | [设计](design/wecom/wecom-conversation-operations-design.md#多群批量发现与回复准备) | [计划](plans/plan-wecom-proxy-event-driven.md#p28-回复准备与设备发送解耦) |
+| 20261211-1141 | 企微自动聊天 Runner 终态唤醒核定 | ✅ 已完成开发，独测覆盖忙时补跑及满槽交接。 | [设计](design/wecom/wecom-conversation-operations-design.md#runner-终态唤醒自动聊天核定) | [计划](plans/plan-wecom-proxy-event-driven.md#p26-runner-终态唤醒企微批次核定) |
+| 20261203-1224 | 企微当前会话只读核对 | ✅ 已完成开发，发送前优先核对实时会话 ID，读不到时回退标题。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md) | [计划](plans/plan-wecom-current-session-probe.md) |
+| 20261217-1631 | 企微标定与消息发送剪贴板恢复 | ✅ 已完成开发，标定和发送前重新复制核对，保留用户草稿，发送后只对账。 | [设计](design/wecom/wecom-cli-design.md#剪贴板变化与输入恢复) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w51-剪贴板变化与输入恢复) |
 | 20261208-1020 | 企微原生提及替换旧草稿 | ✅ 已完成开发，按本次请求替换残留并核对全文与成员。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w50-原生提及发送前草稿检查) |
 | 20261208-1000 | 企微稳定会话发送准备提速 | ✅ 已完成开发，发送前共享定位和基线快照。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w49-稳定会话发送复用准备快照) |
 | 20261207-1600 | 企微群聊原生成员提及 | ✅ 已完成开发，签名工具装配、本地实发及草稿回读恢复通过。 | [设计](design/wecom/wecom-cli-design.md#群聊原生成员提及) | [计划](plans/plan-wecom-native-mentions.md) |
@@ -315,7 +368,7 @@
 | 20260609-1552 | Excel 工具重构 | ✅ 已完成开发 移除 analyze 和 chart 操作（由数据分析工具替代），增强 read 操作（复制 FileReaderTool 的文档级读取能力）。重构结果已并入总设计（重构专项文档 2026-10-09 清理）。 | [设计](tools/excel/excel_tool_design.md) | — |
 | 20260518-2227 | HTTP API 适配器 | 通用 HTTP API 调用适配器 | [设计](tools/http_api_adapter_design.md) | [指南](guides/development/http_api_skill_developer_guide.md) |
 | 20260519-1036 | 文本文件生成工具 | 文本/Markdown 文件生成与内容写入优化 | 设计 v2（已清理） | — |
-| 20260622-1311 | Pandoc 安装与部署 | word_process 工具的 md_to_word 操作依赖 Pandoc 命令行工具。 | [安装部署指南](guides/development/pandoc-install-guide.md) | — |
+| 20260622-1311 | Pandoc 安装与部署 | 旧版 Markdown 转 Word 的系统依赖及安装记录，已归档。 | [历史安装部署指南](guides/development/archive/pandoc-install-guide.md) | — |
 | 20260622-1416 | 酒店知识库搜索工具（hotel_search） | 仿 attraction_search 新增酒店专项搜索工具，名称优先+向量兜底检索 source_type='hotel_resource'，返回酒店信息+价格明细表（chunk_index=1，… | 设计（已清理） | — |
 | 20260514-1212 | 景点知识库搜索工具（attraction_search） | 旅游顾问子智能体的景点专项搜索工具，纯向量检索 source_type='attraction_resource'。补登记（此前漏登）。2026-05-14 | 设计（已清理） | — |
 | 20260701-2001 | x-to-image 内容转图片服务 | 将文本/Markdown/HTML 渲染为一张尺寸可控的长图(PNG)，Playwright **headless** 全页截图 + Pillow 拼接/截断/体积控制；后续演进 HTML 图片 base64 内联（租户身份 + ImageRegistry）并被企微客服渠道长图复用（演进记录见设计 §13）。 | [设计](tools/x-to-image/x-to-image-design.md) | — |

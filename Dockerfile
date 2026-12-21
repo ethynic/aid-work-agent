@@ -129,7 +129,6 @@ RUN echo "deb ${APT_MIRROR}/debian/ trixie main non-free-firmware" > /etc/apt/so
     ripgrep \
     fonts-noto-cjk \
     libreoffice-writer \
-    pandoc \
     libglib2.0-0 \
     libnss3 \
     libnspr4 \
@@ -162,7 +161,7 @@ RUN echo "deb ${APT_MIRROR}/debian/ trixie main non-free-firmware" > /etc/apt/so
     && rm -rf /var/lib/apt/lists/*
 
 # 构建时校验文档转换工具与 Node 运行时，避免依赖缺失延迟到运行时才暴露
-RUN soffice --headless --version && pandoc --version && ffmpeg -hide_banner -version | head -1 \
+RUN soffice --headless --version && ffmpeg -hide_banner -version | head -1 \
     && node --version && npm --version
 
 # 创建非 root 用户及 home 目录（Uvicorn control server 需要）
@@ -188,6 +187,10 @@ ENV PATH="/opt/venv/bin:$PATH"
 # 这三者稳定时，本层缓存长期命中，浏览器随镜像层保存。
 #
 # 2026-06-26: 华为云镜像偶发返回损坏 zip，增加多镜像 fallback
+# 2026-12-11: 镜像顺序重排（诺度30 重建实测）——
+#   1) npmmirror 首选：国内直连 ~1.4MB/s，cft 新版路径（builds/cft/...）文件完整（302 到 cdn.npmmirror.com，playwright 自动跟随）
+#   2) azureedge 仅 ~75KB/s 且大文件下载 80% 处 socket 超时循环重试（131MB 曾耗 1 小时+未完成），降为 fallback
+#   3) 华为云对 cft 新版路径返回损坏 zip 秒挂（"End of central directory record signature not found"），已移除
 # 说明：
 # 1) 所有系统依赖库（libnss3/libgbm1/libasound2/libpango 等）已在阶段 2 的
 #    apt-get install 中手动安装完成，playwright install 不再需要 --with-deps
@@ -205,7 +208,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN printf '%s\n' \
       '#!/bin/bash' \
       'set -e' \
-      'for host in https://playwright-akamai.azureedge.net https://playwright-verizon.azureedge.net https://mirrors.huaweicloud.com/playwright; do' \
+      'for host in https://registry.npmmirror.com/-/binary/playwright https://playwright-akamai.azureedge.net https://playwright-verizon.azureedge.net; do' \
       '    echo ">>> Trying Playwright mirror: $host"' \
       '    rm -rf /opt/ms-playwright/* /tmp/playwright-download-* /tmp/pw-*' \
       '    if PLAYWRIGHT_DOWNLOAD_HOST=$host playwright install chromium; then' \

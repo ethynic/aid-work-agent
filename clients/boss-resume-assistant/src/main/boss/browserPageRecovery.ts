@@ -2,6 +2,7 @@
 import type { BossSession } from '../operations/bossContext.js'
 import { CancelledError, CodedOperationError, type OpContext } from '../operations/types.js'
 import { setTimeout as delay } from 'node:timers/promises'
+import { ensureExpectedCity } from './CityFilter.js'
 import { membershipAccountKey } from './MembershipInspector.js'
 import { FilterSetter, FILTER_SNAPSHOT_OPTIONS } from './FilterSetter.js'
 import { JobSwitcher, JobSwitchError, FILTER_BUTTON_PATTERN } from './JobSwitcher.js'
@@ -31,11 +32,11 @@ export async function restoreBrowserPageContext(session: BossSession, saved: Bro
     try { await delay(ms, undefined, { signal: ctx.signal }) }
     catch (error) { if (ctx.signal.aborted) throw new CancelledError(); throw error }
   }
-  const check = async () => {
+  const check = async (options?: typeof FILTER_SNAPSHOT_OPTIONS) => {
     if (ctx.signal.aborted) throw new CancelledError()
     const url = await session.getUrl()
     assertNotBossLoginPage(url)
-    const snapshot = await session.snapshot()
+    const snapshot = await session.snapshot(options)
     const account = membershipAccountKey(snapshot)
     if (account && saved.account_ref && account !== saved.account_ref) {
       throw new CodedOperationError('UI_CHANGED', '检测到 BOSS 账号已变化，请恢复原账号后接续')
@@ -72,9 +73,11 @@ export async function restoreBrowserPageContext(session: BossSession, saved: Bro
   if (saved.entry_url.endsWith('/recommend')) {
     const switcher = new JobSwitcher({ snapshot: session.snapshot, click: session.click, signal: ctx.signal })
     if (!saved.job_name) throw new CodedOperationError('UI_CHANGED', '缺少原职位，无法恢复原推荐列表；请在原页面恢复职位后接续')
-    if (switcher.locateJobBox(await session.snapshot()).name !== saved.job_name) await switcher.selectJob({ jobName: saved.job_name })
-    await check()
+    const box = switcher.locateJobBox(await session.snapshot())
+    const { city } = box.name !== saved.job_name ? await switcher.selectJob({ jobName: saved.job_name }) : box
+    const { snapshot } = await check(FILTER_SNAPSHOT_OPTIONS)
     if (!saved.filters) throw new CodedOperationError('UI_CHANGED', '原页面已重建，但缺少原筛选值；请恢复筛选后在原会话接续')
+    await ensureExpectedCity({ ...session, signal: ctx.signal }, saved.job_name, { city, initial: snapshot })
     const setter = new FilterSetter({ snapshot: () => session.snapshot(FILTER_SNAPSHOT_OPTIONS), click: session.click,
       mouseWheel: session.mouseWheel, drag: session.drag, signal: ctx.signal })
     if ('clear' in saved.filters) await setter.clear()

@@ -6,6 +6,7 @@ import uuid
 import psycopg2
 from loguru import logger
 
+from src.application_runner_lifecycle import notify_runner_terminal
 from src.db.database import get_db_connection
 from .contracts import RunnerError, RunnerStatus, scope_key
 
@@ -221,7 +222,9 @@ class RunnerRepository:
                 row = decoded(cursor.fetchone())
             row=EventRepository.notify_in_tx(cursor,previous,after=row)
             conn.commit()
-            return row
+        if previous["status"] == RunnerStatus.QUEUED.value:
+            notify_runner_terminal(row, self.connection_factory)
+        return row
 
     @staticmethod
     def _scheduled_acceptance_guard(cursor, principal, request):

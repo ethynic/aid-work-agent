@@ -5,6 +5,7 @@ import { resolveBrowserTarget, rememberBrowserTarget } from '../boss/browserTarg
 import { FilterSetter, FILTER_SNAPSHOT_OPTIONS } from '../boss/FilterSetter.js'
 import { isBossPage } from '../boss/PageNavigator.js'
 import type { DomSnapshot } from '../boss/domSnapshot.js'
+import { LocalCacheError } from '../boss/cacheDirectory.js'
 import { failResult, okResult, type BossOperation } from './types.js'
 
 export type RecoveryExpectation = { kind: 'navigation'; target: 'recommend' | 'chat' }
@@ -69,7 +70,8 @@ export function createBossRecoveryProbeOperation(gatewayFactory = () => new CdpG
           browser_target_ref: ctx.browserTargetRef ?? await rememberBrowserTarget(target.targetId, port),
           page_summary: summary,
         })
-      } catch {
+      } catch (error) {
+        if (error instanceof LocalCacheError) return failResult(runId, error.code, error.message, 'none')
         return failResult(runId, ctx.browserTargetRef ? 'WRONG_PAGE' : 'CHROME_UNAVAILABLE', '页面只读核验失败；请检查原Chrome与原标签', 'none')
       } finally { await gateway.close().catch(() => {}) }
     },

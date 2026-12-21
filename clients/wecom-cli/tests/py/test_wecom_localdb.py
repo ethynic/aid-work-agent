@@ -115,6 +115,23 @@ class FixtureMixin:
             conn.close()
 
 
+class MonitorHistoryTest(unittest.TestCase):
+    def test_recent_rows_stop_after_each_chat_has_its_share_and_honor_individual_bounds(self):
+        conn = sqlite3.connect(':memory:')
+        self.addCleanup(conn.close)
+        conn.execute(MESSAGE_DDL)
+        conn.executemany('INSERT INTO message_table(conversation_id) VALUES (?)', [('left',), ('right',)] * 5000)
+        cols = ', '.join(drv.QUERY_MESSAGE_COLUMNS)
+        # When both conversations have recent history the query must finish
+        # without visiting their entire backlog.
+        conn.set_progress_handler(lambda: 1, 10000)
+        rows = drv._monitor_batch_rows(conn, cols, {'left': 9995, 'right': 10001}, 5, recent=True)
+        self.assertEqual([r[0] for r in rows], [10000, 9993, 9998, 9991, 9996])
+        conn.set_progress_handler(None, 0)
+        rows = drv._monitor_batch_rows(conn, cols, {'left': 2, 'right': 10001, 'missing': 500}, 5, recent=True)
+        self.assertEqual([r[0] for r in rows], [10000, 1, 9998, 9996, 9994])
+
+
 class WalCksumPureTest(unittest.TestCase):
     """纯函数单测：SQLite 标准 WAL 校验和（字节序分支）。"""
 
@@ -269,6 +286,15 @@ class DecryptTest(FixtureMixin, unittest.TestCase):
         outdir = self.out_dir(name)
         payload, out = run_driver(['decrypt', db_path, wal_arg, outdir], stdin_text=key.hex())
         return payload, out
+
+    def test_combined_decrypt_rejects_a_later_required_database_with_a_bad_wal(self):
+        source, wal = self.write_scenario('combined', b'invalid wal')
+        outdir = self.out_dir('combined')
+        args = ['decrypt', source, '-', outdir, '--runtime', source, wal]
+        failed, _ = run_driver(args, stdin_text=MKEY.hex())
+        self.assertEqual((failed['error'], failed['failed_index']), ('SNAPSHOT_UNSTABLE', 1))
+        stale, _ = run_driver(args, stdin_text=(bytes(16)).hex())
+        self.assertEqual((stale['error'], stale['failed_index']), ('KEY_VERIFY_FAILED', 0))
 
     def expect_rows(self, payload, rows, expect_wal=True):
         self.assertTrue(payload['ok'], payload.get('detail', ''))

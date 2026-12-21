@@ -22,8 +22,9 @@ import {
 import { CodedOperationError, type BossOperation, type OperationResult, type OpContext } from './types.js'
 import { CancelledError } from './types.js'
 import { pageFacts, pageFailure } from './pageOperation.js'
+import { validateCardFilters, type CardFilters } from '../boss/LoadedCandidateNavigation.js'
 
-export interface BossOpenDetailArgs {
+export interface BossOpenDetailArgs extends CardFilters {
   /** 候选人姓名（必传：与推荐列表卡片姓名 trim 精确相等） */
   name?: string
 }
@@ -45,7 +46,7 @@ export function createBossOpenDetailOperation(
         // 参数前置校验（connect Chrome 之前 fail-fast）：姓名必传，绝不猜人开详情
         () =>
           name
-            ? null
+            ? validateCardFilters(args)
             : '未传 name：请显式传候选人姓名（boss_open_detail --name <姓名> / open-detail <姓名>）后重试',
         async (session, _tracker, perf) => {
           // 前置校验：必须在推荐牛人列表页（URL 判定，坑 17），否则 WRONG_PAGE
@@ -74,7 +75,7 @@ export function createBossOpenDetailOperation(
           const goal = `打开候选人「${name}」的简历详情`
           const expected = '同一目标卡片点击后，简历画布、右侧打招呼/继续沟通按钮及经历概览同时可见'
           const open = () => executor.openDetail({
-            name,
+            name, age: args.age, activity: args.activity,
             // 滚动查找进度（2026-09-01 真机事故教训：定向找人滚动期间必须有进度事件，防用户恐慌关窗）
             onSearchProgress: (screens) => {
               ctx.progress({
@@ -92,6 +93,11 @@ export function createBossOpenDetailOperation(
             if (verified.status === 'met') result = { name }
             else pageFailure(error, pageFacts('boss_open_detail', goal, expected,
               { ...executor.openDetailExecution, verification: verified }, name))
+          }
+          if (result.skippedBy) return {
+            message: `「${name}」卡片未匹配${result.skippedBy === 'age' ? '年龄' : '活跃度'}条件，已跳过，未打开详情。请继续下一位。`,
+            data: { name, opened: false, skipped_by: result.skippedBy },
+            effect: 'none',
           }
           return {
             message: result.stopReason ? (result.stopReason === 'no_matching_candidates'

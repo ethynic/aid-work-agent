@@ -10,6 +10,8 @@ metadata:
       bins: ["python"]
 # 依赖的工具与 recap 任务：自定义数字员工勾选此技能时自动补全（见 subagent_definition_service.apply_skill_requirements）
 requires_tools: [record_lead_capture, send_advisor_qr, http_api, transfer_to_human, get_channel_user_info]
+# 身份模式：代理归属员工——以接待归属员工的身份（assignee_phone 委托登录）登记访客留资线索
+identity_mode: assignee_proxy
 requires_recap:
   - name: external_push
     when: every_round

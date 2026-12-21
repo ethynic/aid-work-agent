@@ -15,7 +15,7 @@ description: >
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.3.0
+version: 1.3.1
 requires_tools: [web_search, web_fetch]
 init_script: lead_scout_db.py
 metadata:
@@ -197,7 +197,7 @@ python scripts/contact_pack.py upsert-lead --campaign <campaign> --data leads_ba
 - **层 2（搜索引擎按人名）**：拿到姓名后，把 `<公司名> + <姓名> + 联系方式词` 合并成一批 query 检索；可命中官网新闻稿、行业媒体报道、展会名录、公开 PDF、公开职业页署名。**只认公开商业信息**，命中人名的电话/邮箱必须有原文摘录与 URL，能证明是该人的才挂到该联系人。
 - **层 3（企业信息站）**：企查查/天眼查/爱企查/企信通等公开详情页的「主要人员 / 联系人 / 企业邮箱 / 联系电话」，只取公开可见内容，不绕过登录墙。这类站点常给的是企业总机或通用邮箱 → 标注 `directory` + `medium`，如实写成「企业总机/公开联系窗口」，**不得当成该人本人直线**。
 - **层 3b（中国名录/黄页站闭环挖法人手机）**：目标市场 CN 且只挖 `mobile`（加微信/发短信场景）时，优先走 `references/cn-directory-mobile-playbook.md` 的「同页姓名一致闭环」法——qiyeku.cn / b2b168.com / yunhuangye.com / likuso.com 等名录黄页详情页**同一页面**同时给出「联系人姓名+手机」与「法定代表人（或高管职位）同姓名」，姓名一致才证明归属（2026-12-04 放宽：联系人≠法人姓名时照常入库，身份如实标「联系人」不冒认法人，见 playbook 判定规则节）。三种闭环模式：A 商铺页「联系人=法定代表人同名」；B 黄页页「法人：X 电话：Y」且在线联系同号；C 高管职位（总经理/董事长/厂长/执行董事）+姓名。闭环通过才入库（`verified=true`、`confidence=high`、`source=directory`），逐批用 `import_closed_loop.py` 幂等导入；仅「联系人+电话」无身份字段的一律不入库。
-  - **批量扩量（数十~数千家/轮，CN mobile 默认首选）**：走 `references/bulk-multi-source-playbook.md` —— **qiyeku 源首选 `qy_pipeline.py`（关键词一条命令全链：`--city 上海 --industry 房地产 --target N --workers 8`）**；跨来源或已有列表页 URL 时用 `multi_source_crawl.py` 批量闭环（b2b168 省-市-行业黄页为主、qiyeku 黄页为辅），`hourly_b2b_crawl.py` 每小时双通道轮转执行；搜索发现的详情 URL 用 `b2b_urls_import.py` / `qy_import_fresh.py` 直导。批量参数：`--workers 8~24`（workbuddy 2026-12-04 实测 qiyeku 详情页 24 并发可扛）、`--target N` 达标即停（铁律 15）、`--exclude-values` 传 `lead_scout_db.py known-values --channel call --out <绝对路径>` 导出的已库号码（抓取前预排除，重跑不浪费抓取）。出现无「法人」字段模板页 = 该源被限流信号——脚本已内置自适应降速（AdaptiveGate 指数休眠），持续恶化时换数据源不硬刷；机房 IP 被名录站限流可配环境变量 `AID_SCRAPE_PROXY`（住宅代理/反向隧道出口，脚本层零改动，配了即生效；脚本启动自动做出口 IP 对比验证——代理出口≠直连出口才算生效——并记录经代理结果流到 `log/temp/qiyeku-tunnel.log`，隧道断/半死会话活但通道 0 字节的形态靠它识别）。来源站清单与反爬纪律见 `references/search-engine-map.md`「中国名录/黄页批量来源站」节。
+  - **批量扩量（数十~数千家/轮，CN mobile 默认首选）**：走 `references/bulk-multi-source-playbook.md` —— **qiyeku 源首选 `qy_pipeline.py`（关键词一条命令全链：`--city 上海 --industry 房地产 --target N --workers 8`）**；跨来源或已有列表页 URL 时用 `multi_source_crawl.py` 批量闭环（b2b168 省-市-行业黄页为主、qiyeku 黄页为辅），`hourly_b2b_crawl.py` 每小时双通道轮转执行；搜索发现的详情 URL 用 `b2b_urls_import.py` / `qy_import_fresh.py` 直导。批量参数：`--workers 8~24`（workbuddy 2026-12-04 实测 qiyeku 详情页 24 并发可扛）、`--target N` 达标即停（铁律 15）、`--exclude-values` 传 `lead_scout_db.py known-values --channel call --out <绝对路径>` 导出的已库号码（抓取前预排除，重跑不浪费抓取）。出现无「法人」字段模板页 = 该源被限流信号——脚本已内置自适应降速（AdaptiveGate 指数休眠），持续恶化时换数据源不硬刷；机房 IP 被名录站限流可配环境变量 `AID_SCRAPE_PROXY`（住宅代理/反向隧道出口，脚本层零改动，配了即生效；脚本启动自动做出口 IP 对比验证——代理出口≠直连出口才算生效——并记录经代理结果流到 `log/temp/qiyeku-tunnel.log`，隧道断/半死会话活但通道 0 字节的形态靠它识别）。来源站清单与反爬纪律见 `references/search-engine-map.md`「中国名录/黄页批量来源站」节。**代理纪律（2026-12-15 生产事故）：`AID_SCRAPE_PROXY` 已配置时严禁在命令行内联清空（`AID_SCRAPE_PROXY= python ...`）转直连——直连机房出口只会更快触发限流；代理出口也不可达时（discover 报「主机不可达 http=000」）说明源站主机死亡，换出口无效，唯一出路是换数据源或传 `--lists`。单源单轮连续抓取 ≤10 分钟，单轮内连续多页 len=0 说明限流已触发，立即换源轮转（`hourly_b2b_crawl.py` 双通道已内置），不硬刷。**
 - **层 4（回官网深挖）**：带姓名回官网找新闻稿署名、团队页深层路径、招聘 JD 联系人、产品手册 PDF、展会名录、`email_deobfuscate.py` 反混淆还原。这是「带着人去找」，与层 1 的广撒网不同。
 - **仍未命中**：写 1 条 `name=公开联系方式`、`role_level=unknown`，挂官网明示的通用邮箱/总机；或保留已找到的姓名但联系方式留空。**绝不编造，手机号一律不推断。**
 

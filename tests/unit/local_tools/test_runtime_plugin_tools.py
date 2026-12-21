@@ -89,16 +89,17 @@ def test_cached_projection_requires_original_signature_without_worker_canonicali
 
 
 @pytest.mark.asyncio
-async def test_friend_apply_declaration_does_not_make_it_a_model_tool(registrations, monkeypatch):
+@pytest.mark.parametrize('restricted', [WEIXIN_FRIEND_ADD, 'boss_followup_batch'])
+async def test_restricted_declaration_does_not_make_it_a_model_tool(registrations, monkeypatch, restricted):
     device = make_device(selected=True)
-    device['capabilities_json']['declared_tools'][PROVIDER].append(WEIXIN_FRIEND_ADD)
-    friend = {**definition('identifier', name=WEIXIN_FRIEND_ADD), 'annotations': {'readOnlyHint': False}}
-    registrations(device, definition('target'), friend)
+    device['capabilities_json']['declared_tools'][PROVIDER].append(restricted)
+    tool = {**definition('identifier', name=restricted), 'annotations': {'readOnlyHint': False}}
+    registrations(device, definition('target'), tool)
     monkeypatch.setattr(repository, 'list_devices', lambda tenant, user: [device])
     catalog, runner = make_runner()
     await catalog.prime_local_tools(Identity('tenant', 'actor', 'conversation'), include_runtime_plugins=True)
     assert [tool['name'] for tool in runner.definitions()] == [TOOL]
-    assert not runner.registry.has_tool(WEIXIN_FRIEND_ADD)
+    assert not runner.registry.has_tool(restricted)
 
 
 @pytest.mark.asyncio

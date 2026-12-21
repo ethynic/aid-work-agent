@@ -265,8 +265,20 @@ export const API_ERROR_CODES = [
   'internal_error',
   // 文件
   'file_too_large',
+  'document_too_large',
+  'document_ingest_in_progress',
+  'document_duplicate_exists',
   'upload_failed',
   'download_failed',
 ] as const
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]
+
+// 数字员工身份模式（与后端 src/saas/models/enums.py AgentIdentityMode 同步；
+// SKILL.md frontmatter identity_mode 声明，工具层门禁按此分流）
+export enum AgentIdentityMode {
+  /** 代理归属员工：售前咨询，以归属员工手机号委托登录登记访客留资 */
+  ASSIGNEE_PROXY = 'assignee_proxy',
+  /** 访客本人：AI系统助手，访客短信验证后以本人身份操作 */
+  VISITOR_SELF = 'visitor_self',
+}

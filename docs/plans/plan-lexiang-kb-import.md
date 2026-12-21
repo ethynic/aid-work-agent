@@ -1,5 +1,7 @@
 # 乐享知识库导入开发计划
 
+2026-12-12 追加的任务接管、原子入库与结算规则见[三类导入计划](plan-knowledge-import-reliability.md)。乐享继续复用腾讯文档调度器，替换失败保留原有映射与文档。
+
 > 2026-12-04 立项。对接资料快照：`ext/lexiang-openapi-integration.md`（官方站 https://lexiang.tencent.com/wiki/api/）。
 > 目标：通过乐享 OpenAPI 读取客户现有乐享知识库内容，导入自有知识库。整体骨架复用腾讯文档导入（`src/services/tencent_docs/`）。
 
