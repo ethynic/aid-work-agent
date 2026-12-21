@@ -259,6 +259,7 @@
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
 | 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
+| 20261221-1555 | 企微停用进程会话读数 | ✅ 已完成开发 | 以当前窗口唯一标题确认会话，保留稳定 ID 定位和回执核对。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p74-窗口会话核对) | [计划](plans/plan-wecom-proxy-event-driven.md#p74-窗口会话核对) |
 | 20261221-1511 | 企微会话缓存复核与群名空格处理 | ✅ 已完成开发 | 缓存冲突重新核对，稳定群会话在标题唯一时容许首尾空格差异。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p73-会话缓存复核与群名首尾空格) | [计划](plans/plan-wecom-proxy-event-driven.md#p73-会话缓存复核与群名首尾空格) |
 | 20261221-1424 | 企微独立聊天窗口识别 | ✅ 已完成开发 | 按聊天窗口类型判断会话 ID 是否可用，避免输入法和菜单导致误降级。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p72-区分独立聊天与辅助窗口) | [计划](plans/plan-wecom-proxy-event-driven.md#p72-区分独立聊天与辅助窗口) |
 | 20261221-1339 | 企微跨版本优先核对会话 ID | ✅ 已完成开发 | 去掉仅对 8035 启用实时会话核对的限制，保留错目标保护和标题兜底。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p71-按实际读取结果核对会话-id) | [计划](plans/plan-wecom-proxy-event-driven.md#p71-按实际读取结果核对会话-id) |
