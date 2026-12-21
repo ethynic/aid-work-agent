@@ -3,10 +3,7 @@ param(
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
     [switch]$ReuseCache,
-    [string]$SessionPython,
-    [int]$SessionPid,
-    [string]$SessionScope,
-    [string]$SessionDigest
+    [int]$SessionPid
 )
 $calibrationParams = $PSBoundParameters
 $ErrorActionPreference = 'Stop'

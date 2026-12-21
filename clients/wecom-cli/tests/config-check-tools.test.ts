@@ -16,7 +16,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -442,16 +442,14 @@ async function runCalibrateTool(deps: ReturnType<typeof makeCalibrateDeps>): Pro
   return createWecomConfigCalibrateOperation(deps).execute({}, noopCtx())
 }
 
-test('配置标定仅将本次进程与本人会话摘要交给实时核对，不能暴露原始账号', async () => {
+test('配置标定仅核对进程，即使 Python 可用也不以进程读数替代窗口标题', async () => {
   const python = process.env.AID_WECOM_LOCALDB_PYTHON
   process.env.AID_WECOM_LOCALDB_PYTHON = process.execPath
   try {
-    const hash = (s: string) => createHash('sha256').update(s).digest('hex')
     const result = await runCalibrateTool(makeCalibrateDeps({
       probeAccountFn: async () => ({ ...CURRENT, windowVersion: '5.0.13.8023' }),
       runDriverFn: async ({ args }) => {
-        assert.deepEqual(args?.slice(4), ['-ReuseCache', '-SessionPython', process.execPath, '-SessionPid', '4321',
-          '-SessionScope', hash(ACCOUNT), '-SessionDigest', hash('S:' + ACCOUNT + '_' + ACCOUNT)])
+        assert.deepEqual(args?.slice(4), ['-ReuseCache', '-SessionPid', '4321'])
         return DRIVER_RAW
       },
     }))

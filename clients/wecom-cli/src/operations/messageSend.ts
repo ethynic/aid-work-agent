@@ -23,7 +23,7 @@ import {
   validateTargetSelector,
   type ResolvedByNameTarget,
 } from './navigate.js'
-import { sessionProbeArgs, canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
+import { canUsePlainWechatTitle, sendSnapshotQuery, withSendSnapshot, verifySendReceipt, type SendBaseline, type SendReceipt,
   type SendCheck, type SendSnapshotQuery } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { createDpapiSession, protectText } from '../security/dpapi.js'
@@ -129,7 +129,7 @@ const MAX_TEXT_LENGTH = 2000
 
 interface TextSendPreparation {
   plan: SendBaseline
-  sessionArgs: string[]
+  pid: number
   selfName: string
   mentionMembers: { user_id: string; name: string }[]
   allowPlainWechatTitle: boolean
@@ -206,7 +206,7 @@ async function prepareTextSend(
   const anchor = row?.last_anchor ?? ''
   if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
   const plan = { account, conversationId, baseline, anchor, sourceId, schema: schema as number }
-  return { plan, sessionArgs: sessionProbeArgs(plan, pid), selfName, mentionMembers, allowPlainWechatTitle }
+  return { plan, pid, selfName, mentionMembers, allowPlainWechatTitle }
 }
 
 /** 本地库核验轮询参数（P0：发送后落库延迟未实测，缺省 3 次 × 1s；测试可注入 0 延迟） */
@@ -295,15 +295,13 @@ export function createWecomMessageSendOperation(
               if (target.account !== undefined && target.account !== session.account) {
                 throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新搜索')
               }
+              // A stable ID identifies the database target, not the conversation visible in the window.
+              if (snapshot.context.unique_title !== true) {
+                throw new CodedOperationError('TARGET_AMBIGUOUS', '会话标题不能唯一确定目标，未发送', 'none')
+              }
               const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
                 snapshot.context, session.account, target, snapshot.windowPid, mentionIds, session)
-              if (snapshot.context.unique_title !== true) {
-                if (!text.sessionArgs.length) {
-                  throw new CodedOperationError('TARGET_AMBIGUOUS', '无法读取窗口会话 ID 且标题不能唯一确定目标，未发送', 'none')
-                }
-                text.sessionArgs.push('-RequireSessionId')
-              }
-              const currentChatPid = snapshot.context.unique_title === true && !mentionIds.length &&
+              const currentChatPid = !mentionIds.length &&
                 !hasExternalWechatHint(target.name, target.type, target.subtitle) ? snapshot.windowPid : undefined
               session.prepared = { target, text, currentChatPid, assertFresh: snapshot.assertFresh }
               preparation.stable = { ref, session }
@@ -428,7 +426,7 @@ export function createWecomMessageSendOperation(
           }
 
           // —— 本地库方案：基线 → 发送 → 本地库核验 —— //
-          const { plan, sessionArgs, selfName, mentionMembers, allowPlainWechatTitle } = preparedSession?.text ?? await planLocaldb()
+          const { plan, pid, selfName, mentionMembers, allowPlainWechatTitle } = preparedSession?.text ?? await planLocaldb()
           checkCancelled(opCtx.signal)
           opCtx.progress({ stage: 'execute', message: `本地库发送基线已记录（「${target.name}」max message_id=${plan.baseline}）` })
           const mentionPython = mentionIds.length ? (deps.mentionPythonFn ?? resolveLocaldbPython)() : null
@@ -490,7 +488,7 @@ export function createWecomMessageSendOperation(
                       '-Text', args.text,
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
-                      ...sessionArgs,
+                      '-SessionPid', String(pid),
                       ...(preparedSession && target.type === 'group' ? ['-StableGroup'] : []),
                       ...(currentChatPid ? ['-CurrentChatState', readCurrentChat(currentChatPath, plan, currentChatPid, now)] : []),
                       ...(mentionPython ? ['-MentionPython', mentionPython, '-MentionMembersBase64',

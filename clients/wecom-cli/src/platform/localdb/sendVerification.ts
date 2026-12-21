@@ -1,9 +1,8 @@
 /** Send-only projection and bounded read-only reconciliation; never invokes a UI driver. */
-import { createHash } from 'node:crypto'
 import { CodedOperationError, type OpContext } from '../../operations/types.js'
 import { admitLocaldbVersion, hash, prepareDecryptedDbs, TransientSnapshotCaptureError, unavailable } from './access.js'
 import { readLocalState, writeLocalState } from './matrix.js'
-import { resolveLocaldbPython, runLocaldbPy } from './driver.js'
+import { runLocaldbPy } from './driver.js'
 import { logLocaldbEvent } from './log.js'
 import { checkCancelled, probeCurrentAccount, type CurrentAccount } from './identity.js'
 import { wechatTitleBase } from './contactScope.js'
@@ -17,15 +16,6 @@ export interface SendBaseline {
   anchor: string
   sourceId: string
   schema: number
-}
-
-/** Internal comparison only. Do not pass account or conversation IDs on process command lines. */
-export function sessionProbeArgs(plan: Pick<SendBaseline, 'account' | 'conversationId'>, pid: number): string[] {
-  const python = resolveLocaldbPython()
-  if (!python) return []
-  const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-  return ['-SessionPython', python, '-SessionPid', String(pid),
-    '-SessionScope', digest(plan.account), '-SessionDigest', digest(plan.conversationId)]
 }
 
 export interface TextSendReceipt extends SendBaseline {

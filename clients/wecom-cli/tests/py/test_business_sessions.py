@@ -186,7 +186,7 @@ class BusinessSessionsTest(unittest.TestCase):
         self.assertNotIn('send_context', self.read(targets=targets, limit=1))
         self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
 
-    def test_only_a_stable_send_can_defer_same_name_resolution_to_the_live_id(self):
+    def test_stable_send_returns_ambiguity_to_the_caller_before_ui_work(self):
         with closing(sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))) as db:
             db.execute("INSERT INTO conversation_table VALUES ('R:other', 'Group', NULL)")
             db.commit()
@@ -205,7 +205,7 @@ class BusinessSessionsTest(unittest.TestCase):
 
         def unique():
             result = self.read(**opts, prepare_send=True)
-            self.assertEqual(result['failed'], [], 'live ID may still identify the target')
+            self.assertEqual(result['failed'], [], 'return the resolved target with separate title uniqueness evidence')
             return result['send_context']['unique_title']
 
         with closing(sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))) as db:

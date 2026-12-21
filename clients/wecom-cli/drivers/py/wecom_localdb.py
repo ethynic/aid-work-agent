@@ -2828,7 +2828,7 @@ def cmd_sessions(workdir, account, request):
                     output['send_context']['unique_title'] = (
                         resolved.get('sources') == {'user_table': 'ok', 'conversation_table': 'ok'}
                         and {r.get('conversation_id') for r in found} == {detail['conversation_id']})
-                    # For a stable send this evidence controls only the fallback when the live ID is unavailable.
+                    # The send operation requires unique_title before invoking any UI driver.
                     if request.get('prepare_send') is True:
                         continue
                 if detail['kind'] == 'group':
