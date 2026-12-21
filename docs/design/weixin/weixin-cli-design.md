@@ -219,4 +219,4 @@ get_url、official_account_follow）未产品化——实际方向转向会话�
 
 ## 17. 内部命令：解码准备与本地库聊天记录导出
 
-`aid-weixin lab` 下有两个不对外公开的内部命令，输出固定为 `OperationResult` JSON，均不进帮助、README 与 MCP 工具表。`lab --domain decode-prep` 判断当前能否解密微信本机数据库，能则返回 DPAPI 加密的各库密钥，否则返回“不能解码”；它不读取聊天内容，只读访问微信进程内存，是 §6 之外唯一接触进程内存的步骤。`lab --domain chat-export --name <会话名> [--limit N]` 基于解码准备的结果在内存里解密本机库，读出指定会话最近的聊天记录，不经过微信界面。方法、输出契约与限制见[内部设计](weixin-cli-decode-prep.md)，进度见[开发计划](../../plans/plan-weixin-cli-decode-prep.md)。
+`aid-weixin lab` 下有两个不对外公开的内部命令，输出固定为 `OperationResult` JSON，均不进帮助、README 与 MCP 工具表。`lab --domain decode-prep` 判断当前能否解密微信本机数据库，能则返回 DPAPI 加密的各库密钥，否则返回“不能解码”；它不读取聊天内容，只读访问微信进程内存，是 §6 之外唯一接触进程内存的步骤。`lab --domain chat-export --name <会话名> [--limit N]` 基于解码准备的结果在内存里解密本机库，读出指定会话最近的聊天记录，不经过微信界面。方法、输出契约与限制见[内部设计](weixin-cli-decode-prep.md)，进度见[开发计划](../../plans/plan-weixin-cli-decode-prep.md)。微信 Linux 版（容器内，按 4.1.13.29 核对）走同一入口的 Linux 分支：两个命令在 Linux 上必填 `--data-root`，密钥只留在进程内，成功输出不含 `encrypted_key`，见内部设计 §7。

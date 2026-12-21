@@ -4,10 +4,11 @@ import * as zlib from 'node:zlib'
 import { join } from 'node:path'
 import { runWeixinOperation } from './context.js'
 import { CodedOperationError, type OperationResult, type OpContext, type WeixinOperation } from './types.js'
-import { fetchDecodePrepData } from './decodePrep.js'
+import { fetchDecodePrepData, runLinuxDecode, type RunLinuxDecodeFn } from './decodePrep.js'
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
 import { runDpapiCommand, unprotectText, type DpapiRunnerFn } from '../security/dpapi.js'
 import { createSqlcipherPageSource, SqliteReader, type SqlValue, type TableSchema } from '../platform/localdb.js'
+import type { LinuxDbKey } from '../platform/linuxmem.js'
 
 const maybeZstd = zlib as unknown as { zstdDecompressSync?: (buf: Buffer) => Buffer }
 
@@ -17,6 +18,7 @@ const MESSAGE_DB_RE = /[\\/]db_storage[\\/]message[\\/]message_\d+\.db$/i
 export interface ChatExportArgs {
   name: string
   limit: number
+  data_root?: string
 }
 
 export type ReadFileFn = (path: string) => Promise<Buffer>
@@ -25,13 +27,11 @@ export interface ChatExportDeps {
   runDriverFn?: RunPowerShellDriverFn
   runDpapiFn?: DpapiRunnerFn
   readFile?: ReadFileFn
+  runLinuxFn?: RunLinuxDecodeFn
+  platform?: () => NodeJS.Platform
 }
 
-interface KeyEntry {
-  path: string
-  saltHex: string
-  key: Buffer
-}
+type KeyEntry = LinuxDbKey
 
 interface ChatMessage {
   timestamp: number
@@ -306,6 +306,8 @@ export function createWeixinChatExportOperation(deps: ChatExportDeps = {}): Weix
   const runDriverFn = deps.runDriverFn ?? runPowerShellDriver
   const runDpapiFn = deps.runDpapiFn ?? runDpapiCommand
   const readFile = deps.readFile ?? readStableFile
+  const runLinuxFn = deps.runLinuxFn ?? runLinuxDecode
+  const platform = deps.platform ?? (() => process.platform)
   return {
     name: 'weixin_chat_export',
     execute(args: ChatExportArgs, ctx: OpContext): Promise<OperationResult> {
@@ -315,25 +317,34 @@ export function createWeixinChatExportOperation(deps: ChatExportDeps = {}): Weix
         () => validateChatExportArgs(args),
         async () => {
           ctx.progress({ stage: 'execute', message: '解码准备' })
-          const prep = await fetchDecodePrepData(runDriverFn, ctx.signal)
-          let plaintext: string
-          try {
-            plaintext = await unprotectText(prep.encrypted_key, runDpapiFn)
-          } catch {
-            throw new CodedOperationError('INTERNAL_ERROR', 'DPAPI 解密失败')
+          let entries: KeyEntry[]
+          let dataRoot: string
+          if (platform() === 'linux') {
+            const payload = await runLinuxFn(args.data_root as string, ctx.signal)
+            entries = payload.entries
+            dataRoot = payload.dataRoot
+          } else {
+            const prep = await fetchDecodePrepData(runDriverFn, ctx.signal)
+            let plaintext: string
+            try {
+              plaintext = await unprotectText(prep.encrypted_key, runDpapiFn)
+            } catch {
+              throw new CodedOperationError('INTERNAL_ERROR', 'DPAPI 解密失败')
+            }
+            entries = decodeKeyPayload(plaintext)
+            dataRoot = prep.data_root
           }
-          const entries = decodeKeyPayload(plaintext)
           const contactEntry = entries.find((e) => CONTACT_DB_RE.test(e.path)) ?? null
           const messageEntries = entries.filter((e) => MESSAGE_DB_RE.test(e.path))
           ctx.progress({ stage: 'execute', message: '读取本地库' })
-          const contactReader = contactEntry ? await openDatabase(readFile, prep.data_root, contactEntry) : null
+          const contactReader = contactEntry ? await openDatabase(readFile, dataRoot, contactEntry) : null
           if (!contactReader) throw new CodedOperationError('TARGET_NOT_FOUND', `找不到会话「${args.name}」`)
           const target = resolveChat(contactReader, args.name)
           const displayByUserName = buildContactDisplayMap(contactReader)
           const msgTableName = `Msg_${createHash('md5').update(target.username, 'utf8').digest('hex')}`
           const collected: CollectedMessage[] = []
           for (const entry of messageEntries) {
-            const reader = await openDatabase(readFile, prep.data_root, entry)
+            const reader = await openDatabase(readFile, dataRoot, entry)
             const table = reader.findTable(msgTableName)
             if (!table) continue
             const localTypeIdx = table.columns.indexOf('local_type')
