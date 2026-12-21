@@ -232,6 +232,24 @@ test('同一画布与框架滚动互相抵消差 1px，仍以入口坐标拼接�
   assert.deepEqual(f.stitchCalls[0]!.rect, { x: 453, y: 80, w: 1548, h: 2456 })
 })
 
+// 沟通页在线简历浮层（真机探查 2026-12-18）：外层容器滚动到中间位置时画布上沿被视口
+// 裁掉 1 像素，裁剪后 h 少 1 而 y 不变；画布原始 x/width/height/backendNodeId 都不变。
+test('沟通页浮层：外层滚动把画布上沿裁掉 1 像素（h 少 1，y 不变）仍视为同一画布，全部分段拼接', async () => {
+  const f = makeFake([1000, 2000, 3000, 3000, 3000])
+  f.readerDeps.snapshot = async () => f.wheels.at(-1)?.deltaY === -120 ? framedCanvas(0, -1) : framedCanvas(0, 0)
+  const result = await makeReader(f).readResume()
+  assert.equal(result.segments, 3)
+  assert.equal(result.bottomReached, true)
+  assert.deepEqual(f.stitchCalls[0]!.rect, { x: 453, y: 0, w: 1548, h: 2456 })
+})
+
+test('分段拒绝：裁剪高度差超过 1 像素（h 少 2）仍视为几何变化，不保存错误画面', async () => {
+  const f = makeFake([1000])
+  f.readerDeps.snapshot = async () => f.wheels.at(-1)?.deltaY === -120 ? framedCanvas(0, -2) : framedCanvas(0, 0)
+  await assert.rejects(makeReader(f).readResume(), /画布消失或几何已变化/)
+  assert.equal(f.stitchCalls.length, 0)
+})
+
 for (const [label, changed] of [
   ['节点被等尺寸画布替换', framedCanvas(0, 80, 43)],
   ['仅框架上移一像素', framedCanvas(0, 79)],

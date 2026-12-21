@@ -30,6 +30,9 @@ const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'send-to': ['message', 'dry-run'],
   'send-current': ['message', 'dry-run'],
   'followup-batch': ['file','exchange'],
+  'inbound-scan': ['job'],
+  'inbound-read': ['name', 'ref', 'job'],
+  'inbound-reply': ['resume-id', 'name', 'job', 'account', 'avatar', 'message', 'exchange', 'dry-run'],
   'read-chat': [], // 无专属 flag（只带 0-1 个可选姓名位置参数）
   'open-chat': [], // 无专属 flag（必带 1 个姓名位置参数；缺失/空白在 command 层 fail-loud）
   'list-jobs': [],
@@ -175,6 +178,59 @@ export function validateCommandArgs(command: string | undefined, args: ParsedArg
     const file = args.flags.get('file')
     if (typeof file !== 'string' || !file.trim() || !['phone','wechat','both'].includes(String(args.flags.get('exchange')))) {
       return { ok:false, message:'followup-batch 须提供 --file 和明确授权的 --exchange wechat|phone|both' }
+    }
+  }
+  // 牛人主动（Phase 1）：职位 ≤100 字；姓名 ≤30 字；引用必须是扫描返回的 boss-inbound-v1 全格式
+  if (command === 'inbound-scan') {
+    const job = args.flags.get('job')
+    if (typeof job !== 'string' || !job.trim() || job.length > 100) {
+      return { ok: false, message: 'inbound-scan 需要 --job <职位名>（非空，最多 100 字，与沟通页职位下拉「 _ 」前文本一致）' }
+    }
+  }
+  if (command === 'inbound-read') {
+    const name = args.flags.get('name')
+    if (typeof name !== 'string' || !name.trim() || name.length > 30) {
+      return { ok: false, message: 'inbound-read 需要 --name <姓名>（非空，最多 30 字，与扫描名单一致）' }
+    }
+    const ref = args.flags.get('ref')
+    if (typeof ref !== 'string' || !/^boss-inbound-v1:\d{13}:[a-f0-9]{64}$/.test(ref)) {
+      return { ok: false, message: 'inbound-read 需要 --ref <candidate_ref>（boss_inbound_scan 返回的引用，不可手写或按姓名猜选）' }
+    }
+    const job = args.flags.get('job')
+    if (typeof job !== 'string' || !job.trim() || job.length > 100) {
+      return { ok: false, message: 'inbound-read 需要 --job <职位名>（非空，最多 100 字，与扫描时的职位一致）' }
+    }
+  }
+  if (command === 'inbound-reply') {
+    // 牛人主动回复（Phase 3，真实写动作）：身份四元组 + 话术正文在连接 Chrome 前校验
+    const resumeId = args.flags.get('resume-id')
+    if (typeof resumeId !== 'string' || !/^\d+$/.test(resumeId.trim()) || Number(resumeId) <= 0) {
+      return { ok: false, message: 'inbound-reply 需要 --resume-id <简历ID>（正整数，服务端入库返回的 resume_id）' }
+    }
+    const name = args.flags.get('name')
+    if (typeof name !== 'string' || !name.trim() || name.length > 30) {
+      return { ok: false, message: 'inbound-reply 需要 --name <姓名>（非空，最多 30 字，与简历身份一致）' }
+    }
+    const job = args.flags.get('job')
+    if (typeof job !== 'string' || !job.trim() || job.length > 100) {
+      return { ok: false, message: 'inbound-reply 需要 --job <职位名>（非空，最多 100 字，与简历身份一致）' }
+    }
+    for (const key of ['account', 'avatar'] as const) {
+      const digest = args.flags.get(key)
+      if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest.trim())) {
+        return { ok: false, message: `inbound-reply 需要 --${key} <64 位十六进制摘要>（服务端入库的身份摘要，不可手写）` }
+      }
+    }
+    const message = args.flags.get('message')
+    if (typeof message !== 'string' || !message.trim() || message.length > 2000) {
+      return { ok: false, message: 'inbound-reply 需要 --message <话术正文>（非空，最多 2000 字，原样发送）' }
+    }
+    if (message.includes('{{')) {
+      return { ok: false, message: 'inbound-reply 的 --message 不能包含 {{ 占位符（主动应答只原样发送成品话术）' }
+    }
+    const exchange = args.flags.get('exchange')
+    if (exchange !== undefined && typeof exchange === 'string' && !['both', 'wechat', 'phone'].includes(exchange)) {
+      return { ok: false, message: 'inbound-reply 的 --exchange 只支持 both | wechat | phone（缺省 both）' }
     }
   }
   if (command === 'greet-selected') {

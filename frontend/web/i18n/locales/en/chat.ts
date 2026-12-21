@@ -272,6 +272,7 @@ export default {
     recruiting: {
       summary: 'Run recruiting actions on the BOSS Zhipin account logged in on your computer: screen resumes, greet candidates, receive resumes, mark as unfit, and more.',
       filterResume: 'Screen resumes',
+      filterInbound: 'Screen inbound greetings',
       organizeTasks: 'Organize my recruiting tasks',
     },
     video: {

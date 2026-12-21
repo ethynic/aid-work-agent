@@ -109,11 +109,13 @@ export default {
         content: "发给候选人的完整话术；可用 {'{'}占位符{'}'}，复制后手动替换",
       },
       empty: '暂无话术，点击右上角「新增话术」添加',
+      autoReplyHint: "牛人主动打招呼且评分达标时，自动原样发送本分类排序第一条；不支持 {'{'}{'{'} {'}'}{'}'} 占位符。",
       category: {
         initial: '初次开场',
         explore: '了解摸底',
         followup: '追问细节',
         invite: '邀约推进',
+        autoReply: '主动应答',
       },
     },
     form: {
@@ -239,6 +241,7 @@ export default {
     },
     source: {
       boss: 'CLI 入库',
+      boss_inbound: '牛人主动',
       manual: '页面补录',
     },
     match: {

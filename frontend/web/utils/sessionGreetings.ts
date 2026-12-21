@@ -26,6 +26,7 @@ const BY_SUBAGENT: Record<string, SubagentGreeting> = {
     summaryKey: 'chat.greeting.recruiting.summary',
     prompts: [
       { labelKey: 'chat.greeting.recruiting.filterResume', message: '帮我筛选简历' },
+      { labelKey: 'chat.greeting.recruiting.filterInbound', message: '帮我筛选主动和我们打招呼的牛人简历' },
       { labelKey: 'chat.greeting.recruiting.organizeTasks', message: '帮我整理今天的招聘任务' },
     ],
   },

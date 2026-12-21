@@ -142,7 +142,7 @@ class CreateResumeRequest(BaseModel):
     ocr_text: Optional[str] = Field(None, description="OCR 全文")
     images: Optional[List[ResumeImageRef]] = Field(None, description="已上传图片引用列表（有序）")
     images_base64: Optional[List[ResumeImageBase64]] = Field(None, description="base64 图片直传列表（服务端落盘转 file_id）")
-    source: str = Field("manual", description="来源：boss=CLI 入库 / manual=页面补录")
+    source: str = Field("manual", description="来源：boss=CLI 入库 / boss_inbound=牛人主动 CLI 入库 / manual=页面补录")
     fetched_at: Optional[str] = Field(None, description="获取简历日期（ISO 字符串，缺省为当前时间）")
     remark: Optional[str] = Field(None, description="备注")
 

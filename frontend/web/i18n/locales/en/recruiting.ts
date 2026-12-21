@@ -106,11 +106,13 @@ export default {
         content: "Full script to send to candidates; use {'{'}placeholders{'}'} and replace them after copying",
       },
       empty: 'No scripts yet. Click "Add Script" at the top right to add one.',
+      autoReplyHint: "When a candidate greets you first and passes scoring, the first script in this category is sent verbatim; {'{'}{'{'} {'}'}{'}'} placeholders are not supported.",
       category: {
         initial: 'Opening',
         explore: 'Discovery',
         followup: 'Follow-up',
         invite: 'Interview invite',
+        autoReply: 'Auto reply',
       },
     },
     form: {
@@ -236,6 +238,7 @@ export default {
     },
     source: {
       boss: 'CLI Import',
+      boss_inbound: 'Candidate Initiated',
       manual: 'Manual Entry',
     },
     match: {

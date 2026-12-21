@@ -103,12 +103,21 @@ test('window capture fixed failure reasons and numeric geometry survive recovery
   assert.equal(JSON.stringify(meta(result)).includes('no-leak'), false)
 })
 
-test('all 22 business entries share local ownership and the two primitives cannot recursively recover', async () => {
-  assert.equal(Object.keys(LOCAL_RECOVERY_POLICIES).length, 22)
-  assert.equal(Object.keys(OPERATIONS).length, 26)
+test('all 25 business entries share local ownership and the two primitives cannot recursively recover', async () => {
+  assert.equal(Object.keys(LOCAL_RECOVERY_POLICIES).length, 25)
+  assert.equal(Object.keys(OPERATIONS).length, 29, 'boss_inbound_reply 注册后 OPERATIONS 总数（含恢复原语与 probe）')
   assert.equal(LOCAL_RECOVERY_POLICIES.boss_followup_batch, undefined, '批量交换不能整批自动重试')
+  // 牛人主动三件已入本地恢复契约：scan 改页面选择（page_state）、read 读取返回结果（readonly）、
+  // reply 真实写动作与 send_to 同款（observe_only：任一步未知即停，绝不重放）
+  assert.equal(LOCAL_RECOVERY_POLICIES.boss_inbound_scan, 'page_state')
+  assert.equal(LOCAL_RECOVERY_POLICIES.boss_inbound_read, 'readonly')
+  assert.equal(LOCAL_RECOVERY_POLICIES.boss_inbound_reply, 'observe_only')
   const primitive: BossOperation<Dict> = { name: 'boss_overlay_inspect', async execute() { throw Error('not called') } }
   assert.equal(withLocalRecovery(primitive), primitive)
+  for (const name of ['boss_inbound_scan', 'boss_inbound_read']) {
+    const raw: BossOperation<Dict> = { name, async execute() { return failResult('invalid', 'INVALID_ARGUMENT', '拒绝', 'none') } }
+    assert.notEqual(withLocalRecovery(raw), raw, '新工具被 withLocalRecovery 包装')
+  }
   for (const name of Object.keys(LOCAL_RECOVERY_POLICIES)) {
     const r = await withLocalRecovery({ name, async execute() { return failResult('invalid', 'INVALID_ARGUMENT', '拒绝', 'none') } }).execute({}, ctx())
     assert.equal(meta(r).owner, 'cli'); assert.equal(meta(r).schema_version, 1)

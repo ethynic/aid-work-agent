@@ -32,9 +32,22 @@ export function statusIntent(status?: string): 'info' | 'neutral' | 'success' | 
 
 /** 来源标签（未知值原样返回） */
 export function sourceLabel(source?: string): string {
-  const keyMap: Record<string, string> = { boss: 'recruiting.resume.source.boss', manual: 'recruiting.resume.source.manual' }
+  const keyMap: Record<string, string> = {
+    boss: 'recruiting.resume.source.boss',
+    boss_inbound: 'recruiting.resume.source.boss_inbound',
+    manual: 'recruiting.resume.source.manual',
+  }
   const key = keyMap[source || '']
   return key ? i18n.global.t(key) : source || '-'
+}
+
+/** 来源徽标配色：boss=info / boss_inbound=success（牛人主动，与 boss 可区分）/ manual=neutral */
+export function sourceIntent(source?: string): 'info' | 'success' | 'neutral' {
+  const map: Record<string, 'info' | 'success' | 'neutral'> = {
+    boss: 'info',
+    boss_inbound: 'success',
+  }
+  return map[source || ''] || 'neutral'
 }
 
 // 匹配度徽标（简历-职位匹配 Phase 5）：matched 绿（分数+✓）/ unmatched 黄（分数，含 50-69 接近）/

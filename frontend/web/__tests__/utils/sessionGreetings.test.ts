@@ -7,15 +7,20 @@ function greetingTextLength(g: { summary?: string; summaryKey?: string }): numbe
 }
 
 describe('greetingForSubagent', () => {
-  it('已配置的智能体返回专属摘要与 2 个快捷按钮', () => {
+  it('recruiting-operator 返回专属摘要与 3 个快捷按钮（含牛人主动入口）', () => {
     const g = greetingForSubagent('recruiting-operator')
     expect(g).not.toBeNull()
     expect(greetingTextLength(g!)).toBeGreaterThan(0)
     expect(g!.summaryKey).toBeTruthy()
-    expect(g!.prompts.length).toBe(2)
+    expect(g!.prompts.length).toBe(3)
+    const inbound = g!.prompts.find(p => p.labelKey === 'chat.greeting.recruiting.filterInbound')
+    expect(inbound).toBeDefined()
+    expect(inbound!.message).toBe('帮我筛选主动和我们打招呼的牛人简历')
+    // 既有「筛选简历」入口保持并列在前
+    expect(g!.prompts[0]!.labelKey).toBe('chat.greeting.recruiting.filterResume')
   })
 
-  it('每个已配置智能体都有非空摘要 key 且恰有 2 个快捷按钮', () => {
+  it('每个已配置智能体都有非空摘要 key 且至少 2 个快捷按钮', () => {
     const types = [
       'recruiting-operator', 'video-agent', 'travel-consultant',
       'after-sales', 'competitor-research', 'complaint-handling', 'contract-archive-review',
@@ -25,7 +30,7 @@ describe('greetingForSubagent', () => {
       const g = greetingForSubagent(type)
       expect(g, `subagent ${type} 应有空态配置`).not.toBeNull()
       expect(greetingTextLength(g!)).toBeGreaterThan(0)
-      expect(g!.prompts.length).toBe(2)
+      expect(g!.prompts.length).toBeGreaterThanOrEqual(2)
       for (const p of g!.prompts) {
         // 静态配置走 labelKey；message（填入输入框的预设数据）保持非空
         expect((p.labelKey ?? p.label ?? '').trim().length).toBeGreaterThan(0)

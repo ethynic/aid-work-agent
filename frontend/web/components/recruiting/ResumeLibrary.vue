@@ -54,7 +54,8 @@
           </template>
           <template #images="{ row }">{{ $t('recruiting.resume.list.imageCount', { count: (row.images || []).length }) }}</template>
           <template #source="{ row }">
-            <BaseBadge :intent="row.source === 'boss' ? 'info' : 'neutral'">{{ sourceLabel(row.source) }}</BaseBadge>
+            <!-- boss=info / boss_inbound=success（牛人主动，与 boss 可区分）/ manual=neutral -->
+            <BaseBadge :intent="sourceIntent(row.source)">{{ sourceLabel(row.source) }}</BaseBadge>
           </template>
           <template #actions="{ row }">
             <div class="flex gap-2">
@@ -170,6 +171,7 @@ import {
   statusLabel,
   statusIntent,
   sourceLabel,
+  sourceIntent,
   matchIntent,
   matchText,
   formatDate,

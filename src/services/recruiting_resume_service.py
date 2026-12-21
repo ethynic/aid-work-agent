@@ -41,8 +41,8 @@ from src.db.database import get_db_connection
 
 # 状态枚举（前端中文标签：new新简历/viewed已查看/shortlisted有意向/interviewed已约面/rejected不合适）
 RESUME_STATUSES = ("new", "viewed", "shortlisted", "interviewed", "rejected")
-# 来源枚举（boss=CLI 入库 / manual=页面补录）
-RESUME_SOURCES = ("boss", "manual")
+# 来源枚举（boss=CLI 入库 / boss_inbound=牛人主动 CLI 入库 / manual=页面补录）
+RESUME_SOURCES = ("boss", "boss_inbound", "manual")
 
 # 单张简历图片大小上限 10MB（仅约束 base64 直传路，/api/upload 路由有自己的上限）
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -369,7 +369,7 @@ def create_resume_record_in_tx(
     job_name: Optional[str] = None, job_id: Optional[str] = None,
     candidate_info: Optional[Dict[str, Any]] = None, images: Optional[List[Dict[str,str]]] = None,
     ocr_text: Optional[str] = None, resume_summary: Optional[str] = None,
-    boss_target: Optional[Dict[str, str]] = None,
+    boss_target: Optional[Dict[str, str]] = None, boss_followup: Optional[Dict[str, Any]] = None,
     source: str = 'manual', remark: Optional[str] = None, fetched_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Insert prepared references using the caller's transaction; no file IO or commit.
@@ -380,6 +380,12 @@ def create_resume_record_in_tx(
     """
     if source not in RESUME_SOURCES or not (candidate_name or '').strip():
         raise ValueError('RESUME_RECORD_INVALID')
+    if source == 'boss_inbound' and isinstance(boss_followup, dict) and 'inbound_at' not in boss_followup:
+        # 牛人主动处理记录（boss-inbound-greeting-design §6.3）：inbound_at 取库本地时间
+        # （与 boss_followup 既有的 greeted_at/replied_at 同用 LOCALTIMESTAMP 的 naive 口径），
+        # 在本 INSERT 的同一事务内读取；inbound_invocation 由调用方带本次原调用 id
+        cursor.execute('SELECT LOCALTIMESTAMP AS inbound_at')
+        boss_followup = {**boss_followup, 'inbound_at': cursor.fetchone()['inbound_at'].isoformat()}
     job_uuid = str(uuid.UUID(str(job_id))) if job_id is not None else None
     if job_uuid is not None:
         cursor.execute('SELECT job_name FROM bs_recruiting_operator_jobs WHERE id=%s AND tenant_id=%s',
@@ -396,8 +402,8 @@ def create_resume_record_in_tx(
         """
         INSERT INTO bs_recruiting_operator_resumes
             (tenant_id, user_id, candidate_name, job_id, job_name, candidate_info, images,
-             ocr_text, resume_summary, source, status, remark, fetched_at, boss_target)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP), %s)
+             ocr_text, resume_summary, source, status, remark, fetched_at, boss_target, boss_followup)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP), %s, %s)
         RETURNING *
         """,
         (
@@ -406,6 +412,7 @@ def create_resume_record_in_tx(
             psycopg2.extras.Json(merged_images),
             ocr_text, resume_summary, source, remark, fetched_at_dt,
             psycopg2.extras.Json(boss_target) if boss_target else None,
+            psycopg2.extras.Json(boss_followup) if boss_followup else None,
         ),
     )
     row = cursor.fetchone()
@@ -425,6 +432,7 @@ def create_resume_record(
     images: Optional[List[Dict[str, str]]] = None,
     images_base64: Optional[List[Dict[str, str]]] = None,
     boss_target: Optional[Dict[str, str]] = None,
+    boss_followup: Optional[Dict[str, Any]] = None,
     source: str = "manual",
     fetched_at: Optional[str] = None,
     remark: Optional[str] = None,
@@ -435,6 +443,7 @@ def create_resume_record(
     - images：[{file_id, name}] 已上传引用路
     - images_base64：[{data, name, mime_type}] 直传路（服务端落盘转 file_id，优先合并）
     - resume_summary：VL 生成的人物总结（v2 去全文转写后的主文本字段；ocr_text 保留兼容历史）
+    - boss_followup：可选，处理记录 JSONB（牛人主动链路写 inbound_at/inbound_invocation）
     - fetched_at：ISO 字符串，缺省为当前时间
     """
     if source not in RESUME_SOURCES:
@@ -477,7 +486,7 @@ def create_resume_record(
             candidate_name=candidate_name,job_name=job_name,job_id=job_uuid,
             candidate_info=candidate_info,images=merged_images,ocr_text=ocr_text,
             resume_summary=resume_summary,source=source,remark=remark,fetched_at=fetched_at,
-            boss_target=boss_target)
+            boss_target=boss_target,boss_followup=boss_followup)
         conn.commit()
 
     logger.info(f"简历入库: tenant={tenant_id}, candidate={candidate_name}, "
@@ -835,10 +844,20 @@ def prepare_resume_record_from_tool_result(
 
 def create_resume_record_from_tool_result(
     tenant_id: str, user_id: Optional[str], payload: Dict[str, Any], source: str = "boss",
+    *, boss_target: Optional[Dict[str, str]] = None,
+    boss_followup: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """原调用保留解析、文件清理和独立事务行为；Runner 用同一解析结果。"""
+    """原调用保留解析、文件清理和独立事务行为；Runner 用同一解析结果。
+
+    boss_target / boss_followup 为可选显式覆盖：prepare 只保留带 card 的完整身份，
+    牛人主动链路（boss_inbound）单独核验四元组后在此强制带上，并随 INSERT 同库写处理记录。
+    """
     prepared = prepare_resume_record_from_tool_result(tenant_id, payload)
     job_warning = prepared.pop('job_warning')
+    if boss_target is not None:
+        prepared['boss_target'] = boss_target
+    if boss_followup is not None:
+        prepared['boss_followup'] = boss_followup
     try:
         record = create_resume_record(tenant_id, user_id, source=source, **prepared)
     except ResumePayloadError:
