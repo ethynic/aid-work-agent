@@ -292,7 +292,7 @@ function Initialize-WeComAttachInput {}
 function Resolve-WeComMainWindow { return 101 }
 function Get-WeComCachedPoints {
     $titleX = if ([WeComWin32]::Mode -eq 'offset-title') { 475 } else { 438 }
-    return @{ x = $titleX; y = 38; divider_x = 400; input_x = 762; input_y = 634; source = 'cache' }
+    return @{ x = $titleX; y = 38; divider_x = 400; input_x = 762; input_y = 634; source = 'cache'; cache_path = (Join-Path $env:TEMP ([guid]::NewGuid().ToString())) }
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Test-WeComMainWindow { return $true }
@@ -325,12 +325,15 @@ function Invoke-WeComLiveSessionProbe {
     $repeat = $script:Actions.Contains('live')
     [void]$script:Actions.Add('live')
     if ($repeat -and $FallbackTitle) { return 'timeout' }
-    if ([WeComWin32]::Mode -eq 'live-unavailable') { return 'unknown' }
+    if ([WeComWin32]::Mode -like '*live-unavailable') { return 'unknown' }
     if ([WeComWin32]::Mode -eq 'live-lost-focus') { [WeComSearchFocusWin32]::Front = 404 }
-    if ([WeComWin32]::Mode -eq 'live-mismatch' -or [WeComWin32]::Copies -gt 0) { return 'mismatch:cache' }
+    if ([WeComWin32]::Mode -eq 'live-mismatch' -or [WeComWin32]::Copies -gt 0) { return 'mismatch:scan' }
     return 'match:cache'
 }
-function Open-WeComNamedChat { param($Hwnd, $Name) [void]$script:Actions.Add('navigate') }
+function Open-WeComNamedChat { param($Hwnd, $Name)
+    $script:SearchName = $Name
+    [void]$script:Actions.Add('navigate')
+}
 function Get-WeComSearchPanels { param($Main)
     if ([WeComWin32]::Mode -eq 'current-panel') { return @{ Hwnd = 404 } }
 }
@@ -344,6 +347,10 @@ function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnc
         if ([WeComWin32]::Mode -eq 'current-mismatch') { return $TargetName.ToLowerInvariant() }
         if ([WeComWin32]::Mode -eq 'current-conflict') { return $null }
         if ([WeComWin32]::Mode -eq 'current-lost') { [WeComSearchFocusWin32]::Front = 404 }
+    }
+    if ($GroupTitle) {
+        if ($RetryTitle -and $script:TitleModes.Count -gt 1) { return $RetryTitle }
+        return $GroupTitle
     }
     if ($FallbackTitle -and ($CheckLive -or [WeComWin32]::Copies -gt 0)) { return $FallbackTitle }
     if ([WeComWin32]::Mode -eq 'retry-wrong-title' -and [WeComWin32]::Copies -gt 0) { return 'other-private-chat' }
@@ -441,7 +448,10 @@ $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
 $singleLineText = "  Exact$([char]0x6D4B)$([char]0x8BD5)$([char]::ConvertFromUtf32(0x1F642)) e$([char]0x0301)  "
 function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message,
-        [string]$CurrentChatState, [switch]$CheckLive, [switch]$RequireSessionId, [string]$FallbackTitle, [switch]$AllowPlainWechatTitle) {
+        [string]$CurrentChatState, [switch]$CheckLive, [switch]$RequireSessionId, [string]$FallbackTitle, [switch]$AllowPlainWechatTitle,
+        [switch]$StableGroup, [string]$GroupTitle, [string]$RetryTitle) {
+    if ($GroupTitle) { $TargetName = '　合成售后 ⑤群 ' }
+    $script:SearchName = ''
     if ($FallbackTitle) { $Section = 'contact'; $TargetName = 'Peer@微信' }
     if ($CheckLive -or $Mode -like '*live-*') {
         $SessionPython = 'synthetic'
@@ -577,6 +587,24 @@ if ($MentionOnly) {
 
 $expectedActions = 'activate,navigate,title,input-click,ctrl-24,ctrl-23,ctrl-41,set-clipboard,ctrl-56,ctrl-41,ctrl-43'
 $hint = '7.101.0.0.1117.768.96.934.10'
+$plainTitle = '合成售后 ⑤群'
+foreach ($mode in @('live-unavailable','mention-live-unavailable')) {
+    $r = Run-Case $mode -StableGroup -GroupTitle $plainTitle
+    Assert-True ($r.result.sent -and $script:SearchName -ceq $plainTitle -and $r.actions -like 'activate,navigate,live,title,input-click,*' -and
+        $r.keys -eq '39:256,39:257,13:256,13:257') "unique stable group fallback after edge spaces disappear: $mode $($r.failure)"
+}
+$r = Run-Case 'live-unavailable' -StableGroup -GroupTitle $plainTitle -CurrentChatState $hint
+Assert-True ($r.result.sent -and -not $r.result.navigated -and $r.actions -like 'live,title,input-click,*') 'reuse applies the same group title rules'
+$r = Run-Case 'first-read-change' -StableGroup -GroupTitle $plainTitle -RetryTitle " $plainTitle　"
+Assert-True ($r.result.sent -and $r.titleModes -eq 'False,False' -and $r.reads -eq 2) 'retry must recheck both normalized title and body'
+$r = Run-Case 'first-read-change' -StableGroup -GroupTitle $plainTitle -RetryTitle '合成售后⑤群'
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and -not $r.keys) 'retry cannot lose an internal space'
+$r = Run-Case 'live-unavailable' -GroupTitle $plainTitle
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'input-click') 'legacy names stay exact'
+$r = Run-Case 'live-unavailable' -StableGroup -GroupTitle $plainTitle -RequireSessionId
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_AMBIGUOUS|*' -and $r.actions -notmatch 'title|input-click') 'a normalized namesake still requires ID'
+$r = Run-Case 'live-mismatch' -StableGroup -GroupTitle $plainTitle
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'title|input-click') 'a fresh conflict overrides the normalized title'
 foreach ($mode in @('live-match','mention-live-match')) {
     $r = Run-Case $mode
     Assert-True ($r.result.sent -and $r.actions -like 'activate,navigate,live,input-click,*' -and
@@ -929,5 +957,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=117'
+Write-Output 'PS_SEND_COMPOSER_OK cases=125'
 Test-WeComMentionReadback

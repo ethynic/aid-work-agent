@@ -491,6 +491,7 @@ export function createWecomMessageSendOperation(
                       '-SelfName', selfName,
                       '-ArtifactDir', dir,
                       ...sessionArgs,
+                      ...(preparedSession && target.type === 'group' ? ['-StableGroup'] : []),
                       ...(currentChatPid ? ['-CurrentChatState', readCurrentChat(currentChatPath, plan, currentChatPid, now)] : []),
                       ...(mentionPython ? ['-MentionPython', mentionPython, '-MentionMembersBase64',
                         Buffer.from(JSON.stringify(mentionMembers), 'utf8').toString('base64')] : []),

@@ -140,6 +140,7 @@ for (const [setup, plainAllowed] of [
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
       assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      assert.equal(args.includes('-StableGroup'), false, 'contacts keep exact title rules')
       assert.equal(args.includes('-CurrentChatState'), false, 'special WeChat targets keep normal navigation')
       const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
       assert.ok(receipt)
@@ -1070,6 +1071,7 @@ for (const setup of ['mention-renamed', 'mention-same-group-title', 'mention-sam
       assert.equal(result.code, 'OK', result.message)
       const args = mock.calls[0]!.args!
       assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.ok(args.includes('-StableGroup'))
       assert.equal(args.includes('-RequireSessionId'), setup !== 'mention-renamed',
         'an ambiguous title must never authorize an edit when the live ID is unavailable')
     } finally { f.close() }
@@ -1100,6 +1102,7 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
       assert.equal(mock.calls.length, 2)
       for (const call of mock.calls) {
         assert.ok(driverArgs(call).includes('-SessionDigest'))
+        assert.ok(driverArgs(call).includes('-StableGroup'), 'plain text and mentions use identical group title rules')
         assert.ok(driverArgs(call).includes('-RequireSessionId'), 'no fallback to an ambiguous title if probing fails')
       }
     } finally { f.close() }

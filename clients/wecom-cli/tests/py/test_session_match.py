@@ -1,5 +1,6 @@
 """Synthetic statement memory only. No live windows or process handles."""
 import hashlib
+import json
 import struct
 import sys
 import tempfile
@@ -45,19 +46,52 @@ class TestSessionMatch(unittest.TestCase):
 
     def test_cached_statement_never_caches_match_or_previous_id(self):
         self.assertEqual(self.check(), 'match:scan')
-        self.statement(0x12000, 'R:2345')
-        self.assertEqual(self.check(), 'mismatch:cache')
-        self.assertEqual(self.scans, 1)
         self.assertNotIn('R:12345', self.path.read_text())
+        self.assertEqual(self.check(), 'match:cache')
+        self.assertEqual(self.scans, 1)
+        self.statement(0x12000, 'R:2345')
+        self.assertEqual(self.check(), 'mismatch:scan')
+        self.assertEqual(self.scans, 2)
+        self.assertFalse(self.path.exists())
+
+    def test_first_mismatch_cannot_poison_the_next_eight_attempts_when_a_second_candidate_appears(self):
+        self.statement(0x12000, 'R:2345')
+        self.assertEqual(self.check(), 'mismatch:scan')
+        self.statement(0x14000, 'R:12345')
+        self.assertEqual([self.check() for _ in range(8)], ['unknown'] * 8)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.scans, 9)
+
+    def test_pre_upgrade_hint_cannot_override_an_inconclusive_fresh_scan(self):
+        self.path.write_text(json.dumps([7, 10, 'scope', 0x12000]))
+        self.statement(0x12000, 'R:2345')
+        self.statement(0x14000, 'R:12345')
+        self.assertEqual(self.check(), 'unknown')
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.scans, 1)
+
+    def test_recovered_target_replaces_mismatching_hint_once(self):
+        self.assertEqual(self.check(), 'match:scan')
+        self.statement(0x12000, 'R:2345')
+
+        def moved_before_scan():
+            self.data[0x12104] = 1
+            self.statement(0x14000, 'R:12345')
+            yield from self.chunks()
+
+        self.assertEqual(match.check_session(self.read, moved_before_scan, self.path,
+                                             (7, 10, 'scope'), digest('R:12345')), 'match:scan')
+        self.assertEqual(self.check(), 'match:cache')
+        self.assertEqual(self.scans, 2)
 
     def test_stale_statement_is_relocated_once_and_cache_is_process_and_account_scoped(self):
         self.assertEqual(self.check(), 'match:scan')
         self.data[0x12104] = 1  # disconnected statement
-        self.statement(0x14000, 'R:2345')
-        self.assertEqual(self.check(), 'mismatch:scan')
-        self.assertEqual(self.check(), 'mismatch:cache')
+        self.statement(0x14000, 'R:12345')
+        self.assertEqual(self.check(), 'match:scan')
+        self.assertEqual(self.check(), 'match:cache')
         for key in ((7, 11, 'scope'), (8, 11, 'scope'), (8, 11, 'other')):
-            self.assertEqual(self.check(key), 'mismatch:scan')
+            self.assertEqual(self.check(key), 'match:scan')
         self.assertEqual(self.scans, 5)
 
     def test_ambiguous_or_invalid_binding_is_unknown(self):

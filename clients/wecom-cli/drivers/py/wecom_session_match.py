@@ -74,27 +74,27 @@ def check_session(read, chunks, path, identity, expected):
         hint = json.loads(path.read_text(encoding='ascii'))
     except (OSError, ValueError):
         hint = None
-    value = None
     if isinstance(hint, list) and hint[:-1] == list(identity) and type(hint[-1]) is int and 0x10000 <= hint[-1] < 0xffff0000:
-        value = binding(read, hint[-1])
-    source = 'cache'
+        if binding(read, hint[-1]) == expected:
+            return 'match:cache'
+    # Older versions persisted positions even on a mismatch. Recheck without the hint.
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    address = locate(read, chunks)
+    # Read the current binding again after scanning, never return the earlier sample.
+    value = binding(read, address) if address else None
     if not value:
-        source = 'scan'
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        address = locate(read, chunks)
-        # Read the current binding again after scanning, never return the earlier sample.
-        value = binding(read, address) if address else None
-        if not value:
-            return 'unknown'
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps([*identity, address]), encoding='ascii')
-        except OSError:
-            pass  # A failed hint write does not invalidate a live reading.
-    return ('match:' if value == expected else 'mismatch:') + source
+        return 'unknown'
+    if value != expected:
+        return 'mismatch:scan'
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps([*identity, address]), encoding='ascii')
+    except OSError:
+        pass  # A failed hint write does not invalidate a live reading.
+    return 'match:scan'
 
 
 def probe(pid, scope, expected):
