@@ -144,3 +144,46 @@ ORDER BY t.created_at, s.start_time;
 | `src/services/agent_runner/runtime/history_repository.py` | `read_channel`（limit = max_messages+1） |
 | `src/services/agent_runner/runtime/compression.py` | Runner 同步压缩接入 |
 | `configs/config.yaml:184-191` | `max_messages: 200` / `ttl: 3600` / `token_threshold_absolute: 256000` |
+
+---
+
+## 7. 2026-12-21 定位结果与修复（实发形态重放）
+
+> 指纹插桩（0e36d4f）部署 agent2 后首次实战，一次比对定位成功。状态：修复已完成开发待部署验证。
+
+### 7.1 消耗分布
+
+2026-12-21 agent2 全天 56 笔 llm_call 共 136.4 积分，其中 6 笔冷调用（>30k prompt、<10% 命中）占 83.3 积分（61%），全部来自同一会话 `wecom_proxy_62515183caf311bfe6166fc2`（企微代理·普通账号监控后，上下文已涨到 165k）；其余轮次 0.4~5 积分正常。全局命中率 82% 无退化。
+
+### 7.2 根因（指纹实锤）
+
+每轮批任务都是新 Runner 执行，历史从 `chat_messages` 重建；轮首调与上一轮实发前缀在**上一轮用户消息处分歧**，两处「实发 ≠ 入库」：
+
+1. **时间戳前缀不落库**：`context_assembler.py` 给当前轮用户消息加 `[当前时间: ..., Monday, 今年是2026年]\n\n` 前缀（恰好 48 字符，`%A` 输出英文 Monday），`chat_messages` 存的是无前缀原文。指纹 spec 逐消息 `role:长度` 直接读出（实发 3452 / 入库 3404，多轮恒差 48）。
+2. **prompt_augmentations 不落库**：`instruction_snapshot`（≈150 字符）+ 回复纪律（≈1420 字符）作为独立 user 消息拼进实发请求（在 reorder 之后追加，不经 P0-3 清洗），重建时消失。
+
+后果分两层：
+
+- **我方分歧**：轮首调从上一轮用户消息起全算新前缀 → 即使服务端缓存正常，上一轮整轮按未缓存价重付，轮首命中被压在 71~91%（2.7~5 积分）。
+- **服务端 0% 命中叠加**：七牛 deepseek 网关对部分轮首 0% 命中——10:42:29 那笔为纯追加（chain 与上一条完全同前缀）仍 0% 命中，可证与我方前缀无关；agent2 仅 1 个 deepseek_qn key，已排除密钥轮换，疑网关后端节点切换/缓存驱逐。150k+ 上下文把每笔冷调单价放大到 13~16 积分。
+
+### 7.3 修复设计（实发形态重放）
+
+| 环节 | 文件 | 改动 |
+|---|---|---|
+| 记录 | `src/services/agent_runner/runtime/context_assembler.py` | 装配完成后把实发形态存 `state.resources['wire_user']`（content 为多模态 parts 时存 None 跳过） |
+| 落库 | `src/services/agent_runner/transaction_repository.py` | `write_history` 把 wire_content / wire_augmentations / wire_injection 合并进主 user 消息 metadata；**content 保持原文**（展示/审计口径不变） |
+| 重放 | `src/core/message_wire_replay.py`（新） | `replay_wire_group()`：wire_content 替换主消息 content + augmentations/injection 逐条重放，整组打 `wire_group` 标记 |
+| P0-3 豁免 | `src/core/agent_engine/context.py` | `reorder_history` 连续 user 清洗对标记组豁免（实发本就允许连续 user——augmentations 在 reorder 之后追加），出口统一剥标记 |
+| 读出口 | `history.py` web/channel 两分支 + `short_term.py` `_load_from_db` | 重建时重放；旧数据无 wire 字段零变化（graceful） |
+
+关键约束：
+
+- wire 字段只写主 user 行（write_history 幂等键 runner_id:user），旧行/compat 路径（CompatibilityControl.save 为 no-op，持久化在旧调用方）不受影响，为已知残余。
+- 重建重放组必须与实发逐字节一致（dict 级等价，含 P0-3 豁免与窗口裁剪确定性），否则前缀缓存仍失配；单测 `tests/unit/test_message_wire_replay.py` 用 `_llm_prefix_fingerprint` 同款哈希口径锁 parity。
+- 重放不改变计费调用点（无新增 LLM/embedding 调用），无计费审计影响。
+
+### 7.4 预期收益与残余
+
+- 我方分歧修复后，轮首命中恢复 ~99%（省 2~3 积分/轮首）。
+- 服务端 0% 命中笔数 × 13~16 积分仍存在，部署后观察频率再决定是否向七牛反馈缓存粘性；256K 阈值维持 2026-12-17 裁决不下调。

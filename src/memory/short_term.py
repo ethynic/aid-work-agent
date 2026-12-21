@@ -144,6 +144,18 @@ class ShortTermMemory:
 
             if role == "user":
                 messages.append({"role": "user", "content": content})
+                # 实发形态重放（2026-12-21 前缀缓存失配修复）：wire_content/
+                # augmentations/injection 随主消息 metadata 复现；wire_group
+                # 标记由 reorder_history P0-3 豁免并在出口剥离。lazy import
+                # 防止 memory -> core 反向依赖
+                try:
+                    from src.core.message_wire_replay import replay_wire_group
+                    main_msg, wire_extras = replay_wire_group(role, content, meta)
+                    if main_msg.get("content") != content:
+                        messages[-1] = main_msg
+                    messages.extend(wire_extras)
+                except Exception:
+                    pass
             elif role == "assistant":
                 msg: Dict[str, Any] = {"role": "assistant", "content": content}
                 if meta.get("tool_calls"):
