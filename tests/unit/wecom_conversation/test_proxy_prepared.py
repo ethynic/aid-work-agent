@@ -639,6 +639,41 @@ async def test_prepared_invalid_duplicate_or_excess_mentions_never_send_a_partia
     assert _target_row(group[0], batch['task_id'], batch['session'])['processed_position'] == 100
 
 
+@pytest.mark.parametrize('member', ['9007199254740997', '123', '0', '007', '群友', '１２３', 456, ' 456', '456 ',
+                                    '18446744073709551616'])
+def test_prepared_string_mentions_reject_unrelated_or_noncanonical_ids(member):
+    batch = {'session': 'group', 'self_user_id': '9007199254740997', 'input_snapshot': {
+        'messages': [{'msg_id': 101, 'sender_id': '456' if member == '123' else str(member)},
+                     {'msg_id': 102, 'sender_id': '123'}]}}
+    end = {'needs_reply': True, 'replies': [_reply(mentions=[member]), _reply('另一条', [102])], 'unanswered': []}
+    with pytest.raises(ValueError, match='invalid reply scope'):
+        proxy_prepared._plan(end, batch)
+
+
+def test_prepared_string_mentions_follow_each_reply_scope_across_grouped_messages():
+    a, b = '9007199254740997', '9007199254740999'
+    messages = [{'msg_id': i, 'sender_id': sender} for i, sender in enumerate([a, b, b, a, a, b], start=1)]
+    batch = {'session': 'group', 'input_snapshot': {'messages': messages}}
+    replies = [_reply(str(ids), ids, [sender]) for ids, sender in [([1], a), ([4], a), ([5], a), ([2, 3, 6], b)]]
+    plan = proxy_prepared._plan({'needs_reply': True, 'replies': replies, 'unanswered': []}, batch)
+    assert [r['mentions'] for r in plan['replies']] == [[{'user_id': sender}] for sender in (a, a, a, b)]
+
+
+def test_prepared_string_mentions_keep_exact_ids_and_validate_normalized_arguments():
+    member = '9007199254740999'
+    schema = {'properties': {'mentions': {'items': {'type': 'object'}, 'maxItems': 2}}}
+    batch = {'session': 'group', 'input_snapshot': {'reply_send_schema': schema,
+             'messages': [{'msg_id': 101, 'sender_id': member}, {'msg_id': 102, 'sender_id': '456'}]}}
+    end = {'needs_reply': True, 'replies': [_reply(ids=[101, 102], mentions=[member, {'user_id': '456'}])],
+           'unanswered': []}
+    reply, = proxy_prepared._plan(end, batch)['replies']
+    assert reply['mentions'] == [{'user_id': member}, {'user_id': '456'}]
+    assert end['replies'][0]['mentions'][0] == member
+    schema['properties']['mentions']['maxItems'] = 1
+    with pytest.raises(proxy_prepared.ValidationError):
+        proxy_prepared._plan(end, batch)
+
+
 def test_prepared_single_reply_keeps_the_exact_validated_mention_list():
     schema = {'properties': {'mentions': {'type': 'array', 'minItems': 2}}}
     batch = {'session': 'group', 'input_snapshot': {'messages': [{'msg_id': 101, 'sender_id': '123'}],
@@ -740,7 +775,8 @@ async def test_due_send_after_empty_scheduled_check_precedes_a_plan_from_disable
 
 
 @pytest.mark.asyncio
-async def test_third_runner_starts_before_first_device_receipt_and_signed_body_is_preserved(prepared):
+@pytest.mark.parametrize('member', [{'user_id': '123'}, '123'])
+async def test_third_runner_starts_before_first_device_receipt_and_signed_body_is_preserved(prepared, member):
     group, auth = prepared
     batches = _batches(group, range(1, 11))
     _enrich(group, batches[0])
@@ -749,7 +785,8 @@ async def test_third_runner_starts_before_first_device_receipt_and_signed_body_i
     assert [row['reply_mode'] for row in initial[:3]] == ['prepare', 'prepare', None]
     assert '签名指引测试' in initial[0]['submit_text']
     assert await _claim_device(auth) is None
-    _terminal(group, batches[0], [_reply(mentions=[{'user_id': '123'}])])
+    assert '"mentions":[{"user_id":' in initial[0]['submit_text']
+    _terminal(group, batches[0], [_reply(mentions=[member])])
     await proxy_dispatcher.run_tick(group)
     assert _batch_row(group[0], batches[2]['id'])['runner_id']
     send = await _claim_device(auth)

@@ -7,7 +7,7 @@
 
 | 故障主题 | 文档 | 摘要 |
 |---------|------|------|
-| LLM 跨轮前缀缓存失配致单轮积分暴涨（部署后复查 + 指纹定位手册） | [12 月 17 日排查](llm-prefix-cache-mismatch-credit-investigation-20261217.md) | 09f9f04 部署后压缩修复已生效（命中率恢复 80%+），剩余 10+ 积分轮 = wecom_kf 长上下文会话每轮首调只命中 system prompt（3~7%）+ 未缓存 50 倍计费；已做 llm_call 前缀指纹插桩（chain/spec/hostname），部署后按手册定位失配链路。 |
+| LLM 跨轮前缀缓存失配致单轮积分暴涨（部署后复查 + 指纹定位手册） | [12 月 17 日排查](llm-prefix-cache-mismatch-credit-investigation-20261217.md) | 09f9f04 部署后压缩修复已生效（命中率恢复 80%+）；12-21 指纹插桩定位实锤：时间戳前缀（48 字符）+ prompt_augmentations 不落库致每轮重建前缀失配，叠加七牛服务端 0% 命中；已开发实发形态重放修复（wire 存 metadata + 重建重放 + P0-3 标记豁免），待部署验证（手册 §7）。 |
 | 数据分析时间列加载时被清洗清空 | [12 月 7 日复盘](data-analysis-datetime-column-wiped-20261207.md) | 数据库 DATETIME 与 Excel 日期单元格读出的原生时间列被值清洗判成数值列后整列置空，模型回答「没有时间」；修复为原生时间列原样保留。 |
 | 企业微信桌面发送失稳与群名误改 | [12 月 3 日本机复盘](wecom-desktop-input-reliability-20261203.md) | 复现修饰键丢失、冷标定后搜索及正文落地异常，修复后 Runtime 实发 50/50。 |
 | 企业微信定时发送未形成出站记录 | [agent2 调查](wecom-scheduled-send-unobserved-20261130.md) | 10:10 任务派发与回执正常，企微本地库四次核验无新记录，发送阶段缺少正文确认。 |

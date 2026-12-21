@@ -22,7 +22,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 const python = join(root, '..', '..', 'venv', 'Scripts', 'python.exe')
 const helper = join(root, 'tests', 'py', 'read_session_fixture.py')
 const SELF = '9007199254740997'
-const VERSION = '5.0.13.8035'
+const VERSION = '5.0.13.8023'
 const ctx = (): OpContext => ({ signal: new AbortController().signal, progress: () => {} })
 const crypto = { protect: async (s: string) => Buffer.from(s).toString('base64'),
   unprotect: async (s: string) => Buffer.from(s, 'base64').toString('utf8') }
@@ -113,7 +113,8 @@ test('图片唯一 101 出站记录才确认客户端记录，不声称原图片
     assert.equal(x.calls.length, 1)
     assert.match(x.calls[0]!.script, /send-image\.ps1$/)
     assert.ok(x.calls[0]!.args!.includes('-SelfName'))
-    assert.ok(x.calls[0]!.args!.includes('-SessionDigest'), 'image sends must also verify the resolved session')
+    assert.ok(!x.calls[0]!.args!.includes('-SessionDigest'), 'media requires the window title too')
+    assert.equal(x.calls[0]!.args![x.calls[0]!.args!.indexOf('-SessionPid') + 1], '4242')
     assert.ok(!x.calls[0]!.args!.includes('-ImageHash'))
     const status = createWecomSendStatusOperation({ artifactDirFn: () => x.f.artifacts, localdb: x.local, receiptCrypto: crypto })
     const checked = await status.execute({ receipt_id: x.result.data.receipt_id as string }, ctx())
@@ -127,6 +128,8 @@ test('文件名全等的唯一 102 出站记录确认；短文件名不再因 OC
   const x = await execute('file', [mediaRow('file')])
   try {
     assert.equal(x.result.success, true, JSON.stringify(x.result))
+    assert.ok(!x.calls[0]!.args!.includes('-SessionDigest'), 'media requires the window title too')
+    assert.equal(x.calls[0]!.args![x.calls[0]!.args!.indexOf('-SessionPid') + 1], '4242')
     const status = createWecomSendStatusOperation({ artifactDirFn: () => x.f.artifacts, localdb: x.local, receiptCrypto: crypto })
     assert.equal((await status.execute({ receipt_id: x.result.data.receipt_id as string }, ctx())).data.send_status, 'confirmed')
     assert.equal(x.calls.length, 1)

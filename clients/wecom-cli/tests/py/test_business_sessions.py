@@ -186,6 +186,50 @@ class BusinessSessionsTest(unittest.TestCase):
         self.assertNotIn('send_context', self.read(targets=targets, limit=1))
         self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
 
+    def test_stable_send_returns_ambiguity_to_the_caller_before_ui_work(self):
+        with closing(sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))) as db:
+            db.execute("INSERT INTO conversation_table VALUES ('R:other', 'Group', NULL)")
+            db.commit()
+        opts = {'targets': [{'conversation_id': CONV_R1}], 'limit': 1, 'metadata_only': True}
+        self.assertEqual(self.read(**opts)['failed'][0]['code'], 'TARGET_AMBIGUOUS')
+        send = self.read(**opts, prepare_send=True)
+        self.assertEqual(send['failed'], [])
+        self.assertEqual(send['selected_sessions'], [CONV_R1])
+        self.assertIs(send['send_context']['unique_title'], False)
+        by_name = self.read(targets=[{'name': 'Group'}], metadata_only=True)
+        self.assertEqual(by_name['failed'][0]['code'], 'TARGET_AMBIGUOUS')
+
+    def test_only_stable_group_send_checks_edge_spaces_across_groups_and_contact_fields(self):
+        title = '合成售后 ⑤群'
+        opts = {'targets': [{'conversation_id': CONV_R1}], 'limit': 1, 'metadata_only': True}
+
+        def unique():
+            result = self.read(**opts, prepare_send=True)
+            self.assertEqual(result['failed'], [], 'return the resolved target with separate title uniqueness evidence')
+            return result['send_context']['unique_title']
+
+        with closing(sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))) as db:
+            db.execute("UPDATE conversation_table SET name=? WHERE conversation_id=?", ('　' + title + ' ', CONV_R1))
+            db.execute("INSERT INTO conversation_table VALUES ('R:other', ?, NULL)", (title.replace(' ', ''),))
+            db.commit()
+            self.assertTrue(unique(), 'internal spaces distinguish different groups')
+            db.execute("UPDATE conversation_table SET name=? WHERE conversation_id='R:other'", (title,))
+            db.commit()
+            self.assertFalse(unique())
+            self.assertTrue(self.read(**opts)['send_context']['unique_title'], 'ordinary resolution stays exact')
+            db.execute("DELETE FROM conversation_table WHERE conversation_id='R:other'")
+            db.execute("UPDATE conversation_table SET name=? WHERE conversation_id=?", (title, CONV_R1))
+            db.commit()
+
+        with closing(sqlite3.connect(os.path.join(self.fx.dir, 'user.db.dec.db'))) as db:
+            for field in ('name', 'alias', 'remark'):
+                db.execute("UPDATE user_table SET %s=? WHERE id='300'" % field, (' ' + title + '　',))
+                db.commit()
+                self.assertFalse(unique(), 'a contact without history can collide on ' + field)
+                db.execute("UPDATE user_table SET %s='' WHERE id='300'" % field)
+                db.commit()
+                self.assertTrue(unique())
+
     def test_current_title_requires_both_sources_and_only_the_stable_target_before_type_filtering(self):
         def unique(cid):
             data = self.read(targets=[{'conversation_id': cid}], limit=1, metadata_only=True)

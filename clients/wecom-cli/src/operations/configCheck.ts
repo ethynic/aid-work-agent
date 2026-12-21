@@ -21,7 +21,7 @@ import { runDoctorChecks, type DoctorCommandOptions } from '../cli/commands/doct
 import { runLocaldbDoctor } from '../platform/localdb/doctorLocaldb.js'
 import { VERSION_PROBE_TIMEOUT } from '../platform/localdb/version.js'
 import { probeCurrentAccount, type CurrentAccount } from '../platform/localdb/identity.js'
-import { sessionProbeArgs, withSendSnapshot } from '../platform/localdb/sendVerification.js'
+import { withSendSnapshot } from '../platform/localdb/sendVerification.js'
 import { runPowerShellDriver, type RunPowerShellDriverFn } from '../platform/powershell.js'
 import { artifactDir, type ProbeEnvironmentOptions } from '../platform/environment.js'
 
@@ -122,12 +122,9 @@ export function createWecomConfigCalibrateOperation(
         const selfName = await (deps.verifyIdentityFn ?? defaultVerifyIdentity)(current, opCtx)
         const dir = (deps.prepareArtifactDirFn ?? defaultPrepareArtifactDir)()
         if (!dir) throw new CodedOperationError('INTERNAL_ERROR', '无法定位标定记录目录', 'none')
-        const { account, windowPid, windowVersion } = current
-        const probe = sessionProbeArgs({ account, conversationId: `S:${account}_${account}` }, windowPid, windowVersion)
         const raw = await (deps.runDriverFn ?? runPowerShellDriver)({
           script: CALIBRATE_DRIVER_PATH,
-          args: ['-SelfName', selfName, '-ArtifactDir', dir, '-ReuseCache',
-            ...(probe.length ? probe : ['-SessionPid', String(windowPid)])],
+          args: ['-SelfName', selfName, '-ArtifactDir', dir, '-ReuseCache', '-SessionPid', String(current.windowPid)],
           signal: opCtx.signal,
         })
         tracker.completed = 1
