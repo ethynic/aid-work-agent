@@ -26,11 +26,14 @@ def write_resume(cursor, row, intent):
     from src.services.recruiting_resume_service import create_resume_record_in_tx
 
     def insert():
+        source = intent.get('source') or 'boss'
         record = create_resume_record_in_tx(cursor, row['tenant_id'], row['user_id'],
             candidate_name=intent['candidate_name'], job_name=intent.get('job_name'),
             job_id=intent.get('job_id'), candidate_info=intent.get('candidate_info'),
             images=intent['images'], resume_summary=intent.get('resume_summary'),
-            source='boss', boss_target=intent.get('boss_target'), fetched_at=intent.get('fetched_at'), remark=intent.get('remark'))
+            source=source, boss_target=intent.get('boss_target'),
+            boss_followup=intent.get('boss_followup'),
+            fetched_at=intent.get('fetched_at'), remark=intent.get('remark'))
         # The original DAL owns the full record; the phase only needs its stable
         # reference and the existing small tool display fields.
         return {'applied': True, 'resume_id': record['id'],

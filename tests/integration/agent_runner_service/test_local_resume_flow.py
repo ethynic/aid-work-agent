@@ -69,7 +69,12 @@ def test_actual_detail_vl_covered_fee_insert_match_and_shared_image_delivery(
     assert len(images) == 1 and images[0]['file_id']
     exact_files = list((workers.storage / 'tenants' / actor.tenant_id).rglob(images[0]['file_id'] + '.*'))
     assert len(exact_files) == 1 and exact_files[0].read_bytes() == base64.b64decode(payload['images'][0]['base64'])
-    delivered = httpx.get(start_download(workers) + '/api/files/' + images[0]['file_id'] + '/download', timeout=10)
+    download = start_download(workers) + '/api/files/' + images[0]['file_id'] + '/download'
+    # Resume images are scoped to the signed-in account: anonymous delivery is
+    # refused, the owning account receives the exact stored bytes.
+    assert httpx.get(download, timeout=10).status_code == 404
+    owner = {'Authorization': 'Bearer ' + actor.token, 'X-Tenant-Id': actor.tenant_id}
+    delivered = httpx.get(download, timeout=10, headers=owner)
     assert delivered.status_code == 200 and delivered.content == exact_files[0].read_bytes()
     invocations = service_database.rows('SELECT id,credit_cost FROM local_tool_invocations WHERE session_id=%s',
                                        (actor.session_id,))

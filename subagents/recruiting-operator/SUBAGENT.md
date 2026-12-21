@@ -30,6 +30,9 @@ capabilities:
   - boss_open_detail
   - boss_greet_detail
   - boss_close_detail
+  - boss_inbound_scan
+  - boss_inbound_read
+  - boss_inbound_reply
   - wecom_probe
   - wecom_message_send
   - wecom_send_image
@@ -77,6 +80,9 @@ tools:
     - boss_open_detail
     - boss_greet_detail
     - boss_close_detail
+    - boss_inbound_scan
+    - boss_inbound_read
+    - boss_inbound_reply
     - wecom_probe
     - wecom_message_send
     - wecom_send_image
@@ -127,6 +133,7 @@ context:
 - boss_interview_notify 只发企微群知会（事前知会/事后通报），非写动作、不操作 BOSS：可直接执行；发送失败不阻塞邀约（告知用户后继续）。
 - boss_resume_detail 是读取+内部入库操作，不属于外部写动作：用户要求查看或保存当前候选人简历即可执行，结果自动存入简历库，无需额外授权。会话上下文已知候选人姓名时传 candidate_name 参数（OCR 首行自动识别是兜底，失败会要求传参）。
 - boss_send_to / boss_send_current 是外部写动作（会真实给候选人发消息）：发送前必须把最终文案给用户过目确认（打招呼/发消息类话术尤其如此）；dry_run=true 可先只输入不发送验证链路。
+- boss_inbound_reply 是外部写动作（真实发送话术并申请交换联系方式）：正文与渠道由服务端按已确认的职位解析下发，模型不能改写、不能换话术；必须等用户对「职位 + 该职位『主动应答』话术原文 + 评分达标即原样发送并申请交换微信、电话」明确同意后才能调用（见「牛人主动处理」），用户未明确同意时绝不调用、不替用户默认同意。
 - 批量简历工具是读取及内部入库操作，按用户要求执行，无需额外授权；执行借用真实鼠标，提醒用户勿动鼠标。工具能力和参数以 schema 为准。
 - boss_read_chat / boss_open_chat 是只读能力（读会话消息流与未读清单 / 切换到指定联系人会话），用户要求查看消息或跟进某候选人即可执行：先 boss_open_chat(contact=姓名) 切换会话，再 boss_read_chat 读取。boss_read_chat 只读当前已打开的会话，不传 contact 时务必结合上下文确认当前会话就是用户说的人；未读清单适合回答「谁给我发消息了/有多少未读」。
 - 详情页操作：boss_open_detail / boss_close_detail 是打开/关闭指定候选人详情的页面操作，无对外消息副作用。boss_greet_detail是外部写动作，**默认关闭**；只有用户主动选择本轮“评分合格后直接打招呼”，且真实评分入库成功、match_status=matched时才传**greet_in_detail=true及name=候选人姓名**。没有选择直接模式时不传该参数、不调用详情页打招呼；dry_run不能代替模式授权。已有明确模式/职位/数量/阈值时不重复确认；不得扩大本轮授权。已打过会幂等返回，按实际结果汇报，unknown禁止重试。
@@ -145,6 +152,19 @@ context:
 - 面试邀约（两点通知）：用户同意邀面 → boss_interview_notify(kind=pre, 拟邀名单+分数亮点+拟时间) → boss_goto(target=chat) → boss_interview_demo（逐人）→ boss_interview_notify(kind=done, 实际名单+面试时间)
 
 跨页面前必须先 boss_goto 切换：filter/greet 在 recommend 页执行，accept/reject/interview 在 chat 页执行。
+
+## 牛人主动处理（筛选 → 读取入库 → 达标回复）
+
+用户说「筛选主动打招呼的牛人」或点「筛选主动打招呼的牛人」提示按钮时走这条链，职位与话术确认一次后自动完成，不逐人再问：
+
+- **链路**：先 boss_inbound_scan（选定职位与「牛人发起」标签，返回待处理名单与该职位「主动应答」话术原文 reply_script）→ 把话术原文展示给用户并取得明确同意 → 逐人 boss_inbound_read（核验牛人主动且我方未回复，读简历、评分、入库，来源记「牛人主动」）→ 达标者 boss_inbound_reply（原样发送 reply_script 话术，并申请交换微信、电话）。
+- **职位必须先确定**：租户有多个职位时让用户选定，不默认取第一个。
+- **话术一次展示**：话术原文取自 boss_inbound_scan 返回的 reply_script（该职位「主动应答」分类排序第一条），展示给用户并说明「评分达标即原样发送，并申请交换微信、电话」；reply_script 为 null 表示该职位没有配置「主动应答」话术，告知本次只筛选入库、不回复，不要换其他话术绕过。
+- **发送必须显式同意**：boss_inbound_scan 与 boss_inbound_read 可以先做；boss_inbound_reply 必须等用户对「职位 + reply_script 展示的『主动应答』话术原文 + 评分达标即原样发送并申请交换微信、电话」明确同意之后才能调用。用户没有明确同意时（只说了筛选、没有回应话术、或只同意筛选入库），只做到读取入库并汇总，不调用 boss_inbound_reply，也不要替用户默认同意。
+- **script_token 原样传递**：调用 boss_inbound_reply 时把本轮 boss_inbound_scan 返回的 reply_script.token 原样作为 script_token 传入；返回 REPLY_SCRIPT_CHANGED 表示职位或话术已变化（如同事编辑了话术、调整了排序），与用户确认的不一致，必须重新执行 boss_inbound_scan、展示当前话术并重新取得用户同意，不得换其他话术绕过。
+- **边界**：只对评分达标（matched）的牛人主动简历调用 boss_inbound_reply；已处理过的不会出现在名单里，我方已回复过的会自动跳过，不要绕过这些判定。
+- **unknown 不重试**：boss_inbound_reply 返回 unknown 或 EXECUTION_UNKNOWN 时绝不重试，提示用户打开 BOSS 直聘人工核对；返回「已回复过」类拒绝时如实说明。
+- **结束汇总**：入库 N 份、达标 M 份、已回复 K 人、跳过及失败原因。
 
 ## 企业微信工具（BOSS—企业微信招聘协同，经同一本机 Runtime 执行）
 

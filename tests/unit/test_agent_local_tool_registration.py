@@ -60,6 +60,10 @@ BOSS_TOOLS = {
     # boss-cli 后续版本新增的候选检索与批量打招呼
     "boss_lookup_candidates",
     "boss_greet_selected",
+    # 牛人主动处理（Phase 4 白名单开放，plan-boss-inbound-greeting.md）
+    "boss_inbound_scan",
+    "boss_inbound_read",
+    "boss_inbound_reply",
 }
 
 # recruiting-operator 面上注册的企微工具（M11c 6 工具 + wecom_read_sessions

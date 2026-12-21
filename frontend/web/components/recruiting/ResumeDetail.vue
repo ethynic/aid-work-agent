@@ -49,25 +49,30 @@
           <!-- 左侧：简历图片画廊 -->
           <div class="w-1/2 flex flex-col gap-3 min-h-0">
             <div class="flex-1 min-h-0 flex items-center justify-center rounded-lg border border-default bg-gray-50 overflow-hidden">
+              <!-- 简历图片按账号可见：带鉴权头取 blob 后用对象 URL 展示（/api/files 直链是匿名请求，会被 404） -->
               <img
-                v-if="currentImage"
-                :src="`/api/files/${currentImage.file_id}`"
+                v-if="currentImageUrl"
+                :src="currentImageUrl"
                 class="max-w-full max-h-full object-contain cursor-zoom-in"
                 @click="openOriginal(currentImage)"
               />
+              <span v-else-if="currentImage" class="text-muted text-sm px-4 text-center">
+                {{ $t('recruiting.resume.detail.imageUnavailable') }}
+              </span>
               <span v-else class="text-muted text-sm">{{ $t('recruiting.resume.detail.noImage') }}</span>
             </div>
-            <!-- 缩略图列表 + 新窗口看原图 -->
+            <!-- 缩略图列表 + 新窗口看原图（加载失败的图片不再展示缩略图） -->
             <div v-if="detailImages.length" class="flex gap-2 overflow-x-auto pb-1">
-              <img
-                v-for="(img, i) in detailImages"
-                :key="img.file_id"
-                :src="`/api/files/${img.file_id}`"
-                class="h-16 w-14 flex-shrink-0 rounded-md border-2 object-cover cursor-pointer"
-                :class="currentImageIndex === i ? 'border-primary-500' : 'border-default'"
-                :title="img.name || $t('recruiting.resume.detail.imageN', { index: i + 1 })"
-                @click="currentImageIndex = i"
-              />
+              <template v-for="(img, i) in detailImages" :key="img.file_id">
+                <img
+                  v-if="imageUrlMap[img.file_id]"
+                  :src="imageUrlMap[img.file_id]"
+                  class="h-16 w-14 flex-shrink-0 rounded-md border-2 object-cover cursor-pointer"
+                  :class="currentImageIndex === i ? 'border-primary-500' : 'border-default'"
+                  :title="img.name || $t('recruiting.resume.detail.imageN', { index: i + 1 })"
+                  @click="currentImageIndex = i"
+                />
+              </template>
               <BaseButton
                 v-if="currentImage"
                 intent="secondary"
@@ -213,7 +218,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useToast } from 'vue-toastification'
@@ -222,6 +227,8 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import ResumeCommTab from './ResumeCommTab.vue'
 import ResumeInviteTab from './ResumeInviteTab.vue'
+import { getAuthHeader } from '@/api/auth'
+import { downloadViaBlob } from '@/utils/download'
 import {
   getResume,
   updateResume,
@@ -268,11 +275,16 @@ const remarkDraft = ref('')
 
 async function loadDetail() {
   loading.value = true
+  releaseImageUrls()
   try {
     const res = await getResume(resumeId.value)
     if (res.success && res.data) {
       detail.value = res.data
       remarkDraft.value = res.data.remark || ''
+      // 带鉴权头并发加载全部简历图片（缩略图与主图共用同一对象 URL，卸载时统一释放）
+      for (const img of res.data.images || []) {
+        void loadImage(img)
+      }
     } else {
       detail.value = null
       toast.error(res.error || t('recruiting.resume.error.loadFailed'))
@@ -290,6 +302,48 @@ const detailImages = computed(() => detail.value?.images || [])
 const currentImage = computed(() => detailImages.value[currentImageIndex.value] || null)
 const infoEntries = computed(() => Object.entries(detail.value?.candidate_info || {}))
 
+// ============== 简历图片带鉴权加载（评审修复 2026-12-20） ==============
+// 简历图片按账号可见后，/api/files/{file_id} 对被简历引用的文件拒绝匿名访问；
+// 前端无 Cookie（鉴权走 Authorization 请求头），<img src> 直链必然匿名 404，
+// 因此预览改为带鉴权头取 blob 后用对象 URL 展示，下载改为带鉴权头 fetch blob 保存。
+const imageUrlMap = ref<Record<string, string>>({})
+const failedFileIds = ref<Set<string>>(new Set())
+let loadedObjectUrls: string[] = []
+let disposed = false
+
+const currentImageUrl = computed(() =>
+  currentImage.value ? imageUrlMap.value[currentImage.value.file_id] || '' : ''
+)
+
+function releaseImageUrls() {
+  for (const url of loadedObjectUrls) URL.revokeObjectURL(url)
+  loadedObjectUrls = []
+  imageUrlMap.value = {}
+  failedFileIds.value = new Set()
+}
+
+async function loadImage(img: { file_id: string }) {
+  if (imageUrlMap.value[img.file_id] || failedFileIds.value.has(img.file_id)) return
+  try {
+    const resp = await fetch(`/api/files/${img.file_id}`, { headers: { ...getAuthHeader() } })
+    if (!resp.ok) throw new Error(`图片加载失败: ${resp.status}`)
+    const blob = await resp.blob()
+    // 卸载/重载后才返回：不再创建对象 URL（避免 revoke 之后泄漏）
+    if (disposed) return
+    const url = URL.createObjectURL(blob)
+    loadedObjectUrls.push(url)
+    imageUrlMap.value[img.file_id] = url
+  } catch {
+    // 404（无权查看）等加载失败：主图区与缩略图降级提示，不白屏不静默
+    failedFileIds.value.add(img.file_id)
+  }
+}
+
+onUnmounted(() => {
+  disposed = true
+  releaseImageUrls()
+})
+
 function goBack() {
   // 优先浏览器后退（回到列表时保住上一页的 URL query 筛选条件）；
   // 无历史（新标签直接打开详情）时回列表默认页
@@ -306,8 +360,14 @@ function goJobDetail() {
   router.push(jobDetailPath(route, detail.value.job_id))
 }
 
-function openOriginal(img: { file_id: string }) {
-  window.open(`/api/files/${img.file_id}/download`, '_blank')
+async function openOriginal(img: { file_id: string; name?: string } | null) {
+  if (!img) return
+  // 新窗口直链无法携带鉴权头：带鉴权 fetch blob 后复用既有保存方式
+  try {
+    await downloadViaBlob(`/api/files/${img.file_id}/download`, img.name, { ...getAuthHeader() })
+  } catch {
+    toast.error(t('recruiting.resume.detail.imageUnavailable'))
+  }
 }
 
 // ============== 状态 / 备注（即时保存） ==============

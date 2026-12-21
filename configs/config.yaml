@@ -394,6 +394,7 @@ boss_tool_billing:
     boss_greet_detail: 1.0     # 详情页打招呼（筛选主路径写动作，与列表页同价）
     boss_send_to: 1.0          # 发消息（真实触达候选人）
     boss_send_current: 1.0     # 当前会话发消息
+    boss_inbound_reply: 1.0    # 牛人主动回复（与 boss_send_to 同价；一条消息+两个交换申请算一次）
     boss_accept_resume: 1.0    # 接收简历
     boss_reject_current: 0.5   # 标记不合适
     boss_resume_detail: 0.0    # 读取简历（截图免费，识别费另计：成功一份扣一份简历识别费）

@@ -18,15 +18,31 @@ import json,secrets,sys,time
 from pathlib import Path
 from src.db.database import init_postgres_pool,close_postgres_pool
 from src.local_tools import repository
+from src.local_tools.plugin_manifests import MANIFEST_DIGESTS
 from src.local_tools.security import sha256_hex
 init_postgres_pool()
 try:
     tenant,user,folder=sys.argv[1:4]
     root=Path(folder)
     script=json.loads((root/'script.json').read_text())
+    capabilities_path=root/'capabilities.json'
+    capabilities=json.loads(capabilities_path.read_text()) if capabilities_path.exists() else {'provider_id':'ai.aidwork.boss-recruiting'}
+    # The stored verified-manifest projection is normally written by the runtime
+    # heartbeat (sync_plugin_manifests), which this image cannot run (no rfc8785).
+    # The fixture writes its genuinely signed projection directly; load_device_tools
+    # still re-verifies the signature against the fixture trust root on every dispatch.
+    verified=capabilities.pop('_verified_plugin_manifests',None)
     device=repository.create_device(tenant,user,sha256_hex(secrets.token_urlsafe(32)),
-        name='Fictional domain Runtime',platform='windows',
-        capabilities={'provider_id':'ai.aidwork.boss-recruiting'})
+        name='Fictional domain Runtime',platform='windows',capabilities=capabilities)
+    if verified:
+        from psycopg2.extras import Json as _Json
+        from src.db.database import get_db_connection as _conn
+        with _conn() as c:
+            cursor=c.cursor()
+            cursor.execute("UPDATE local_tool_devices SET capabilities_json = "
+                "COALESCE(capabilities_json,'{}'::jsonb) || %s WHERE id=%s",
+                (_Json({'_verified_plugin_manifests':verified}),str(device['id'])))
+            c.commit()
     assert repository.select_device(tenant,user,str(device['id']))
     (root/'ready.json').write_text(json.dumps({'device_id':str(device['id'])}))
     last_seen=0
@@ -47,7 +63,11 @@ try:
     for ordinal,step in enumerate(script):
         if not wait_until(lambda:(root/f'{ordinal}-claim').exists()): break
         claim_hash=sha256_hex(secrets.token_urlsafe(32))
-        invocation=wait_until(lambda:repository.claim_next(str(device['id']),tenant,claim_hash,90))
+        # Real Runtimes heartbeat their signed plugin digests and claim digest-bearing
+        # rows with them; the fictional desktop mirrors that same claim contract.
+        digests=capabilities.get(MANIFEST_DIGESTS)
+        invocation=wait_until(lambda:repository.claim_next(str(device['id']),tenant,claim_hash,90,
+            plugin_manifest_digests=digests or None))
         if not invocation: break
         assert invocation['tool_name']==step['tool_name'], 'FICTIONAL_DEVICE_UNEXPECTED_TOOL'
         identifier=str(invocation['id'])
@@ -73,11 +93,15 @@ finally:
 
 
 class ScriptedDesktop:
-    def __init__(self, workers, actor, steps):
+    def __init__(self, workers, actor, steps, capabilities=None):
         self.workers = workers
         self.folder = workers.root / ('domain-desktop-' + uuid.uuid4().hex)
         self.folder.mkdir()
         (self.folder / 'script.json').write_text(json.dumps(steps))
+        # Optional declared device capabilities (e.g. signed plugin manifests);
+        # absent file keeps the plain boss-recruiting device unchanged.
+        if capabilities is not None:
+            (self.folder / 'capabilities.json').write_text(json.dumps(capabilities))
         self.child = workers.processes.start(['-c', _DESKTOP, actor.tenant_id,
             actor.user_id, str(self.folder)], environment=workers.environment,
             private_working_directory=True)

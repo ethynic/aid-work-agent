@@ -27,11 +27,27 @@ PRODUCERS = [
     ('boss_resume_detail', 'BossResumeDetailTool'), ('boss_resume_batch', 'BossResumeBatchTool'),
     ('boss_resume_next', 'BossResumeNextTool'), ('boss_open_detail', 'BossOpenDetailTool'),
     ('boss_greet_detail', 'BossGreetDetailTool'), ('boss_close_detail', 'BossCloseDetailTool'),
+    # 牛人主动只读两件（2026-12，Phase 1 CLI 声明、Phase 2 服务端接入）；
+    # boss_inbound_reply 真实写动作（Phase 3，observe_only 与 send_to 同款）
+    ('boss_inbound_scan', 'BossInboundScanTool'), ('boss_inbound_read', 'BossInboundReadTool'),
+    ('boss_inbound_reply', 'BossInboundReplyTool'),
 ]
+# CLI 声明但不进入「domain 命令恢复生产者契约」的两个既有名字（master 亦然，
+# 无对应服务端 proxy 类）：boss_followup_batch 为定时批量核验任务，
+# boss_recovery_probe 为 Host 恢复专用只读观察。
+HOST_ONLY_DECLARED = {'boss_followup_batch', 'boss_recovery_probe'}
 NODE_PRODUCERS = r"""
 import { CodedOperationError } from './dist/src/main/operations/types.js';
 import { TOOL_DEFS } from './dist/src/mcp/toolDefs.js';
 import { withLocalRecovery } from './dist/src/main/boss/localOperationRecovery.js';
+import { z } from 'zod';
+// 每个 case 的入参必须能被同名 MCP toolDef 的 zodShape 接住，且每个键原样保留
+// （Runtime 把 invocation 参数原样交给 MCP tools/call，SDK 按该 shape 校验，不匹配即 REJECT）
+const schemas = Object.fromEntries(TOOL_DEFS.map(t => [t.name, z.object(t.zodShape)]));
+const sorted = (v) => Array.isArray(v) ? v.map(sorted)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a<b?-1:1).map(([k,val])=>[k, sorted(val)]))
+  : v;
+const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 const cases = [
  ['bossFilter','createBossFilterOperation',{experience:'5-10年'}],
  ['bossFilter','createBossClearFilterOperation',{}],
@@ -55,6 +71,9 @@ const cases = [
  ['bossOpenDetail','createBossOpenDetailOperation',{name:'合成甲'}],
  ['bossGreetDetail','createBossGreetDetailOperation',{name:'合成甲',greet_in_detail:true}],
  ['bossCloseDetail','createBossCloseDetailOperation',{}],
+ ['bossInboundScan','createBossInboundScanOperation',{job_name:'合成职位'},'index'],
+ ['bossInboundRead','createBossInboundReadOperation',{name:'合成甲',job_name:'合成职位',candidate_ref:`boss-inbound-v1:${Date.now()}:${'a'.repeat(64)}`},'index'],
+ ['bossInboundReply','createBossInboundReplyOperation',{followup:{resume_id:1,name:'合成甲',job:'合成职位',account:'a'.repeat(64),avatar:'b'.repeat(64)},message:'合成话术',exchange:'both'},'index'],
 ];
 const output = {}, local = {};
 for (const [module,exported,args,page='recommend',continuation=false] of cases) {
@@ -66,7 +85,11 @@ for (const [module,exported,args,page='recommend',continuation=false] of cases) 
  const imported=await import(`./dist/src/main/operations/${module}.js`);
  const operation=imported[exported](factory,continuation);
  const result=await operation.execute(args,{signal:new AbortController().signal,progress(){}});
- output[operation.name]={result,inputs,captures,closes};
+ const check=schemas[operation.name].safeParse(args);
+ output[operation.name]={result,inputs,captures,closes,
+   schema:{ok:check.success,
+     dropped:check.success ? Object.keys(args).filter(k=>!same(check.data[k],args[k])) : null,
+     issues:check.success ? null : check.error.issues.map(i=>`${i.path.join('.')}: ${i.message}`)}};
  local[operation.name]=await withLocalRecovery(operation).execute(args,{signal:new AbortController().signal,progress(){}});
 }
 console.log(JSON.stringify({declared:TOOL_DEFS.map(t=>t.name).filter(n=>!n.startsWith('boss_overlay_')),output,local}));
@@ -90,8 +113,17 @@ def actual_cli_receipts():
 
 def test_every_advertised_domain_command_has_a_tested_recovery_producer(actual_cli_receipts):
     expected = {name for name, _ in PRODUCERS}
-    assert set(actual_cli_receipts['declared']) == expected
+    assert set(actual_cli_receipts['declared']) == expected | HOST_ONLY_DECLARED
     assert set(actual_cli_receipts['output']) == expected
+
+
+@pytest.mark.parametrize('name,adapter', PRODUCERS)
+def test_dispatched_arguments_survive_the_real_mcp_tool_schema(actual_cli_receipts, name, adapter):
+    """每个生产者 case 的入参必须被同名 MCP toolDef 的 zodShape 接住且键值原样保留。"""
+    produced = actual_cli_receipts['output'][name]
+    check = produced['schema']
+    assert check['ok'] is True, f'{name}: {check["issues"]}'
+    assert check['dropped'] == [], f'{name}: zodShape 丢失或改写了入参键 {check["dropped"]}'
 
 
 @pytest.mark.parametrize('name,adapter', PRODUCERS)

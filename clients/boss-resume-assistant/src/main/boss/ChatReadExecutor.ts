@@ -99,7 +99,7 @@ export function isTimeRowText(text: string): boolean {
   return /^(?:\d{2}-\d{2}|\d{1,2}月\d{1,2}日|今天|昨天)?(?: ?\d{1,2}:\d{2})?$/.test(t)
 }
 
-interface TextNode {
+export interface TextNode {
   nodeIndex: number
   text: string
   bounds: [number, number, number, number]
@@ -108,8 +108,9 @@ interface TextNode {
 /**
  * doc[0] 的一次性索引上下文（class/布局/父链/可见文本预计算，避免逐节点 O(n) 重扫）。
  * classOf 每次 O(n) 扫 attributes 列，消息解析要逐文本节点爬祖先——预计算成 Map。
+ * export：牛人主动链路（ChatInboundExecutor / ChatFilterSelectors）复用同一套解析原语，不复制逻辑。
  */
-interface DocCtx {
+export interface DocCtx {
   snapshot: DomSnapshot
   document: DomDocument
   parents: Map<number, number> | null
@@ -126,7 +127,7 @@ interface DocCtx {
 /** 子树判定的爬层上限（与 domSnapshot.isDescendantOf 的 10000 对齐，深树安全） */
 const MAX_DEPTH_CLIMB = 10000
 
-function buildCtx(snapshot: DomSnapshot, document: DomDocument): DocCtx {
+export function buildCtx(snapshot: DomSnapshot, document: DomDocument): DocCtx {
   // class：attributes[nodeIdx]=[nameIdx,valIdx,...]，name='class' 的 val 即 class 值
   const classes = new Map<number, string>()
   const attrs = document.nodes.attributes
@@ -165,7 +166,7 @@ function buildCtx(snapshot: DomSnapshot, document: DomDocument): DocCtx {
   return { snapshot, document, parents: parentMapOf(document), classes, tags, layoutIndex, texts }
 }
 
-function classContains(ctx: DocCtx, nodeIndex: number, token: string): boolean {
+export function classContains(ctx: DocCtx, nodeIndex: number, token: string): boolean {
   const cls = ctx.classes.get(nodeIndex)
   return cls !== undefined && cls.includes(token)
 }
@@ -174,7 +175,7 @@ function isDiv(ctx: DocCtx, nodeIndex: number): boolean {
   return ctx.tags.get(nodeIndex) === 'DIV'
 }
 
-function boundsOf(ctx: DocCtx, nodeIndex: number): [number, number, number, number] | undefined {
+export function boundsOf(ctx: DocCtx, nodeIndex: number): [number, number, number, number] | undefined {
   const li = ctx.layoutIndex.get(nodeIndex)
   if (li === undefined) return undefined
   const b = ctx.document.layout.bounds[li]
@@ -187,7 +188,7 @@ function boundsOf(ctx: DocCtx, nodeIndex: number): [number, number, number, numb
  * 场景（每徽章/会话项 × 全部文本节点）会退化成 O(n²)（真机快照实测 read() 10s）。
  * parents 缺失（快照无 parentIndex 字段）时返回 false，与 isDescendantOf 的 null→false 回退语义一致。
  */
-function isWithin(ctx: DocCtx, nodeIndex: number, ancestor: number): boolean {
+export function isWithin(ctx: DocCtx, nodeIndex: number, ancestor: number): boolean {
   const parents = ctx.parents
   if (!parents) return false
   let cur: number | undefined = nodeIndex
@@ -244,7 +245,7 @@ function findClassDiv(ctx: DocCtx, token: string): { nodeIndex: number; count: n
 }
 
 /** 子树内的可见文本（按 ctx.texts 预排序保持 y 序） */
-function textsInSubtree(ctx: DocCtx, ancestor: number): TextNode[] {
+export function textsInSubtree(ctx: DocCtx, ancestor: number): TextNode[] {
   return ctx.texts.filter((tn) => isWithin(ctx, tn.nodeIndex, ancestor))
 }
 
@@ -361,11 +362,11 @@ function readContactName(ctx: DocCtx): string {
 }
 
 /** 沟通列表允许广告和置顶分组；只识别实测的业务条目，不按位置/高度推断。 */
-function hasClass(ctx: DocCtx, node: number, token: string): boolean {
+export function hasClass(ctx: DocCtx, node: number, token: string): boolean {
   return ctx.classes.get(node)?.split(/\s+/).includes(token) ?? false
 }
 
-function conversationItemNodes(ctx: DocCtx): number[] {
+export function conversationItemNodes(ctx: DocCtx): number[] {
   const roots = [...ctx.classes.keys()].filter((n) => {
     const b = boundsOf(ctx, n)
     return hasClass(ctx, n, 'user-list') && b && b[2] > 0 && b[3] > 0 && snapshotNodeVisible(ctx.snapshot, 0, n)
@@ -379,7 +380,7 @@ function conversationItemNodes(ctx: DocCtx): number[] {
 }
 
 /** 未读徽章必须属于真实会话；广告内即使有数字徽章也不计入。 */
-function locateUnreadItems(ctx: DocCtx): Array<{ nodeIndex: number; count: number; bounds: [number, number, number, number] }> {
+export function locateUnreadItems(ctx: DocCtx): Array<{ nodeIndex: number; count: number; bounds: [number, number, number, number] }> {
   return conversationItemNodes(ctx).flatMap((nodeIndex) => {
     const badges = [...ctx.classes.keys()].filter((n) => hasClass(ctx, n, 'badge-count') && isWithin(ctx, n, nodeIndex))
     const values = badges.flatMap((n) => {
@@ -401,7 +402,7 @@ function itemTextsExcludingBadges(ctx: DocCtx, itemNode: number): TextNode[] {
 }
 
 /** 姓名只取实测 geek-name 字段，置顶标签/职位/预览均不参与。 */
-function readItemName(ctx: DocCtx, itemNode: number): string | null {
+export function readItemName(ctx: DocCtx, itemNode: number): string | null {
   const fields = [...ctx.classes.keys()].filter((n) => hasClass(ctx, n, 'geek-name') && isWithin(ctx, n, itemNode)
     && snapshotNodeVisible(ctx.snapshot, 0, n))
   if (fields.length !== 1) return null
@@ -489,7 +490,7 @@ function listContactNames(ctx: DocCtx): string[] {
   }))]
 }
 
-function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
+function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, inbound = false) {
   const doc = snapshot.documents[0]
   if (!doc || membershipAccountKey(snapshot) !== target.account) throw new ChatReadError('原招呼账号无法核验')
   const ctx = buildCtx(snapshot, doc)
@@ -509,21 +510,35 @@ function greetingIdentity(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'c
   const items = conversationItemNodes(ctx)
   const selected = items.filter(n=>hasClass(ctx,n,'selected'))
   const matches = items.filter(n=>readItemName(ctx,n) === target.name)
-  if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
-      || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
-  return { ctx, visible, nodes, text, field, sameAvatar, selected, item: matches[0] }
+  let item: number | undefined
+  if (inbound) {
+    // 牛人主动流程（评审修复问题 4）：同名条目按「职位 + 头像摘要」（身份四元组的列表侧
+    // 两个可读分量）收窄，恰好一条才通过。同名同职位同头像完全重复（收窄后不止一条）或
+    // 收窄后 0 条（职位/头像不符）都拒绝——不点击不输入不发送，安全退出。
+    const same = matches.filter(n=>field('source-job', n) === target.job && sameAvatar(n, true))
+    if (same.length !== 1) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+    item = same[0]
+  } else {
+    // 旧跟进（我发起）保持原口径：同名必须恰好一条，再核职位与头像。
+    if (matches.length > 1 || matches.length && (field('source-job', matches[0]) !== target.job
+        || !sameAvatar(matches[0]!,true))) throw new ChatReadError('目标姓名重名或原职位、头像不符')
+    item = matches[0]
+  }
+  return { ctx, visible, nodes, text, field, sameAvatar, selected, item }
 }
 
-/** Capture the exact candidate's badge before opening the conversation clears it. */
-export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>) {
-  const {ctx, item} = greetingIdentity(snapshot,target)
+/** Capture the exact candidate's badge before opening the conversation clears it.
+ *  inbound=true 时按身份四元组收窄（牛人主动回复的交换核验复用，见 greetingIdentity）。 */
+export function greetingBadge(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, inbound = false) {
+  const {ctx, item} = greetingIdentity(snapshot,target,inbound)
   return item !== undefined && locateUnreadItems(ctx).some(row=>row.nodeIndex === item && row.count > 0)
 }
 
-/** Follow-up observations stay local. Never return message text, avatar URLs or contact details. */
+/** Follow-up observations stay local. Never return message text, avatar URLs or contact details.
+ *  inbound=true 时按身份四元组收窄同名条目（牛人主动流程），旧跟进仍按「同名必须唯一」。 */
 export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>, exchange?: 'phone' | 'wechat',
-  knownReply = false) {
-  const {ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target)
+  knownReply = false, inbound = false) {
+  const {ctx, visible, nodes, text, field, sameAvatar, selected, item} = greetingIdentity(snapshot,target,inbound)
   const area = findClassDiv(ctx,'conversation-message')
   if (item === undefined || selected.length !== 1 || selected[0] !== item
       || readContactName(ctx) !== target.name || field('position-name') !== target.job
@@ -571,6 +586,33 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
       || ctx.parents?.get(primary[0]!) !== boxes[0] || !hasClass(ctx,primary[0]!,'boss-btn')
       || text(primary[0]!) !== '确定') return observation
   return { ...observation, confirmPoint:exchangePoint(ctx,primary[0]!) }
+}
+
+/**
+ * 牛人主动会话核验（设计 §5.2，boss_inbound_read / boss_inbound_reply 用）：复用
+ * greetingIdentity 的身份核验（inbound 模式：同名条目按职位 + 头像摘要收窄，恰好一条；
+ * 账号摘要相符、选中项即目标、头部姓名与职位一致、消息区唯一可见），不通过抛
+ * ChatReadError（调用方转 UI_CHANGED，安全退出不点击不输入）。通过后判定：
+ * - initiated：消息里存在「牛人{姓名}向您发起了沟通」的 system 行（行内姓名与目标全等）；
+ *   没有该行时看首条非 system 消息是否对方（them）发的。
+ * - replied：存在 sender 为 me 的消息。
+ */
+export function inspectInbound(snapshot: DomSnapshot, target: Omit<GreetingTarget, 'card'>): { initiated: boolean; replied: boolean } {
+  const { ctx, visible, field, selected, item } = greetingIdentity(snapshot, target, true)
+  const area = findClassDiv(ctx, 'conversation-message')
+  if (item === undefined || selected.length !== 1 || selected[0] !== item
+      || readContactName(ctx) !== target.name || field('position-name') !== target.job
+      || area.count !== 1 || !visible(area.nodeIndex)) throw new ChatReadError('候选人、职位或选中会话无法唯一核验')
+  const messages = readMessages(ctx, area.nodeIndex)
+  const inboundLine = messages.some((m) => {
+    if (m.sender !== 'system') return false
+    const match = /^牛人(.+)向您发起了沟通$/.exec(m.text)
+    return match !== null && match[1] === target.name
+  })
+  const firstNonSystem = messages.find((m) => m.sender !== 'system')
+  const initiated = inboundLine || firstNonSystem?.sender === 'them'
+  const replied = messages.some((m) => m.sender === 'me')
+  return { initiated, replied }
 }
 
 function exchangePoint(ctx: DocCtx, button: number) {

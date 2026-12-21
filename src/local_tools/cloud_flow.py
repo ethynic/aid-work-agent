@@ -44,8 +44,11 @@ async def send_message(proxy, operation, kwargs, *, write_back):
     binding = await operation.owner.saved_domain(branch='send.comm_binding', ordinal=0)
     if binding is None:
         from .proxy_tool import _find_resume_id_by_name
+        # 回写绑定与 legacy 路径同口径：普通账号只在本人可见简历内定位（管理员全租户）
+        from src.services.recruiting_resume_service import resolve_owner_user_id
         try:
-            resume_id = await asyncio.to_thread(_find_resume_id_by_name, tenant_id, name)
+            resume_id = await asyncio.to_thread(_find_resume_id_by_name, tenant_id, name,
+                resolve_owner_user_id(kwargs.get('_trusted_user_id')))
         except Exception as error:
             if (getattr(error, 'authoritative_storage_failure', False)
                     or getattr(error, 'tool_continuation_required', False)):

@@ -5,6 +5,12 @@
 - 简历 CRUD 服务函数（表 bs_recruiting_operator_resumes）
 - CLI 结果契约适配（boss_resume_detail 工具 payload → 入库）
 
+按账号可见（2026-12）：读写函数带 owner_user_id 关键字参数——None 不过滤
+（管理员与内部调用），非 None 追加 user_id = %s 条件（普通账号仅本人简历，
+user_id 为空的无归属简历仅管理员可见）；范围外的简历按不存在处理（与跨租户口径一致）。
+范围解析：HTTP 层用 src/api/recruiting_operator._resume_owner_user_id，
+工具层用本模块 resolve_owner_user_id（受信 user_id → is_tenant_admin 判定）。
+
 分层约定：
 - tenant_id/user_id 显式传参，不依赖 saas context / HTTP Request
 - 校验失败抛 ValueError（中文消息），由调用方（API 层转 400 / 工具层转失败结果）
@@ -35,8 +41,8 @@ from src.db.database import get_db_connection
 
 # 状态枚举（前端中文标签：new新简历/viewed已查看/shortlisted有意向/interviewed已约面/rejected不合适）
 RESUME_STATUSES = ("new", "viewed", "shortlisted", "interviewed", "rejected")
-# 来源枚举（boss=CLI 入库 / manual=页面补录）
-RESUME_SOURCES = ("boss", "manual")
+# 来源枚举（boss=CLI 入库 / boss_inbound=牛人主动 CLI 入库 / manual=页面补录）
+RESUME_SOURCES = ("boss", "boss_inbound", "manual")
 
 # 单张简历图片大小上限 10MB（仅约束 base64 直传路，/api/upload 路由有自己的上限）
 _MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -298,6 +304,64 @@ def save_base64_image(tenant_id: str, data: str, name: Optional[str], mime_type:
     return {"file_id": file_id, "name": name or f"{file_id}{ext}"}
 
 
+# ============== 工具层可见范围解析 ==============
+
+def resolve_owner_user_id(user_id: Optional[str]) -> Optional[str]:
+    """工具层按受信 user_id 解析简历可见范围（无 HTTP Request）。
+
+    管理员返回 None = 本租户全部可见；普通账号返回自身 user_id。身份缺失时返回 None，
+    与改动前租户内可见的行为一致（设备类工具在读取简历前已要求身份）。
+    """
+    from src.db.models import UserDB
+    from src.saas.permissions.checker import is_tenant_admin
+
+    user = UserDB.get_by_id(user_id) if user_id else None
+    return None if is_tenant_admin(user) else user_id
+
+
+def resume_file_visible(
+    tenant_id: Optional[str], file_id: str, *, owner_user_id: Optional[str] = None
+) -> Optional[bool]:
+    """GET /api/files 投递前校验 file_id 是否落在简历可见范围内（只读，评审修复 2026-12-20）。
+
+    返回语义：
+    - 没有任何简历引用该文件 → None（非简历文件，调用方保持原投递行为不变）
+    - 有简历引用 → True（当前身份可见）/ False（不可见，调用方按文件不存在拒绝）
+
+    可见范围口径与简历列表一致：owner_user_id 为 None（管理员）= 全部可见；
+    非 None（普通账号，含匿名占位）仅匹配 user_id（user_id 为空的无归属简历仅管理员可见）。
+    tenant_id 为 None（无租户上下文）：owner_user_id 为 None 视为已认证管理员的全局视图
+    （与中间件对 platform_admin 无 X-Tenant-Id 时保持全局视图语义一致）→ 可见；
+    其余（匿名占位、无租户上下文的普通账号——简历是租户功能）无法确认可见范围 → 不可见。
+    匿名请求由调用方传非 None 的永不匹配占位（见 src/main._ensure_resume_file_visible），
+    绝不能落成 owner_user_id=None 被当成管理员。
+    """
+    ref = psycopg2.extras.Json([{"file_id": file_id}])
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        conditions = "images @> %s::jsonb"
+        params: list = [ref]
+        if tenant_id is not None:
+            conditions += " AND tenant_id = %s"
+            params.append(tenant_id)
+        cursor.execute(
+            f"SELECT 1 FROM bs_recruiting_operator_resumes WHERE {conditions} LIMIT 1",
+            params,
+        )
+        if cursor.fetchone() is None:
+            return None  # 非简历文件：保持原有投递行为
+        if tenant_id is None:
+            return owner_user_id is None  # 无租户上下文：仅已认证管理员按全局语义可见
+        if owner_user_id is None:
+            return True  # 管理员：本租户全部可见
+        cursor.execute(
+            "SELECT 1 FROM bs_recruiting_operator_resumes "
+            "WHERE tenant_id = %s AND images @> %s::jsonb AND user_id = %s LIMIT 1",
+            (tenant_id, ref, owner_user_id),
+        )
+        return cursor.fetchone() is not None
+
+
 # ============== 简历 CRUD 服务 ==============
 
 def create_resume_record_in_tx(
@@ -305,7 +369,7 @@ def create_resume_record_in_tx(
     job_name: Optional[str] = None, job_id: Optional[str] = None,
     candidate_info: Optional[Dict[str, Any]] = None, images: Optional[List[Dict[str,str]]] = None,
     ocr_text: Optional[str] = None, resume_summary: Optional[str] = None,
-    boss_target: Optional[Dict[str, str]] = None,
+    boss_target: Optional[Dict[str, str]] = None, boss_followup: Optional[Dict[str, Any]] = None,
     source: str = 'manual', remark: Optional[str] = None, fetched_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Insert prepared references using the caller's transaction; no file IO or commit.
@@ -316,6 +380,12 @@ def create_resume_record_in_tx(
     """
     if source not in RESUME_SOURCES or not (candidate_name or '').strip():
         raise ValueError('RESUME_RECORD_INVALID')
+    if source == 'boss_inbound' and isinstance(boss_followup, dict) and 'inbound_at' not in boss_followup:
+        # 牛人主动处理记录（boss-inbound-greeting-design §6.3）：inbound_at 取库本地时间
+        # （与 boss_followup 既有的 greeted_at/replied_at 同用 LOCALTIMESTAMP 的 naive 口径），
+        # 在本 INSERT 的同一事务内读取；inbound_invocation 由调用方带本次原调用 id
+        cursor.execute('SELECT LOCALTIMESTAMP AS inbound_at')
+        boss_followup = {**boss_followup, 'inbound_at': cursor.fetchone()['inbound_at'].isoformat()}
     job_uuid = str(uuid.UUID(str(job_id))) if job_id is not None else None
     if job_uuid is not None:
         cursor.execute('SELECT job_name FROM bs_recruiting_operator_jobs WHERE id=%s AND tenant_id=%s',
@@ -332,8 +402,8 @@ def create_resume_record_in_tx(
         """
         INSERT INTO bs_recruiting_operator_resumes
             (tenant_id, user_id, candidate_name, job_id, job_name, candidate_info, images,
-             ocr_text, resume_summary, source, status, remark, fetched_at, boss_target)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP), %s)
+             ocr_text, resume_summary, source, status, remark, fetched_at, boss_target, boss_followup)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'new', %s, COALESCE(%s, CURRENT_TIMESTAMP), %s, %s)
         RETURNING *
         """,
         (
@@ -342,6 +412,7 @@ def create_resume_record_in_tx(
             psycopg2.extras.Json(merged_images),
             ocr_text, resume_summary, source, remark, fetched_at_dt,
             psycopg2.extras.Json(boss_target) if boss_target else None,
+            psycopg2.extras.Json(boss_followup) if boss_followup else None,
         ),
     )
     row = cursor.fetchone()
@@ -361,6 +432,7 @@ def create_resume_record(
     images: Optional[List[Dict[str, str]]] = None,
     images_base64: Optional[List[Dict[str, str]]] = None,
     boss_target: Optional[Dict[str, str]] = None,
+    boss_followup: Optional[Dict[str, Any]] = None,
     source: str = "manual",
     fetched_at: Optional[str] = None,
     remark: Optional[str] = None,
@@ -371,6 +443,7 @@ def create_resume_record(
     - images：[{file_id, name}] 已上传引用路
     - images_base64：[{data, name, mime_type}] 直传路（服务端落盘转 file_id，优先合并）
     - resume_summary：VL 生成的人物总结（v2 去全文转写后的主文本字段；ocr_text 保留兼容历史）
+    - boss_followup：可选，处理记录 JSONB（牛人主动链路写 inbound_at/inbound_invocation）
     - fetched_at：ISO 字符串，缺省为当前时间
     """
     if source not in RESUME_SOURCES:
@@ -413,7 +486,7 @@ def create_resume_record(
             candidate_name=candidate_name,job_name=job_name,job_id=job_uuid,
             candidate_info=candidate_info,images=merged_images,ocr_text=ocr_text,
             resume_summary=resume_summary,source=source,remark=remark,fetched_at=fetched_at,
-            boss_target=boss_target)
+            boss_target=boss_target,boss_followup=boss_followup)
         conn.commit()
 
     logger.info(f"简历入库: tenant={tenant_id}, candidate={candidate_name}, "
@@ -432,10 +505,12 @@ def list_resumes(
     status: Optional[str] = None,
     fetched_at_from: Optional[str] = None,
     fetched_at_to: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """简历列表（分页 + 筛选，轻量不含 ocr_text，按 created_at DESC），返回 {total, items, page, page_size}。
 
     job_id 非空时按职位硬关联精确匹配（与 job_name 文本筛选可叠加）。
+    owner_user_id 非 None（普通账号）只返回本人简历（含 total 统计口径）。
     状态/日期/job_id 格式非法抛 ValueError，由调用方转 400。
     """
     if status and status not in RESUME_STATUSES:
@@ -454,6 +529,9 @@ def list_resumes(
         cursor = conn.cursor()
         conditions = ["tenant_id = %s"]
         params: list = [tenant_id]
+        if owner_user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(owner_user_id)
         if keyword:
             # 转义用户输入里的 %/_/\\，避免被当通配符误匹配（尾随 \\ 会让 ILIKE 直接报错）
             escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -490,28 +568,71 @@ def list_resumes(
     return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
-def list_distinct_jobs(tenant_id: str) -> List[str]:
-    """该租户已录入的 distinct 职位列表（筛选下拉用）"""
+def latest_resume_by_exact_name(
+    tenant_id: str, candidate_name: str, *, owner_user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """可见范围内按精确姓名（区分大小写全等）取最新一份简历（列表轻量行），无同名返回 None。
+
+    智能体工具的自动关联专用（发消息回写沟通记录、话术模式取简历摘要、单人通知留痕）：
+    与 list_resumes(keyword=...) 的模糊包含搜索（列表页产品功能，保持不变）不同，
+    自动关联必须精确同名才关联，避免「张三」误关联到「张三丰」（评审修复 2026-12-20，
+    取代旧的模糊搜索 + 精确为空回退全部模糊结果的口径）。
+    owner_user_id 非 None（普通账号）只在本人简历内取（管理员 None = 全租户），
+    同名多条取 created_at DESC, id DESC 的最新一条。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = "tenant_id = %s AND candidate_name = %s"
+        params: list = [tenant_id, candidate_name]
+        if owner_user_id is not None:
+            conditions += " AND user_id = %s"
+            params.append(owner_user_id)
         cursor.execute(
-            """
+            f"SELECT {_LIST_COLUMNS} FROM bs_recruiting_operator_resumes "
+            f"WHERE {conditions} ORDER BY created_at DESC, id DESC LIMIT 1",
+            params,
+        )
+        row = cursor.fetchone()
+        return _row_to_resume(row) if row else None
+
+
+def list_distinct_jobs(tenant_id: str, owner_user_id: Optional[str] = None) -> List[str]:
+    """该租户已录入的 distinct 职位列表（筛选下拉用；owner_user_id 非 None 只算本人简历）"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        conditions = ["tenant_id = %s", "job_name IS NOT NULL", "job_name <> ''"]
+        params: list = [tenant_id]
+        if owner_user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(owner_user_id)
+        cursor.execute(
+            f"""
             SELECT DISTINCT job_name FROM bs_recruiting_operator_resumes
-            WHERE tenant_id = %s AND job_name IS NOT NULL AND job_name <> ''
+            WHERE {" AND ".join(conditions)}
             ORDER BY job_name
             """,
-            (tenant_id,),
+            params,
         )
         return [row["job_name"] for row in cursor.fetchall()]
 
 
-def get_resume(tenant_id: str, resume_id: int) -> Optional[Dict[str, Any]]:
-    """简历详情（含 ocr_text / images / candidate_info），不存在返回 None"""
+def get_resume(
+    tenant_id: str, resume_id: int, owner_user_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """简历详情（含 ocr_text / images / candidate_info），不存在返回 None。
+
+    owner_user_id 非 None（普通账号）范围外的简历按不存在处理（None，调用方转 404）。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = "id = %s AND tenant_id = %s"
+        params: list = [resume_id, tenant_id]
+        if owner_user_id is not None:
+            conditions += " AND user_id = %s"
+            params.append(owner_user_id)
         cursor.execute(
-            "SELECT * FROM bs_recruiting_operator_resumes WHERE id = %s AND tenant_id = %s",
-            (resume_id, tenant_id),
+            f"SELECT * FROM bs_recruiting_operator_resumes WHERE {conditions}",
+            params,
         )
         row = cursor.fetchone()
         return _row_to_resume(row) if row else None
@@ -527,9 +648,11 @@ def update_resume(
     candidate_info: Optional[Dict[str, Any]] = None,
     status: Optional[str] = None,
     remark: Optional[str] = None,
+    owner_user_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """更新简历（仅传的字段：status/remark/job_name/job_id/candidate_name/candidate_info），updated_at=NOW()。
 
+    owner_user_id 非 None（普通账号）范围外的简历按不存在处理（None，调用方转 404）。
     job_id 三态语义（职位硬关联）：
     - None（未传）= 不修改关联
     - 空串 = 清除关联（job_id 置 NULL，job_name 一并置 NULL）
@@ -582,9 +705,13 @@ def update_resume(
 
         sets.append("updated_at = NOW()")
         params.extend([resume_id, tenant_id])
+        where = "id = %s AND tenant_id = %s"
+        if owner_user_id is not None:
+            where += " AND user_id = %s"
+            params.append(owner_user_id)
         cursor.execute(
             f"UPDATE bs_recruiting_operator_resumes SET {', '.join(sets)} "
-            "WHERE id = %s AND tenant_id = %s RETURNING *",
+            f"WHERE {where} RETURNING *",
             params,
         )
         row = cursor.fetchone()
@@ -595,13 +722,21 @@ def update_resume(
     return _row_to_resume(row)
 
 
-def delete_resume(tenant_id: str, resume_id: int) -> bool:
-    """删除简历（仅删除库记录，不删除底层图片文件），返回是否删除成功"""
+def delete_resume(tenant_id: str, resume_id: int, owner_user_id: Optional[str] = None) -> bool:
+    """删除简历（仅删除库记录，不删除底层图片文件），返回是否删除成功。
+
+    owner_user_id 非 None（普通账号）范围外的简历删不到（False，调用方转 404）。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = "id = %s AND tenant_id = %s"
+        params: list = [resume_id, tenant_id]
+        if owner_user_id is not None:
+            conditions += " AND user_id = %s"
+            params.append(owner_user_id)
         cursor.execute(
-            "DELETE FROM bs_recruiting_operator_resumes WHERE id = %s AND tenant_id = %s",
-            (resume_id, tenant_id),
+            f"DELETE FROM bs_recruiting_operator_resumes WHERE {conditions}",
+            params,
         )
         conn.commit()
         return cursor.rowcount > 0
@@ -709,10 +844,20 @@ def prepare_resume_record_from_tool_result(
 
 def create_resume_record_from_tool_result(
     tenant_id: str, user_id: Optional[str], payload: Dict[str, Any], source: str = "boss",
+    *, boss_target: Optional[Dict[str, str]] = None,
+    boss_followup: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """原调用保留解析、文件清理和独立事务行为；Runner 用同一解析结果。"""
+    """原调用保留解析、文件清理和独立事务行为；Runner 用同一解析结果。
+
+    boss_target / boss_followup 为可选显式覆盖：prepare 只保留带 card 的完整身份，
+    牛人主动链路（boss_inbound）单独核验四元组后在此强制带上，并随 INSERT 同库写处理记录。
+    """
     prepared = prepare_resume_record_from_tool_result(tenant_id, payload)
     job_warning = prepared.pop('job_warning')
+    if boss_target is not None:
+        prepared['boss_target'] = boss_target
+    if boss_followup is not None:
+        prepared['boss_followup'] = boss_followup
     try:
         record = create_resume_record(tenant_id, user_id, source=source, **prepared)
     except ResumePayloadError:

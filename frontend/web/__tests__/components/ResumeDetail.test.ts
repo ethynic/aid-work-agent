@@ -4,19 +4,30 @@
  * 简历详情路由化详情页，验证：
  * - 按路由 resumeId 加载详情并渲染候选人名
  * - 四个 tab（简历详情/匹配评估/沟通记录/邀约信息，第④期扩为四 tab）
- * - 图片画廊走 /api/files/{file_id}
+ * - 简历图片带鉴权头取 blob 用对象 URL 展示，下载带鉴权头 fetch blob 保存，
+ *   404 时主图区降级提示（简历图片按账号可见后 /api/files 直链匿名 404）
  * - 已关联职位显示「查看职位」，未关联显示「未关联」
  * - 新 tab（沟通记录/邀约信息）渲染冒烟：首次激活懒挂载并拉取数据、空态文案
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { http, HttpResponse } from 'msw'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), back: vi.fn() }),
   useRoute: () => ({ path: '/recruiting-operator/resumes/12', params: { resumeId: '12' } }),
 }))
 
-vi.mock('vue-toastification', () => ({ useToast: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }) }))
+const toastMock = { success: vi.fn(), error: vi.fn(), info: vi.fn() }
+vi.mock('vue-toastification', () => ({ useToast: () => toastMock }))
+
+// 鉴权头固定桩：断言图片预览与下载请求都带 Authorization（组件经 getAuthHeader 取头）
+const getAuthHeaderMock = vi.fn(() => ({ Authorization: 'Bearer test-token' }))
+vi.mock('@/api/auth', () => ({
+  getAuthHeader: (...args: unknown[]) => getAuthHeaderMock(...(args as [])),
+}))
+
+import { server } from '../mocks/server'
 
 const getResumeMock = vi.fn()
 const listCommLogsMock = vi.fn()
@@ -73,6 +84,8 @@ describe('ResumeDetail 挂载冒烟', () => {
     listCommLogsMock.mockResolvedValue({ success: true, data: { items: [] } })
     listInvitationsMock.mockResolvedValue({ success: true, data: { items: [] } })
     listResumeNotifyLogsMock.mockResolvedValue({ success: true, data: { items: [] } })
+    // 冒烟测试不关心图片内容：默认让图片加载 404 走组件降级路径，避免 MSW 未处理告警刷屏
+    server.use(http.get('/api/files/:fileId', () => new HttpResponse(null, { status: 404 })))
   })
 
   it('加载详情并渲染简历详情 tab（图片画廊 + 基本信息）', async () => {
@@ -85,8 +98,8 @@ describe('ResumeDetail 挂载冒烟', () => {
     expect(wrapper.text()).toContain('· Golang 工程师')
     // 已关联职位：显示查看职位入口
     expect(wrapper.text()).toContain('查看职位')
-    // 图片走文件服务
-    expect(wrapper.html()).toContain('/api/files/file_abc')
+    // 图片不再用 /api/files 直链 <img src>（匿名必然 404），改为带鉴权取 blob
+    expect(wrapper.html()).not.toContain('/api/files/file_abc')
     // 默认简历详情 tab
     expect(wrapper.text()).toContain('OCR 全文')
   })
@@ -263,5 +276,85 @@ describe('ResumeDetail 挂载冒烟', () => {
     expect(wrapper.text()).toContain('【面试邀约知会】PHP开发工程师 拟邀约候选人面试')
     // 邀约卡片带删除入口（删除走原生 confirm，冒烟只断言按钮存在）
     expect(wrapper.text()).toContain('删除')
+  })
+})
+
+describe('简历图片带鉴权加载（按账号可见）', () => {
+  beforeEach(() => {
+    getResumeMock.mockReset()
+    getAuthHeaderMock.mockClear()
+    toastMock.success.mockClear()
+    toastMock.error.mockClear()
+    toastMock.info.mockClear()
+    getResumeMock.mockResolvedValue({ success: true, data: { ...RESUME_FIXTURE } })
+  })
+
+  it('预览与下载都带 Authorization 头：图片取 blob 后用对象 URL 展示，卸载时释放', async () => {
+    const seenAuth: (string | null)[] = []
+    const pngBody = new Uint8Array([137, 80, 78, 71]).buffer
+    server.use(
+      http.get('/api/files/file_abc', ({ request }) => {
+        seenAuth.push(request.headers.get('authorization'))
+        return HttpResponse.arrayBuffer(pngBody, { headers: { 'Content-Type': 'image/png' } })
+      }),
+      http.get('/api/files/file_abc/download', ({ request }) => {
+        seenAuth.push(request.headers.get('authorization'))
+        return HttpResponse.arrayBuffer(pngBody, {
+          headers: { 'Content-Type': 'image/png', 'Content-Disposition': 'attachment; filename="resume.png"' },
+        })
+      }),
+    )
+    const createObjectURL = vi.fn(() => 'blob:mock-resume-image')
+    const revokeObjectURL = vi.fn()
+    Object.defineProperty(URL, 'createObjectURL', { writable: true, configurable: true, value: createObjectURL })
+    Object.defineProperty(URL, 'revokeObjectURL', { writable: true, configurable: true, value: revokeObjectURL })
+
+    const wrapper = mount(ResumeDetail)
+    await flushPromises()
+
+    // 图片加载请求带鉴权头 + 主图用对象 URL 渲染
+    expect(seenAuth).toContain('Bearer test-token')
+    const mainImg = wrapper.find('img[src="blob:mock-resume-image"]')
+    expect(mainImg.exists()).toBe(true)
+
+    // 点击主图（新窗口看原图）→ 下载请求同样带鉴权头（复用 downloadViaBlob 保存）
+    await mainImg.trigger('click')
+    await flushPromises()
+    const downloadAuths = seenAuth.slice(1)
+    expect(downloadAuths).toContain('Bearer test-token')
+
+    // 组件卸载时统一释放对象 URL
+    wrapper.unmount()
+    expect(revokeObjectURL).toHaveBeenCalled()
+  })
+
+  it('图片 404（无权查看）时主图区降级提示，不白屏不静默，缩略图不渲染', async () => {
+    server.use(http.get('/api/files/file_abc', () => new HttpResponse(null, { status: 404 })))
+    const wrapper = mount(ResumeDetail)
+    await flushPromises()
+
+    expect(wrapper.find('img[src^="blob:"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('简历图片加载失败或无权查看')
+  })
+
+  it('下载失败（404）时 toast 明确报错，不静默', async () => {
+    server.use(
+      http.get('/api/files/file_abc', () => HttpResponse.arrayBuffer(new Uint8Array([1]).buffer)),
+      http.get('/api/files/file_abc/download', () => new HttpResponse(null, { status: 404 })),
+    )
+    Object.defineProperty(URL, 'createObjectURL', {
+      writable: true, configurable: true, value: vi.fn(() => 'blob:mock-resume-image'),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { writable: true, configurable: true, value: vi.fn() })
+
+    const wrapper = mount(ResumeDetail)
+    await flushPromises()
+
+    const mainImg = wrapper.find('img[src="blob:mock-resume-image"]')
+    expect(mainImg.exists()).toBe(true)
+    await mainImg.trigger('click')
+    await flushPromises()
+    // 下载点失败走 toast 明确报错，不静默
+    expect(toastMock.error).toHaveBeenCalled()
   })
 })

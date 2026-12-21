@@ -138,7 +138,7 @@ class TestEmptyJobLibrary:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_jobs(request=None)))
 
         assert response["success"] is True
@@ -153,7 +153,7 @@ class TestEmptyJobLibrary:
 
         ctx = temp_tenant_with_user
         for _ in range(2):
-            with _mock_tenant_ctx(ctx["tenant_id"]):
+            with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
                 response = _unpack(_call(recruiting_operator.list_jobs(request=None)))
             assert response["success"] is True
             assert response["data"]["items"] == []
@@ -171,7 +171,7 @@ class TestEmptyJobLibrary:
             create_resp = _unpack(_call(recruiting_operator.create_job(req, request=None)))
         assert create_resp["success"] is True
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             list_resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
         names = [j["job_name"] for j in list_resp["data"]["items"]]
         assert names == ["资深后端工程师"]
@@ -402,7 +402,7 @@ class TestJobNewFieldsAPI:
         assert job["match_threshold"] == 70
         assert job["job_requirements"] is None
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             detail = _unpack(_call(recruiting_operator.get_job(job_id, request=None)))
             listed = _unpack(_call(recruiting_operator.list_jobs(request=None)))
         assert detail["data"]["status"] == "active"
@@ -616,7 +616,7 @@ class TestJobListStatsAndRequirementOptions:
             )
             conn.commit()
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
         assert resp["success"] is True
         item = next(j for j in resp["data"]["items"] if j["id"] == php["id"])
@@ -633,7 +633,7 @@ class TestJobListStatsAndRequirementOptions:
             create_resp = _unpack(_call(recruiting_operator.create_job(req, request=None)))
         job_id = create_resp["data"]["id"]
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
         item = next(j for j in resp["data"]["items"] if j["id"] == job_id)
         assert item["resume_count"] == 0
@@ -698,7 +698,7 @@ class TestTenantIsolation:
 
         try:
             # 列表不可见（B 租户空职位库：只返回自己的空列表，绝无 A 的自建职位）
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid_module.uuid4().hex[:8]}"):
                 list_resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
                 assert list_resp["success"] is True
                 names = [j["job_name"] for j in list_resp["data"]["items"]]
@@ -754,3 +754,50 @@ class TestTenantIsolation:
                     conn.commit()
             except Exception:
                 pass
+
+
+# ============== 按账号可见（职位卡统计按可见简历范围计算） ==============
+
+def _mock_regular_user(user_id: str):
+    """mock get_current_user 为普通账号（role='user'，与库中存量普通用户值一致）"""
+    return patch(
+        "src.api.recruiting_operator.get_current_user",
+        return_value={"user_id": user_id, "role": "user"},
+    )
+
+
+class TestJobListOwnerStats:
+    """职位列表「简历 N · 匹配 M」按当前账号可见简历范围统计"""
+
+    def test_regular_user_resume_count_scoped_to_own(self, temp_tenant_with_user):
+        """同一职位下 a、b 各有简历：普通账号 a 只统计自己的，管理员统计全部"""
+        from src.api import recruiting_operator
+        from src.services import recruiting_resume_service
+
+        ctx = temp_tenant_with_user
+        user_a = ctx["user_id"]
+        user_b = f"user_b_{uuid_module.uuid4().hex[:8]}"
+        php = recruiting_operator.job_service.create_job(
+            ctx["tenant_id"], job_name="统计范围职位"
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_a, candidate_name="甲的候选人", job_id=php["id"],
+        )
+        recruiting_resume_service.create_resume_record(
+            ctx["tenant_id"], user_b, candidate_name="乙的候选人", job_id=php["id"],
+        )
+
+        # 普通账号 a：只统计自己的 1 份
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(user_a):
+            resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
+        assert resp["success"] is True
+        item = next(j for j in resp["data"]["items"] if j["id"] == php["id"])
+        assert item["resume_count"] == 1
+        assert item["matched_count"] == 0
+
+        # 管理员：统计全部 2 份
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(user_a):
+            resp = _unpack(_call(recruiting_operator.list_jobs(request=None)))
+        item = next(j for j in resp["data"]["items"] if j["id"] == php["id"])
+        assert item["resume_count"] == 2
+        assert item["matched_count"] == 0
