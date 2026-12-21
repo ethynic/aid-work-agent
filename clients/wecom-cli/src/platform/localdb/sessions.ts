@@ -601,7 +601,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     const readPage = async () => {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
-          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
+          metadata_only: args.metadataOnly, prepare_send: preparedSend || undefined,
+          attachment: args.attachment, account_dir: current.dataDir.dir,
           include_recent_context: args.include_recent_context }),
       })
       checkCancelled(ctx.signal)

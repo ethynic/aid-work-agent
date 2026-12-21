@@ -2584,7 +2584,7 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
 
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
-    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
+    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'prepare_send', 'account_dir',
                                                           'attachment', 'include_recent_context', 'monitor_batch', 'priority_candidates'}
             or ('priority_candidates' in request and 'monitor_batch' not in request)
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
@@ -2818,6 +2818,9 @@ def cmd_sessions(workdir, account, request):
                     output['send_context']['unique_title'] = (
                         resolved.get('sources') == {'user_table': 'ok', 'conversation_table': 'ok'}
                         and {r.get('conversation_id') for r in found} == {detail['conversation_id']})
+                    # For a stable send this evidence controls only the fallback when the live ID is unavailable.
+                    if request.get('prepare_send') is True:
+                        continue
                 if detail['kind'] == 'group':
                     found = [r for r in found if r.get('source') == 'conversation_table']
                 else:

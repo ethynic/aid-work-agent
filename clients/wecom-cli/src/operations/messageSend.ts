@@ -189,9 +189,9 @@ async function prepareTextSend(
   if (resolvedSession?.baseline && !row) throw new Error('invalid resolved baseline')
   let mentionMembers: TextSendPreparation['mentionMembers'] = []
   if (mentionIds.length) {
-    // The native driver opens a default search result by title before composing a mention.
-    const titleConversation = await resolveFocusConversation(query, target.name, account, undefined, undefined, 'literal')
-    if (titleConversation !== conversationId) {
+    // Legacy name-based sessions have no stable snapshot proof for title fallback.
+    if (!resolvedSession?.baseline &&
+        await resolveFocusConversation(query, target.name, account, undefined, undefined, 'literal') !== conversationId) {
       throw new CodedOperationError('TARGET_NOT_FOUND', '会话名称未唯一指向原群，未发送成员提及', 'none')
     }
     const members = await query(['--task', 'mention-members', '--conv', conversationId, '--name', mentionIds.join(',')])
@@ -297,6 +297,12 @@ export function createWecomMessageSendOperation(
               }
               const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
                 snapshot.context, session.account, target, snapshot.windowPid, snapshot.windowVersion, mentionIds, session)
+              if (snapshot.context.unique_title !== true) {
+                if (!text.sessionArgs.length) {
+                  throw new CodedOperationError('TARGET_AMBIGUOUS', '无法读取窗口会话 ID 且标题不能唯一确定目标，未发送', 'none')
+                }
+                text.sessionArgs.push('-RequireSessionId')
+              }
               const currentChatPid = snapshot.context.unique_title === true && !mentionIds.length &&
                 !hasExternalWechatHint(target.name, target.type, target.subtitle) ? snapshot.windowPid : undefined
               session.prepared = { target, text, currentChatPid, assertFresh: snapshot.assertFresh }

@@ -1053,6 +1053,28 @@ test('mention requests to a private chat or unobserved member never run the driv
   } finally { f.close() }
 })
 
+for (const setup of ['mention-renamed', 'mention-same-group-title', 'mention-same-contact-title'] as const) {
+  test('stable group mentions honor the live ID despite a renamed or ambiguous title: ' + setup, windows, async () => {
+    const f = await fixture(setup, '5.0.13.8035')
+    try {
+      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }],
+        onSend: () => execFileSync(python, [helper, f.base, 'append-mention'], { windowsHide: true }) }
+      const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+        createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+        verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+        artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+        localdbVerifyPoll: { attempts: 1 } })
+      const result = await op.execute({ session: sessionLocator(SELF, 'R:project'),
+        text: 'mail person@example.invalid', mentions: [{ user_id: PEER }] }, silentCtx())
+      assert.equal(result.code, 'OK', result.message)
+      const args = mock.calls[0]!.args!
+      assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.equal(args.includes('-RequireSessionId'), setup !== 'mention-renamed',
+        'an ambiguous title must never authorize an edit when the live ID is unavailable')
+    } finally { f.close() }
+  })
+}
+
 for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
   test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
     const f = await fixture(setup)
@@ -1073,10 +1095,8 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
 
       mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
       const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
-      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
-      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
-      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
-        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+      assert.equal(plain.code, 'TARGET_AMBIGUOUS', plain.message)
+      assert.equal(mock.calls.length, 0, 'even a plain reply needs a unique title when live IDs are unsupported')
     } finally { f.close() }
   })
 }

@@ -37,7 +37,7 @@ function fixture(t: test.TestContext) {
   writeFileSync(join(dir, '_common.ps1'), common.slice(0, start) + mock + common.slice(end))
   writeFileSync(join(dir, '_window-restore.ps1'), '')
   writeFileSync(script, `param([string]$Text, [string]$TargetName, [string]$Subtitle, [string]$ArtifactDir,
-    [switch]$SelfConversation, [string]$MentionMembersBase64)
+    [switch]$SelfConversation, [switch]$RequireSessionId, [string]$MentionMembersBase64)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -52,7 +52,7 @@ Invoke-DriverMain -MutexName 'Local\\WecomTest.${randomUUID()}' -Body {
     if ($script:Leaked) { throw 'request scope was reused' }
     $script:Leaked=$true
     return @{ sent=$true; pid=$PID; text=$Text; target=$TargetName; subtitle=$Subtitle; dir=$ArtifactDir;
-        self=$SelfConversation.IsPresent; mention=$MentionMembersBase64; dpi=[WeComWin32]::Attempts }
+        self=$SelfConversation.IsPresent; requireId=$RequireSessionId.IsPresent; mention=$MentionMembersBase64; dpi=[WeComWin32]::Attempts }
 }
 Start-Sleep -Milliseconds 60
 Add-Content $attempts 'released'
@@ -66,9 +66,10 @@ test('MCP reuses one process while keeping argument values, script scope and mut
   const f = fixture(t)
   assert.equal(existsSync(f.log), false)
   const text = '-Text 中文 🐳\r\n"$(throw 1)" \' -SelfConversation'
-  const first = await f.run(text, ['-SelfConversation', '-MentionMembersBase64', 'stub', '-ArtifactDir', 'one'])
+  const first = await f.run(text, ['-SelfConversation', '-RequireSessionId', '-MentionMembersBase64', 'stub', '-ArtifactDir', 'one'])
   assert.equal(first.text, text)
   assert.equal(first.self, true)
+  assert.equal(first.requireId, true)
   assert.equal(first.target, '目标')
   assert.equal(first.mention, 'stub')
   assert.equal(first.dir, 'one')
@@ -78,6 +79,7 @@ test('MCP reuses one process while keeping argument values, script scope and mut
   assert.equal(second.pid, first.pid)
   assert.equal(second.text, '2026-12-13T00:00:00.000Z')
   assert.equal(second.self, false)
+  assert.equal(second.requireId, false)
   assert.ok(!second.mention)
   assert.equal(second.dir, 'two')
   assert.equal(second.dpi, 1)

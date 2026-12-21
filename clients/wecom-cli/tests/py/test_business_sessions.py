@@ -186,6 +186,19 @@ class BusinessSessionsTest(unittest.TestCase):
         self.assertNotIn('send_context', self.read(targets=targets, limit=1))
         self.assertNotIn('send_context', self.read(targets=[{'name': 'Customer'}], limit=1, metadata_only=True))
 
+    def test_only_a_stable_send_can_defer_same_name_resolution_to_the_live_id(self):
+        with closing(sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))) as db:
+            db.execute("INSERT INTO conversation_table VALUES ('R:other', 'Group', NULL)")
+            db.commit()
+        opts = {'targets': [{'conversation_id': CONV_R1}], 'limit': 1, 'metadata_only': True}
+        self.assertEqual(self.read(**opts)['failed'][0]['code'], 'TARGET_AMBIGUOUS')
+        send = self.read(**opts, prepare_send=True)
+        self.assertEqual(send['failed'], [])
+        self.assertEqual(send['selected_sessions'], [CONV_R1])
+        self.assertIs(send['send_context']['unique_title'], False)
+        by_name = self.read(targets=[{'name': 'Group'}], metadata_only=True)
+        self.assertEqual(by_name['failed'][0]['code'], 'TARGET_AMBIGUOUS')
+
     def test_current_title_requires_both_sources_and_only_the_stable_target_before_type_filtering(self):
         def unique(cid):
             data = self.read(targets=[{'conversation_id': cid}], limit=1, metadata_only=True)

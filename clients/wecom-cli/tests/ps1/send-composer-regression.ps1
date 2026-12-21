@@ -423,7 +423,7 @@ $Section = 'group'
 $Text = "  Exact测试$([char]::ConvertFromUtf32(0x1F642))  `r`n Second`rThird `nEnd  "
 $singleLineText = "  Exact$([char]0x6D4B)$([char]0x8BD5)$([char]::ConvertFromUtf32(0x1F642)) e$([char]0x0301)  "
 function Run-Case([string]$Mode, [string]$ArtifactDir, [switch]$CaptureComposerFailure, [switch]$SelfConversation, [string]$Message,
-        [string]$CurrentChatState, [switch]$CheckLive, [string]$FallbackTitle, [switch]$AllowPlainWechatTitle) {
+        [string]$CurrentChatState, [switch]$CheckLive, [switch]$RequireSessionId, [string]$FallbackTitle, [switch]$AllowPlainWechatTitle) {
     if ($FallbackTitle) { $Section = 'contact'; $TargetName = 'Peer@微信' }
     if ($CheckLive -or $Mode -like '*live-*') {
         $SessionPython = 'synthetic'
@@ -565,6 +565,11 @@ foreach ($mode in @('live-match','mention-live-match')) {
         $r.actions -notmatch 'title' -and $r.keys -eq '39:256,39:257,13:256,13:257') (
         'fresh live session proof replaces only title copy, including native mentions')
 }
+$r = Run-Case 'mention-live-match' -RequireSessionId
+Assert-True ($r.result.sent -and $r.actions -notmatch 'title') 'a matching live group ID is enough despite ambiguous titles'
+$r = Run-Case 'live-unavailable' -RequireSessionId
+Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_AMBIGUOUS|*' -and $r.actions -notmatch 'title|input-click' -and
+    -not $r.keys) 'an ambiguous title cannot replace an unavailable live group ID'
 foreach ($state in @('', $hint)) {
     $r = Run-Case 'live-mismatch' -CurrentChatState $state
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'title|input-click' -and

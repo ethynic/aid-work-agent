@@ -8,6 +8,7 @@ param(
     [int]$SessionPid,
     [string]$SessionScope,
     [string]$SessionDigest,
+    [switch]$RequireSessionId,
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
@@ -247,8 +248,16 @@ function Get-WeComCurrentChatState($Main) {
         [WeComWin32]::GetClipboardSequenceNumber() -join '.')
 }
 
+function Test-WeComTextSessionId($Main) {
+    if (Test-WeComLiveSession $Main $SessionPython $SessionPid $SessionScope $SessionDigest) { return $true }
+    if ($RequireSessionId) {
+        Throw-DriverError 'TARGET_AMBIGUOUS' '窗口会话 ID 不可用且标题不能唯一确定目标，未发送'
+    }
+    return $false
+}
+
 function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace, $Phase) {
-    if (Test-WeComLiveSession $Main $SessionPython $SessionPid $SessionScope $SessionDigest) { return $PreviousTitle }
+    if (Test-WeComTextSessionId $Main) { return $PreviousTitle }
     try {
         $actual = Get-WeComCopiedTitle -Hwnd $Main.Hwnd -Section $Section -Point $Point `
             -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
@@ -284,7 +293,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             }
         } catch {}
         if ($ready) {
-            $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+            $sessionMatched = Test-WeComTextSessionId $main
             $title = if ($sessionMatched) { $TargetName } else {
                 Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
                     -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
@@ -313,7 +322,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         if ($null -eq $currentPoint) {
             Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
         }
-        $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
+        $sessionMatched = Test-WeComTextSessionId $main
         $title = if ($sessionMatched) { $TargetName } else {
             Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
         }
