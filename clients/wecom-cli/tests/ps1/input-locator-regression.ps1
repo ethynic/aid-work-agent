@@ -6,6 +6,8 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-DriverMain'},$true)[0]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
 . (Join-Path $DriverDir '_send-points.ps1')
+$session = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-WeComTextSessionId' }, $true)
+. ([scriptblock]::Create($session.Extent.Text))
 $paste = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Send-WeComComposerText' }, $true)
 class SyntheticUnicodeInput {
     static [bool] TypePlainUnicode([IntPtr]$Target,[IntPtr]$Focus,[string]$Value) {
