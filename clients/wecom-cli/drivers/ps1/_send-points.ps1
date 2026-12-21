@@ -636,12 +636,11 @@ function Invoke-WeComLiveSessionProbe($SessionPython, $SessionPid, $SessionScope
 }
 
 function Test-WeComSingleSessionWindow($Main) {
-    # 草稿查询只指向最近打开的会话。排除其他聊天窗口和未关闭的搜索面板。
+    # 草稿查询只指向最近打开的会话。只计聊天窗口，最小化的独立聊天仍有歧义。
     $windows = @(Get-WeComTopLevelWindows -ProcessIds @($Main.Pid) | Where-Object {
-        $_.Visible -and $_.Class -notin @('TitleBarWindow','PerryShadowWnd') -and
-            (($_.W -gt 1 -and $_.H -gt 1) -or [WeComWin32]::IsIconic([IntPtr]$_.Hwnd))
+        $_.Visible -and $_.Class -in @('WeWorkWindow', 'WwStandaloneConversationWnd')
     })
-    return $windows.Count -eq 1 -and $windows[0].Hwnd -eq $Main.Hwnd
+    return $windows.Count -eq 1 -and $windows[0].Class -eq 'WeWorkWindow' -and $windows[0].Hwnd -eq $Main.Hwnd
 }
 
 function Test-WeComLiveSession($Main, [string]$SessionPython, [int]$SessionPid, [string]$SessionScope, [string]$SessionDigest) {

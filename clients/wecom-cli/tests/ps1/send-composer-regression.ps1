@@ -296,11 +296,29 @@ function Get-WeComCachedPoints {
 }
 function Get-WeComWindowInfo { return @{ Hwnd = 101; Pid = 7; Visible = $true; Class = 'WeWorkWindow'; X = [int][WeComWin32]::GeometryChanged; Y = 0; W = 1117; H = 768 } }
 function Test-WeComMainWindow { return $true }
-function Get-WeComTopLevelWindows {
-    Get-WeComWindowInfo
-    if ([WeComWin32]::Mode -eq 'live-other-window' -or
-        ([WeComWin32]::Mode -eq 'live-panel' -and $script:Actions.Contains('live'))) {
-        @{ Hwnd = 202; Visible = $true; Pid = 7; W = 900; H = 650; Class = 'OtherWindow' }
+function Get-WeComTopLevelWindows([uint32[]]$ProcessIds) {
+    $mode = [WeComWin32]::Mode
+    $main = Get-WeComWindowInfo
+    if ($mode -eq 'live-replaced-main') { $main.Hwnd = 303 }
+    $main
+    if ($ProcessIds -notcontains 7 -or $ProcessIds.Count -ne 1) { throw 'expected only the target process' }
+    if ($mode -in @('live-helpers','live-mismatch')) {
+        @{ Hwnd = 201; Visible = $true; Pid = 7; W = 195; H = 32; Class = 'SoPY_Status' }
+        @{ Hwnd = 202; Visible = $true; Pid = 7; W = 316; H = 81; Class = 'DuiMenuWnd' }
+        @{ Hwnd = 203; Visible = $true; Pid = 7; W = 400; H = 194; Class = 'SearchResultWindow2' }
+        @{ Hwnd = 204; Visible = $true; Pid = 7; W = 400; H = 776; Class = 'SearchResultWindow2' }
+        @{ Hwnd = 205; Visible = $true; Pid = 7; W = 320; H = 289; Class = 'UserInfoWindow' }
+        @{ Hwnd = 206; Visible = $true; Pid = 7; W = 900; H = 650; Class = 'OtherWindow' }
+        @{ Hwnd = 207; Visible = $false; Pid = 7; W = 900; H = 650; Class = 'WwStandaloneConversationWnd' }
+    }
+    if ($mode -eq 'live-second-main') {
+        @{ Hwnd = 202; Visible = $true; Pid = 7; W = 900; H = 650; Class = 'WeWorkWindow' }
+    }
+    if ($mode -eq 'live-minimized') {
+        @{ Hwnd = 202; Visible = $true; Pid = 7; X = -32000; Y = -32000; W = 0; H = 0; Class = 'WwStandaloneConversationWnd' }
+    }
+    if ($mode -eq 'live-standalone' -or ($mode -eq 'live-new-chat' -and $script:Actions.Contains('live'))) {
+        @{ Hwnd = 202; Visible = $true; Pid = 7; W = 900; H = 650; Class = 'WwStandaloneConversationWnd' }
     }
 }
 function Invoke-WeComLiveSessionProbe {
@@ -570,16 +588,24 @@ Assert-True ($r.result.sent -and $r.actions -notmatch 'title') 'a matching live 
 $r = Run-Case 'live-unavailable' -RequireSessionId
 Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_AMBIGUOUS|*' -and $r.actions -notmatch 'title|input-click' -and
     -not $r.keys) 'an ambiguous title cannot replace an unavailable live group ID'
+$r = Run-Case 'live-helpers' -RequireSessionId
+Assert-True ($r.result.sent -and $r.actions -eq $expectedActions.Replace('title','live') -and
+    $r.keys -eq '39:256,39:257,13:256,13:257') 'helper windows must not force ambiguous title fallback or skip readback'
 foreach ($state in @('', $hint)) {
     $r = Run-Case 'live-mismatch' -CurrentChatState $state
     Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -notmatch 'title|input-click' -and
         -not $r.keys -and [WeComWin32]::Composer -ceq 'private-existing') 'a different session ID must protect the other draft even with a matching title or hint'
 }
-$r = Run-Case 'live-other-window'
+$r = Run-Case 'live-standalone'
 Assert-True ($r.result.sent -and $r.actions -eq $expectedActions) 'another visible chat window makes the last opened session unreliable'
+foreach ($mode in @('live-minimized','live-second-main','live-replaced-main')) {
+    $r = Run-Case $mode -RequireSessionId
+    Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_AMBIGUOUS|*' -and $r.logs -match 'session_check result=multiple_windows' -and
+        $r.actions -eq 'activate,navigate' -and -not $r.keys) "only the original main window can own the session ID: $mode"
+}
 $r = Run-Case 'live-unavailable'
 Assert-True ($r.result.sent -and $r.actions -eq $expectedActions.Replace('title','live,title')) 'an unreadable ID must still require a fresh copied title'
-$r = Run-Case 'live-panel'
+$r = Run-Case 'live-new-chat'
 Assert-True ($r.result.sent -and $r.actions -eq $expectedActions.Replace('title','live,title')) 'a second window during the probe requires title proof'
 $r = Run-Case 'first-read-change' -CheckLive
 Assert-True ($r.failure -like 'WECOMDRIVE|TARGET_NOT_FOUND|*' -and $r.actions -like '*ctrl-43,live' -and
@@ -903,5 +929,5 @@ foreach ($mode in @('diagnostic-focus-failed', 'diagnostic-log-failed')) {
         Assert-True ($r.logs -match 'composer_copy_end[^;]*seq=12[^;]*focus_sample=unavailable') 'clipboard observations survive a focus sampling failure'
     }
 }
-Write-Output 'PS_SEND_COMPOSER_OK cases=113'
+Write-Output 'PS_SEND_COMPOSER_OK cases=117'
 Test-WeComMentionReadback

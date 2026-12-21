@@ -259,6 +259,7 @@
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
 | 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
+| 20261221-1424 | 企微独立聊天窗口识别 | ✅ 已完成开发 | 按聊天窗口类型判断会话 ID 是否可用，避免输入法和菜单导致误降级。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p72-区分独立聊天与辅助窗口) | [计划](plans/plan-wecom-proxy-event-driven.md#p72-区分独立聊天与辅助窗口) |
 | 20261221-1339 | 企微跨版本优先核对会话 ID | ✅ 已完成开发 | 去掉仅对 8035 启用实时会话核对的限制，保留错目标保护和标题兜底。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p71-按实际读取结果核对会话-id) | [计划](plans/plan-wecom-proxy-event-driven.md#p71-按实际读取结果核对会话-id) |
 | 20261221-1143 | 企微回复计划兼容成员 ID 字符串 | ✅ 已完成开发 | 仅接受对应入站发言人的十进制字符串 ID，保留原发送校验。 | [设计](design/wecom/wecom-proxy-task-contract.md#p70-回复计划成员-id-兼容) | [计划](plans/plan-wecom-proxy-event-driven.md#p70-回复计划成员-id-兼容) |
 | 20261221-1142 | 企微稳定会话按 ID 发送 | ✅ 已完成开发 | 发送时优先确认窗口会话 ID，仅在无法取得时使用唯一名称。 | [设计](design/wecom/wecom-cli-design.md#p69-稳定会话按-id-发送) | [计划](plans/plan-wecom-proxy-event-driven.md#p69-稳定会话按-id-发送) |
