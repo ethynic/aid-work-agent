@@ -20,8 +20,7 @@ export interface SendBaseline {
 }
 
 /** Internal comparison only. Do not pass account or conversation IDs on process command lines. */
-export function sessionProbeArgs(plan: Pick<SendBaseline, 'account' | 'conversationId'>, pid: number, version?: string): string[] {
-  if (version !== '5.0.13.8035') return []
+export function sessionProbeArgs(plan: Pick<SendBaseline, 'account' | 'conversationId'>, pid: number): string[] {
   const python = resolveLocaldbPython()
   if (!python) return []
   const digest = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -79,7 +78,7 @@ export function sendSnapshotQuery(workDir: string, ctx: OpContext, local: Locald
 
 export async function withSendSnapshot<T>(
   current: CurrentAccount, ctx: OpContext, local: LocaldbReadDeps,
-  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string, version: string) => Promise<T>,
+  workPrefix: 'send-baseline' | 'send-verify', fn: (query: SendSnapshotQuery, sourceId: string) => Promise<T>,
   forcedVersion = false, textVerification = false,
 ): Promise<T> {
   checkCancelled(ctx.signal)
@@ -94,7 +93,7 @@ export async function withSendSnapshot<T>(
       state, getState, putState, workPrefix, tolerateSessionFailure: true, combineRequiredDecrypts: textVerification, deps: local },
   )
   try {
-    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId, admission.version)
+    return await fn(sendSnapshotQuery(prepared.work.dir, ctx, local), prepared.sourceId)
   } finally {
     if (!prepared.work.cleanup()) (local.logFn ?? logLocaldbEvent)({ type: 'db_fallback', stage: 'send-verify', reason: 'remove_failed' })
   }

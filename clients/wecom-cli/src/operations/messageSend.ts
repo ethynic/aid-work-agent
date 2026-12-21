@@ -168,7 +168,7 @@ function readCurrentChat(path: string, plan: SendBaseline, pid: number, now: num
 
 async function prepareTextSend(
   query: SendSnapshotQuery, sourceId: string, context: Record<string, unknown>, account: string, target: TargetRefIdentity,
-  pid: number, version: string, mentionIds: string[], resolvedSession?: ResolvedSendSession, bound?: ReturnType<typeof decodeGroupCursor>,
+  pid: number, mentionIds: string[], resolvedSession?: ResolvedSendSession, bound?: ReturnType<typeof decodeGroupCursor>,
 ): Promise<TextSendPreparation> {
   const { self_user_id: sender, self_name: selfName, schema_version: schema } = context
   if (typeof sender !== 'string' || sender !== account || !Number.isSafeInteger(schema) || typeof selfName !== 'string' || !selfName.trim()) {
@@ -206,7 +206,7 @@ async function prepareTextSend(
   const anchor = row?.last_anchor ?? ''
   if (baseline > 0 && !/^[a-f0-9]{64}$/.test(anchor)) throw new Error('missing baseline anchor')
   const plan = { account, conversationId, baseline, anchor, sourceId, schema: schema as number }
-  return { plan, sessionArgs: sessionProbeArgs(plan, pid, version), selfName, mentionMembers, allowPlainWechatTitle }
+  return { plan, sessionArgs: sessionProbeArgs(plan, pid), selfName, mentionMembers, allowPlainWechatTitle }
 }
 
 /** 本地库核验轮询参数（P0：发送后落库延迟未实测，缺省 3 次 × 1s；测试可注入 0 延迟） */
@@ -296,7 +296,7 @@ export function createWecomMessageSendOperation(
                 throw new CodedOperationError('TARGET_REF_STALE', '目标句柄属于另一个账号，请重新搜索')
               }
               const text = await prepareTextSend(sendSnapshotQuery(snapshot.workDir, opCtx, sessionLocal), snapshot.sourceId,
-                snapshot.context, session.account, target, snapshot.windowPid, snapshot.windowVersion, mentionIds, session)
+                snapshot.context, session.account, target, snapshot.windowPid, mentionIds, session)
               if (snapshot.context.unique_title !== true) {
                 if (!text.sessionArgs.length) {
                   throw new CodedOperationError('TARGET_AMBIGUOUS', '无法读取窗口会话 ID 且标题不能唯一确定目标，未发送', 'none')
@@ -421,9 +421,9 @@ export function createWecomMessageSendOperation(
           const planLocaldb = async (): Promise<TextSendPreparation> => {
             const current = await (local.probeAccountFn ?? probeCurrentAccount)(opCtx)
             checkCancelled(opCtx.signal)
-            return withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId, version) => {
+            return withSendSnapshot(current, opCtx, local, 'send-baseline', async (query, sourceId) => {
               const context = await query(['--task', 'context', '--account', current.account])
-              return prepareTextSend(query, sourceId, context, current.account, target, current.windowPid, version, mentionIds, deps.resolvedSession, bound)
+              return prepareTextSend(query, sourceId, context, current.account, target, current.windowPid, mentionIds, deps.resolvedSession, bound)
             }, deps.resolvedSession !== undefined)
           }
 

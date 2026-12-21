@@ -122,8 +122,8 @@ export function createWecomConfigCalibrateOperation(
         const selfName = await (deps.verifyIdentityFn ?? defaultVerifyIdentity)(current, opCtx)
         const dir = (deps.prepareArtifactDirFn ?? defaultPrepareArtifactDir)()
         if (!dir) throw new CodedOperationError('INTERNAL_ERROR', '无法定位标定记录目录', 'none')
-        const { account, windowPid, windowVersion } = current
-        const probe = sessionProbeArgs({ account, conversationId: `S:${account}_${account}` }, windowPid, windowVersion)
+        const { account, windowPid } = current
+        const probe = sessionProbeArgs({ account, conversationId: `S:${account}_${account}` }, windowPid)
         const raw = await (deps.runDriverFn ?? runPowerShellDriver)({
           script: CALIBRATE_DRIVER_PATH,
           args: ['-SelfName', selfName, '-ArtifactDir', dir, '-ReuseCache',
