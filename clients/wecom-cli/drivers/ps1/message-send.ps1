@@ -4,10 +4,8 @@ param(
     [string]$Subtitle = '',
     [string]$Section = '',
     [switch]$AllowPlainWechatTitle,
-    [string]$SessionPython,
-    [int]$SessionPid,
-    [string]$SessionScope,
-    [string]$SessionDigest,
+    [Parameter(Mandatory)][int]$SessionPid,
+    [switch]$StableGroup,
     [Parameter(Mandatory)][string]$Text,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir,
@@ -247,8 +245,13 @@ function Get-WeComCurrentChatState($Main) {
         [WeComWin32]::GetClipboardSequenceNumber() -join '.')
 }
 
+function Get-WeComTextTitleKey([string]$Title) {
+    # Keep the same edge-space rules as the cross-type uniqueness check in prepare_send.
+    if ($StableGroup -and $Section -eq 'group') { return $Title.Trim([char[]]@(0x20, 0x3000)) }
+    return $Title
+}
+
 function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace, $Phase) {
-    if (Test-WeComLiveSession $Main $SessionPython $SessionPid $SessionScope $SessionDigest) { return $PreviousTitle }
     try {
         $actual = Get-WeComCopiedTitle -Hwnd $Main.Hwnd -Section $Section -Point $Point `
             -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
@@ -256,8 +259,9 @@ function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace,
         Write-WeComTextSendTrace $Clock ($Phase + '_title_unconfirmed') $Trace -WithFocus
         Throw-DriverError 'UI_CHANGED' '无法复核原会话标题，未按 Enter'
     }
-    # 首次依靠 ID 时还没有真实标题。首次复制按目标规则核对，后续复制必须与之完全相等。
-    $same = if ($PreviousTitle) { $actual -ceq $PreviousTitle } else {
+    # 稳定群每次都按唯一标题核对，其他目标的后续复制还须与首次复制一致。
+    $actual = Get-WeComTextTitleKey $actual
+    $same = if ($PreviousTitle -and -not $StableGroup) { $actual -ceq $PreviousTitle } else {
         Test-WeComSendTitleMatch -Title $actual -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle
     }
     if (-not $same) {
@@ -269,6 +273,7 @@ function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace,
 
 Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $TargetName = Get-WeComTextTitleKey $TargetName
     $navigation = 'search'
     if ($CurrentChatState) { $originalFront = [WeComWin32]::GetForegroundWindow() }
     $mainHwnd = Resolve-WeComMainWindow
@@ -284,15 +289,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             }
         } catch {}
         if ($ready) {
-            $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
-            $title = if ($sessionMatched) { $TargetName } else {
-                Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
-                    -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
-            }
+            if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
+            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+                -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
             if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd -or
                     -not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
                 Throw-DriverError 'UI_CHANGED' '当前会话标题核对期间窗口变化，未输入或发送消息'
             }
+            $title = Get-WeComTextTitleKey $title
             $navigation = if ([string]::Equals($title, $TargetName, [StringComparison]::Ordinal)) { 'reused' } else { 'mismatch' }
         }
     }
@@ -313,15 +317,14 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         if ($null -eq $currentPoint) {
             Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
         }
-        $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
-        $title = if ($sessionMatched) { $TargetName } else {
-            Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
-        }
+        if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
+        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+        $title = Get-WeComTextTitleKey $title
     }
     if ($CurrentChatState) {
         try { Write-DriverLog "current_chat path=$navigation elapsed_ms=$($sw.ElapsedMilliseconds)" } catch {}
     }
-    if (-not $sessionMatched -and -not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
+    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         Write-WeComTextSendTrace $sw 'title_mismatch'
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
@@ -332,7 +335,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         }
         Throw-DriverError 'TARGET_NOT_FOUND' '搜索默认会话标题与目标不一致，未输入或发送消息'
     }
-    $copiedTitle = if (-not $sessionMatched) { $title }
+    $copiedTitle = $title
     Add-Type -AssemblyName System.Windows.Forms
     Initialize-WeComForegroundInput
     $dpi = [WeComWin32]::GetDpiForWindow([IntPtr]$mainHwnd)

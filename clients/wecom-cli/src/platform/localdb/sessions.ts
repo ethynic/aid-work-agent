@@ -284,7 +284,6 @@ export async function readSessionDay(
 type PrepareSessionSend = (metadata: Record<string, unknown>, snapshot: {
   workDir: string
   windowPid: number
-  windowVersion: string
   sourceId: string
   context: Record<string, unknown>
   baseline?: unknown
@@ -601,7 +600,8 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
     const readPage = async () => {
       const raw = await runPy(['sessions', '--workdir', work.dir, '--account', current.account], {
         signal: ctx.signal, stdin: JSON.stringify({ targets, state: previous?.state, limit: args.attachment ? 1 : limit,
-          metadata_only: args.metadataOnly, attachment: args.attachment, account_dir: current.dataDir.dir,
+          metadata_only: args.metadataOnly, prepare_send: preparedSend || undefined,
+          attachment: args.attachment, account_dir: current.dataDir.dir,
           include_recent_context: args.include_recent_context }),
       })
       checkCancelled(ctx.signal)
@@ -731,7 +731,7 @@ export async function readBusinessSessions(args: SessionReadArgs, ctx: OpContext
       limit = Math.max(1, Math.floor(limit / 2))
     }
     if (prepareSend) await prepareSend(outcome.data!, { workDir: work.dir, windowPid: current.windowPid,
-      windowVersion: admission.version, sourceId, context, baseline, assertFresh })
+      sourceId, context, baseline, assertFresh })
     await assertFresh(ctx)
     if (prepared.changeToken && prepared.changeToken === messageRevision(current)) {
       Object.assign(outcome.data!.monitor_batch as object, { change_token: prepared.changeToken })

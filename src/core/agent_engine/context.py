@@ -83,26 +83,43 @@ def reorder_history(history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             # user，被清洗丢弃且污染对话语义。直接跳过。
             continue
         else:
-            # user 消息（含未知角色兜底），跳过空 content
+            # user 消息（含未知角色兜底），跳过空 content。
+            # wire_group：DB 重建时从上一轮 user 消息 metadata 重放的实发形态
+            # （时间戳前缀/prompt_augmentations/附件注入，2026-12-21 前缀缓存
+            # 失配修复）。实发路径这些消息在 reorder 之后追加、不经过本函数，
+            # 重放路径必须原样保留（含连续 user），标记在本函数出口统一剥离。
             if content:
-                messages.append({"role": "user", "content": content})
+                entry = {"role": "user", "content": content}
+                if msg.get("wire_group"):
+                    entry["wire_group"] = True
+                messages.append(entry)
 
     # P0-3 兜底：清洗连续 user（保留最新一条），防御历史脏数据 / 极端 race。
     # 连续 user 会导致 LLM API 行为异常（多数提供商把第二条 user 视作新轮次输入，
     # 历史 assistant 上下文失效）。此处丢弃较早的，仅保留最新 user。
+    # wire_group 豁免：实发 prompt 本就允许连续 user（user 消息后跟 prompt_
+    # augmentations 注入消息，见 context_assembler），重建重放组任一侧带标记
+    # 时保留整组，保证重建序列与实发逐字节一致（2026-12-21 前缀缓存失配修复）。
     cleaned: List[Dict[str, Any]] = []
     prev_role: Optional[str] = None
+    prev_marked = False
     dropped_user_count = 0
     dropped_users: List[Dict[str, Any]] = []  # 诊断：记录被丢弃的 user 消息
     for msg in messages:
         role = msg.get("role")
-        if role == "user" and prev_role == "user":
+        marked = bool(msg.get("wire_group"))
+        if role == "user" and prev_role == "user" and not marked and not prev_marked:
             # 前一条 user 已 append，弹出它（丢弃较早的），保留当前最新一条
             dropped = cleaned.pop()
             dropped_user_count += 1
             dropped_users.append(dropped)
         cleaned.append(msg)
         prev_role = role
+        prev_marked = bool(cleaned[-1].get("wire_group"))
+    # 出口剥离 wire_group 标记：LLM 载荷与指纹 chain 只应包含实发字段
+    if any(msg.get("wire_group") for msg in cleaned):
+        cleaned = [{k: v for k, v in msg.items() if k != "wire_group"}
+                   for msg in cleaned]
     if dropped_user_count > 0:
         # 诊断：输出被丢弃的 user 内容 + 完整序列概览，定位"连续 user"来源
         # 可能来源：① 上一轮 agent 返回空响应 -> assistant 空内容被跳过

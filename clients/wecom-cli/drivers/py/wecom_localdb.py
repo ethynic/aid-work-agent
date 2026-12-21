@@ -1955,7 +1955,12 @@ def _find_conversation_id_column(conn, table, columns):
     return None
 
 
-def _resolve_conversation_table(conn, name):
+def _name_match_column(column, group_title):
+    # Only stable group send fallback ignores ASCII and ideographic spaces at either end.
+    return "trim(%s, ' \u3000')" % _qi(column) if group_title else _qi(column)
+
+
+def _resolve_conversation_table(conn, name, *, group_title=False):
     """R: 群名 → conversation_table 精确匹配。name 无唯一索引（P0）：多候选全返回由调用方
     判 ambiguous。列名无法确认 → ('schema-unknown', [])。"""
     columns = _table_columns(conn, 'conversation_table')
@@ -1965,7 +1970,7 @@ def _resolve_conversation_table(conn, name):
     if id_col is None:
         return 'schema-unknown', []
     rows = conn.execute('SELECT %s, %s FROM conversation_table NOT INDEXED WHERE %s = ?'
-                        % (_qi(id_col), _qi('name'), _qi('name')), (name,)).fetchall()
+                        % (_qi(id_col), _qi('name'), _name_match_column('name', group_title)), (name,)).fetchall()
     candidates = [{'source': 'conversation_table', 'conversation_id': str(r[0]), 'name': r[1],
                    'matched_column': 'name'} for r in rows]
     return 'ok', candidates
@@ -1981,7 +1986,7 @@ def _corp_identifier(value):
     return None
 
 
-def _resolve_user_table(conn, name, account=None, external_only=False):
+def _resolve_user_table(conn, name, account=None, external_only=False, *, group_title=False):
     """人名 → user_table 精确匹配（name/别名/备注列运行时交集）。候选附 user_id（P0 实证
     列 id=消息 sender_id 域）；conversation_id 仅在表内有字面 conversation_id 列时给出，
     否则置 null——单聊会话 id（S:<from>_<to>）需结合本人账号组合，py 侧无法单独决定方向，
@@ -2012,8 +2017,8 @@ def _resolve_user_table(conn, name, account=None, external_only=False):
             select_cols.extend([_qi('corp_id'),
                                 'EXISTS (SELECT 1 FROM external_user_relation_v3 AS er NOT INDEXED '
                                 'WHERE er.user_id = user_table.id)'])
-        rows = conn.execute('SELECT %s FROM user_table NOT INDEXED WHERE %s = ?' % (', '.join(select_cols), _qi(col)),
-                            (name,)).fetchall()
+        rows = conn.execute('SELECT %s FROM user_table NOT INDEXED WHERE %s = ?'
+                            % (', '.join(select_cols), _name_match_column(col, group_title)), (name,)).fetchall()
         for r in rows:
             if r[0] in seen:
                 continue  # 同一行命中多个名字列只出一个候选（按行去重）
@@ -2061,7 +2066,7 @@ def _query_context(workdir, conn, account):
 
 
 def _query_resolve(workdir, name, account=None, external_only=False, *, known_conversations=None,
-                   with_peer_platform=False):
+                   with_peer_platform=False, group_title=False):
     """resolve 任务：群名经 session 库、人名经 user 库。对应 .dec.db 缺失 → 该来源标
     unavailable（不报错）；零候选 → ambiguous=false 空列表；多候选 → ambiguous=true 全返回。
     message 解密库在位仍为 workdir 契约（缺失已在 cmd_query 报 DB_UNREADABLE）。
@@ -2069,6 +2074,8 @@ def _query_resolve(workdir, name, account=None, external_only=False, *, known_co
     批量调用可复用同一快照中已查出的会话 ID。"""
     candidates = []
     sources = {}
+    if group_title:
+        name = name.strip(' \u3000')
     resolvers = [('user_table', 'user', _resolve_user_table)] if external_only else [
         ('conversation_table', 'session', _resolve_conversation_table),
         ('user_table', 'user', _resolve_user_table)]
@@ -2080,7 +2087,7 @@ def _query_resolve(workdir, name, account=None, external_only=False, *, known_co
         conn = _open_ro(db_path)
         try:
             status, found = (resolver(conn, name, account, True) if external_only
-                             else resolver(conn, name))
+                             else resolver(conn, name, group_title=group_title))
         finally:
             conn.close()
         sources[source] = status
@@ -2584,7 +2591,7 @@ def _monitor_batch(conn, cols, workdir, account, request, known):
 
 def cmd_sessions(workdir, account, request):
     """One bounded DB snapshot read. Cursor state belongs to the caller, never watch state."""
-    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'account_dir',
+    if (not isinstance(request, dict) or set(request) - {'targets', 'state', 'limit', 'metadata_only', 'prepare_send', 'account_dir',
                                                           'attachment', 'include_recent_context', 'monitor_batch', 'priority_candidates'}
             or ('priority_candidates' in request and 'monitor_batch' not in request)
             or type(request.get('limit', 50)) is not int or not 1 <= request.get('limit', 50) <= 50):
@@ -2811,13 +2818,19 @@ def cmd_sessions(workdir, account, request):
             for detail in details:
                 if not detail['name']:
                     continue
-                resolved = _query_resolve(workdir, detail['name'], account, known_conversations=known)
+                group_title = ('send_context' in output and request.get('prepare_send') is True
+                               and detail['kind'] == 'group')
+                resolved = _query_resolve(workdir, detail['name'], account, known_conversations=known,
+                                          group_title=group_title)
                 found = resolved.get('candidates', [])
                 if 'send_context' in output:
                     # Before filtering by type, even a namesake without history rules out title-only reuse.
                     output['send_context']['unique_title'] = (
                         resolved.get('sources') == {'user_table': 'ok', 'conversation_table': 'ok'}
                         and {r.get('conversation_id') for r in found} == {detail['conversation_id']})
+                    # The send operation requires unique_title before invoking any UI driver.
+                    if request.get('prepare_send') is True:
+                        continue
                 if detail['kind'] == 'group':
                     found = [r for r in found if r.get('source') == 'conversation_table']
                 else:

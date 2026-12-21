@@ -1,6 +1,7 @@
 """Durable preparation and serial delivery of automatic replies."""
 
 import json
+import re
 from collections.abc import Mapping
 
 from jsonschema import ValidationError, validate
@@ -62,7 +63,10 @@ def signed_send_contract(device):
     tool = signed_agent_definition(definition)
     if tool is None or 'mentions' not in tool['inputSchema'].get('properties', {}):
         return '', definition['inputSchema']
-    return '\n\n企业微信插件对回复文本和提及的说明：\n' + tool['description'], definition['inputSchema']
+    guidance = ('\n\n企业微信插件对回复文本和提及的说明：\n' + tool['description']
+                + '\n群聊需要提及时使用 "mentions":[{"user_id":"发言人的十进制 sender_id"}]，'
+                '保留原始 ID 字符串，不使用姓名、数字或字符串数组。无需提及时填 []。')
+    return guidance, definition['inputSchema']
 
 
 def _scope(batch):
@@ -119,9 +123,20 @@ def _plan(end, batch):
             raise ValueError('unexpected reply fields')
         ids, body, mentions = reply.get('message_ids'), reply.get('text'), reply.get('mentions', [])
         if (not isinstance(ids, list) or not ids or any(type(item) is not int or item not in inbound for item in ids)
-                or not isinstance(body, str) or not body.strip() or not isinstance(mentions, list)
-                or any(not isinstance(item, dict) or not isinstance(item.get('user_id'), str)
-                       or item['user_id'] not in members for item in mentions)):
+                or not isinstance(body, str) or not body.strip() or not isinstance(mentions, list)):
+            raise ValueError('invalid reply scope')
+        # Some plans return bare sender IDs. Only the sender of a covered message is unambiguous.
+        if any(isinstance(item, str) for item in mentions):
+            senders = {inbound[i].get('sender_id') for i in ids}
+            me = batch['input_snapshot'].get('self_user_id') or batch.get('self_user_id')
+            for item in mentions:
+                if isinstance(item, str) and (item not in senders or item == me
+                                              or not re.fullmatch(r'[1-9][0-9]{0,19}', item) or int(item) >= 2**64):
+                    raise ValueError('invalid reply scope')
+            mentions = [{'user_id': item} if isinstance(item, str) else item for item in mentions]
+            reply = {**reply, 'mentions': mentions}
+        if any(not isinstance(item, dict) or not isinstance(item.get('user_id'), str)
+               or item['user_id'] not in members for item in mentions):
             raise ValueError('invalid reply scope')
         if schema:
             _arguments(batch['session'], reply, schema, validator=validator)

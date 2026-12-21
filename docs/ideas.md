@@ -24,6 +24,7 @@
 | 20261113-1600 | 测试套件提速（Runtime/CLI/BOSS TS 三包） | 🔧 部分完成（整改完成待 CR） | 挂死 2 文件修复、5 项确定性红+2 项摇摆闭环、boss 全量 14s 全绿、去强制重建；余项留档。 | — | [计划](plans/plan-test-suite-speedup.md) |
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
 | 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
+| 20261221-1130 | 实发形态重放修复跨轮前缀缓存失配 | 🔧 已完成开发（待部署验证） | 2026-12-21 指纹插桩定位实锤：时间戳前缀（48 字符）+ prompt_augmentations 不落库致每轮重建前缀失配（企微代理会话轮首 71~91%，叠加服务端 0% 命中单笔 13~16 积分）；wire 形态存主 user 消息 metadata + 重建重放 + P0-3 标记豁免，27 单测绿。 | [排查手册 §7](incidents/llm-prefix-cache-mismatch-credit-investigation-20261217.md) | — |
 
 ## 系统功能
 

@@ -10,7 +10,6 @@
  * ref 正常发送 / probe 身份失败按自身错误码透传不静默 / 标题核对先于清草稿。
  */
 import test from 'node:test'
-import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { channel } from 'node:diagnostics_channel'
@@ -140,6 +139,7 @@ for (const [setup, plainAllowed] of [
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args[args.indexOf('-TargetName') + 1], 'Peer@微信')
       assert.equal(args.includes('-AllowPlainWechatTitle'), plainAllowed)
+      assert.equal(args.includes('-StableGroup'), false, 'contacts keep exact title rules')
       assert.equal(args.includes('-CurrentChatState'), false, 'special WeChat targets keep normal navigation')
       const receipt = await loadSendReceipt(f.artifactRoot, r.data.receipt_id as string, crypto)
       assert.ok(receipt)
@@ -208,7 +208,7 @@ test('按名称发送先由本地库唯一解析，驱动只调用一次且收�
     assert.equal(args[args.indexOf('-SelfName') + 1], 'Self')
     assert.ok(!args.includes('-SkipVerify'))
     assert.ok(!args.includes('-AllowPlainWechatTitle'))
-    assert.equal(args.includes('-SessionDigest'), false, 'unsupported process versions must retain title checks')
+    assert.ok(!args.includes('-SessionDigest'), 'a process query must not replace the window title')
     assert.equal(resolves, 2, '未标记目标沿用原来的名称解析与基线，不增加查库')
   } finally { f.close() }
 })
@@ -983,8 +983,7 @@ for (const stage of ['append-mention', 'append-wrong-mention', 'append-plain-gro
       const args = driverArgs(mock.calls[0]!)
       assert.equal(args.includes('-CurrentChatState'), false, 'native mentions must navigate')
       assert.equal(args[args.indexOf('-SessionPid') + 1], '4242')
-      assert.equal(args[args.indexOf('-SessionScope') + 1], createHash('sha256').update(SELF).digest('hex'))
-      assert.equal(args[args.indexOf('-SessionDigest') + 1], createHash('sha256').update('R:project').digest('hex'))
+      assert.ok(!args.includes('-SessionDigest'), 'mentions require the window title too')
       assert.equal(args.includes('R:project'), false, 'use the stable target without passing its raw ID')
       assert.deepEqual(JSON.parse(Buffer.from(args[args.indexOf('-MentionMembersBase64') + 1]!, 'base64').toString()),
         [{ user_id: PEER, name: 'Peer' }])
@@ -1053,11 +1052,30 @@ test('mention requests to a private chat or unobserved member never run the driv
   } finally { f.close() }
 })
 
+test('a uniquely renamed group remains addressable by stable ID for mentions', windows, async () => {
+  const f = await fixture('mention-renamed', '5.0.13.8023')
+  try {
+    const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }],
+      onSend: () => execFileSync(python, [helper, f.base, 'append-mention'], { windowsHide: true }) }
+    const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
+      createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
+      verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
+      artifactDirFn: () => f.artifactRoot, localdb: f.deps, mentionPythonFn: () => python,
+      localdbVerifyPoll: { attempts: 1 } })
+    const result = await op.execute({ session: sessionLocator(SELF, 'R:project'),
+      text: 'mail person@example.invalid', mentions: [{ user_id: PEER }] }, silentCtx())
+    assert.equal(result.code, 'OK', result.message)
+    const args = mock.calls[0]!.args!
+    assert.ok(args.includes('-StableGroup'))
+    assert.ok(!args.includes('-SessionDigest'))
+  } finally { f.close() }
+})
+
 for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] as const) {
   test('a stable mention target cannot authorize edits through an ambiguous UI title: ' + setup, windows, async () => {
     const f = await fixture(setup)
     try {
-      const mock: DriverMock = { calls: [], stages: [{ ...SKIP_OK }] }
+      const mock: DriverMock = { calls: [], stages: [] }
       const op = createWecomMessageSendOperation({ runDriverFn: makeRunDriver(mock),
         createRefFn: (name, type, subtitle) => createTargetRef(name, type, subtitle, { keyDir: f.stateDir, account: SELF }),
         verifyRefFn: ref => verifyTargetRef(ref, { keyDir: f.stateDir }),
@@ -1066,17 +1084,14 @@ for (const setup of ['mention-same-group-title', 'mention-same-contact-title'] a
       const session = sessionLocator(SELF, 'R:project')
       const text = 'mail person@example.invalid'
       const mentioned = await op.execute({ session, text, mentions: [{ user_id: PEER }] }, silentCtx())
-      assert.equal(mock.calls.length, 0, 'the default search result has an ambiguous title and may contain an unrelated draft')
       assert.equal(mentioned.code, 'TARGET_AMBIGUOUS')
       assert.equal(mentioned.effect, 'none')
       assert.equal(mentioned.data.receipt_id, undefined)
 
-      mock.onSend = () => execFileSync(python, [helper, f.base, 'append-plain-group'], { windowsHide: true })
       const plain = await op.execute({ session, text, mentions: [] }, silentCtx())
-      const groupTitleAlreadyAmbiguous = setup === 'mention-same-group-title'
-      assert.equal(plain.code, groupTitleAlreadyAmbiguous ? 'TARGET_AMBIGUOUS' : 'OK', plain.message)
-      assert.equal(mock.calls.length, groupTitleAlreadyAmbiguous ? 0 : 1,
-        'the stable plain-text path retains its existing same-group ambiguity check and cross-type behavior')
+      assert.equal(plain.code, 'TARGET_AMBIGUOUS', plain.message)
+      assert.equal(plain.effect, 'none')
+      assert.deepEqual(mock.calls, [], 'both ambiguous text and mentions must be rejected before UI work')
     } finally { f.close() }
   })
 }
