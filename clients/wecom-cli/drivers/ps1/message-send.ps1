@@ -253,7 +253,7 @@ function Get-WeComTextTitleKey([string]$Title) {
 
 function Confirm-WeComTextSession($Main, $Point, $PreviousTitle, $Clock, $Trace, $Phase) {
     try {
-        $actual = Get-WeComCopiedTitle -Hwnd $Main.Hwnd -Section $Section -Point $Point `
+        $actual = Get-WeComCopiedTitle -Hwnd $Main.Hwnd -Section $Section -Point $Point -ForSend `
             -SelfConversation:$SelfConversation -RequireForeground -RetryUnconfirmed
     } catch {
         Write-WeComTextSendTrace $Clock ($Phase + '_title_unconfirmed') $Trace -WithFocus
@@ -290,7 +290,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
         } catch {}
         if ($ready) {
             if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
-            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint `
+            $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -ForSend `
                 -SelfConversation:$SelfConversation -RequireForeground -CurrentChatState $CurrentChatState
             if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$mainHwnd -or
                     -not (Test-WeComSearchWindowUnchanged $main (Get-WeComWindowInfo ([IntPtr]$mainHwnd)))) {
@@ -318,7 +318,7 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
             Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
         }
         if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
-        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -SelfConversation:$SelfConversation -RetryUnconfirmed
+        $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -ForSend -SelfConversation:$SelfConversation -RetryUnconfirmed
         $title = Get-WeComTextTitleKey $title
     }
     if ($CurrentChatState) {

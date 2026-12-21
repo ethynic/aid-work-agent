@@ -43,7 +43,7 @@ public static class WeComSearchFocusWin32 {
  public static bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info) {
   if (thread == 0) {
    info.hwndActive = (IntPtr)101;
-   info.hwndFocus = TitleClipboard.Mode == "retained-focus-before" ? (IntPtr)404 : (IntPtr)101;
+   info.hwndFocus = TitleClipboard.Mode == "retained-focus-before" ? (IntPtr)404 : (IntPtr)WeComForegroundInput.Focus;
    return true;
   }
   if (thread != 1 || info.cbSize != Marshal.SizeOf(typeof(GUITHREADINFO))) throw new ArgumentException();
@@ -91,6 +91,7 @@ public static class TitleClipboard {
     return "invalidated-title";
    }
    if (Mode == "phased-busy" && PerCopyReads == 2) throw new InvalidOperationException();
+   if (Mode == "phased-empty" && PerCopyReads == 2) return "";
    if (Mode == "phased-focus-late") WeComWin32.Foreground = 404;
    if (Mode == "phased-dpi-late") WeComWin32.Dpi = 192;
    if (Mode == "phased-expired") Elapsed += 1501;
@@ -160,6 +161,8 @@ function Send-WeComClick { param($Hwnd, $ScreenX, $ScreenY)
     } else { throw 'unexpected click location' }
 }
 function Get-WeComTitleEditWindow { param($Hwnd, $ScreenX, $ScreenY)
+    if ([TitleClipboard]::Mode -eq 'phased-editor-replaced' -and [TitleClipboard]::Reads -ge 2) { return [IntPtr]505 }
+    if ([TitleClipboard]::Mode -eq 'phased-editor-closed' -and [TitleClipboard]::Reads -gt 0) { return [IntPtr]::Zero }
     if ($script:ClickOrder[-1] -eq 'input' -and $script:TitleClicks -gt 0) { return [IntPtr]::Zero }
     if ($script:TitleClicks -eq 0) {
         if ($script:ClickOrder.Count -ne 1) { throw 'must click the input before waiting for the old editor to close' }
@@ -169,7 +172,8 @@ function Get-WeComTitleEditWindow { param($Hwnd, $ScreenX, $ScreenY)
         $script:OpenObservations++
         if ([WeComForegroundInput]::Closed) { return [IntPtr]::Zero }
         if (-not $script:NoEditor -and $script:OpenObservations -ge 3) {
-            [WeComForegroundInput]::Focus = if ([TitleClipboard]::Mode -eq 'unrelated-child') { 999 } else { 303 }
+            [WeComForegroundInput]::Focus = if ([TitleClipboard]::Mode -eq 'unrelated-child' -or
+                ([TitleClipboard]::Mode -eq 'phased-editor-focus' -and [TitleClipboard]::Reads -ge 2)) { 999 } else { 303 }
             return [IntPtr]303
         }
     }
@@ -277,7 +281,7 @@ function Write-DriverLog { param($Message)
         [WeComWin32]::Foreground = 404
     }
     if ([TitleClipboard]::Mode -eq 'phased-before' -and $Message -match '^title_copy phase=copy_read_begin ' -and
-        [WeComWin32]::Sequence -eq 10 + 12 * $script:Chords - 2) {
+        [WeComWin32]::Sequence -eq 10 + 12 * $script:TitleClicks - 2) {
         [WeComWin32]::Sequence += 2
     }
     if ([TitleClipboard]::Mode -like '*-before-read' -and $Message -match '^title_copy phase=copy_read_begin .* copy_attempt=1\b') {
@@ -291,7 +295,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     [string]$ArtifactDir, [switch]$CaptureFails, [switch]$RetryCopy, [switch]$ForegroundDenied, [switch]$FocusLostBeforeCopy,
     [switch]$SelfConversation, [switch]$Calibration, [switch]$RequireForeground,
     [switch]$LoseForegroundOnTitleClick, [switch]$LoseForegroundBeforeCopy, [string]$ClipboardMode,
-    [switch]$DropAttachedCopy, [switch]$AllowRetry, [string]$CurrentChatState) {
+    [switch]$DropAttachedCopy, [switch]$AllowRetry, [string]$CurrentChatState, [switch]$ForSend) {
     [WeComWin32]::Sequence = 10; [WeComWin32]::Owner = 404; [WeComWin32]::Text = 'old-rich-data'
     [WeComWin32]::Foreground = 101
     [WeComForegroundInput]::Focus = 101
@@ -324,7 +328,7 @@ function Run-Case([bool]$RemoteTakeover, [bool]$NoCopy, [string]$Section = 'cont
     $point = if ($CachePath) { Get-WeComCachedPoints -Hwnd 101 }
         else { @{ x = 440; y = 38; divider_x = 400; input_x = 620; input_y = $InputY; source = 'glm' } }
     try { $title = Get-WeComCopiedTitle -Hwnd 101 -Section $Section -Point $point -RetryUnconfirmed:($RetryCopy -or $AllowRetry) `
-            -SelfConversation:$SelfConversation -Calibration:$Calibration -CalibrationName $(if ($Calibration) { 'Peer' }) -RequireForeground:$RequireForeground -CurrentChatState $CurrentChatState }
+            -SelfConversation:$SelfConversation -Calibration:$Calibration -CalibrationName $(if ($Calibration) { 'Peer' }) -RequireForeground:$RequireForeground -CurrentChatState $CurrentChatState -ForSend:$ForSend }
     catch { $failure = $_.Exception.Message }
     return @{ title = $title; failure = $failure; logs = @($script:Logs);
         text = [WeComWin32]::Text; reads = [TitleClipboard]::Reads;
@@ -658,4 +662,31 @@ $r = Run-Case $false $false 'group' -InputY 560
 Assert-True ($r.failure -eq '' -and $r.title -ceq 'Peer' -and $r.order -ceq 'input,group-title,chord-41,chord-43') 'title proof must work with a raised composer below the midpoint'
 $r = Run-Case $false $false 'group' -InputY 400
 Assert-True ($r.failure -like '*input_point_invalid*' -and $r.order -eq '' -and $r.chords -eq 0) 'a point at the midpoint of the window must not be clicked'
-Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=88'
+# A send has a known target and must validate the recovered title at its original call site.
+foreach ($section in 'contact','group') {
+    foreach ($path in 'search','reuse','single') {
+        foreach ($mode in 'phased-before','phased-during','phased-empty','phased-busy') {
+            $r = Run-Case $false $false $section -ForSend -ClipboardMode $mode -AllowRetry:($path -eq 'search') `
+                -RequireForeground:($path -eq 'reuse') -CurrentChatState $(if ($path -eq 'reuse') { '7.101.0.0.1000.800.96.934.10' })
+            $expectedChords = if ($section -eq 'group') { 2 } else { 1 }
+            Assert-True (-not $r.failure -and $r.title -ceq 'Peer' -and $r.titleClicks -eq 1 -and
+                $r.chords -eq $expectedChords -and ($r.logs -join ';') -match 'copy_read_generation_changed.*copy_recovered[^;]*copy_attempt=1') (
+                "only the new stable generation may confirm the send without another copy ($section, $path, $mode): $($r.failure)")
+        }
+    }
+}
+foreach ($mode in 'phased-continuous','phased-foreign','phased-expired','phased-focus','phased-focus-late',
+        'phased-dpi-late','phased-editor-closed','phased-editor-replaced','phased-editor-focus') {
+    $r = Run-Case $false $false 'group' -ForSend -ClipboardMode $mode
+    [WeComWin32]::Dpi = 96
+    $code = if ($mode -in 'phased-continuous','phased-foreign','phased-expired') { 'clipboard_changed' } else { 'window_changed' }
+    Assert-True ($null -eq $r.title -and $r.failure -like "*$code*" -and $r.chords -eq 2 -and $r.reads -le 2) (
+        "a lost editor, owner, window, deadline or second changed generation must invalidate the sample ($mode): $($r.failure)")
+}
+foreach ($section in 'contact','group') {
+    $r = Run-Case $false $false $section -ForSend -ClipboardMode phased-wrong
+    Assert-True ($r.title -ceq 'peer' -and $r.reads -eq 2 -and
+        -not (Test-WeComSendTitleMatch -Title $r.title -Expected 'Peer' -Section $section)) (
+        'a stable new sample must still expose the actual wrong title to the send guard')
+}
+Write-Output 'PS_TITLE_COPY_DIAGNOSTICS_OK cases=123'

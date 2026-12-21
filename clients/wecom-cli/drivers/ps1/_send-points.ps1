@@ -383,8 +383,18 @@ function Save-WeComCopyFailure([IntPtr]$Hwnd, $Main, $Point, [int]$Dpi, [int]$Sc
     }
 }
 
+function Test-WeComTitleCopyFocus([IntPtr]$Hwnd, [IntPtr]$CopyHwnd, [int]$ScreenX, [int]$ScreenY) {
+    if ($CopyHwnd -ne $Hwnd -and (Get-WeComTitleEditWindow $Hwnd $ScreenX $ScreenY) -ne $CopyHwnd) { return $false }
+    Initialize-WeComSearchFocusWin32
+    $info = New-Object WeComSearchFocusWin32+GUITHREADINFO
+    $info.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type][WeComSearchFocusWin32+GUITHREADINFO])
+    return ([WeComSearchFocusWin32]::GetGUIThreadInfo(0, [ref]$info) -and
+        $info.hwndActive -eq $Hwnd -and $info.hwndFocus -eq $CopyHwnd)
+}
+
 function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$Calibration,
-    [string]$CalibrationName, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, [string]$CurrentChatState) {
+    [string]$CalibrationName, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground,
+    [string]$CurrentChatState, [switch]$ForSend) {
     # 只接受本次企微复制的新序号、企微所有者及非空标题；旧剪贴板内容不参与核对。
     Add-Type -AssemblyName System.Windows.Forms
     $main = Get-WeComWindowInfo ([IntPtr]$Hwnd)
@@ -528,7 +538,8 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                     $copySeq = $seq
                 }
                 if (-not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
-                        (($RequireForeground -or $resampling) -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd)) { throw 'window_changed' }
+                        (($RequireForeground -or $resampling) -and [WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd) -or
+                        ($resampling -and $ForSend -and -not (Test-WeComTitleCopyFocus $Hwnd $copyHwnd $screenX $screenY))) { throw 'window_changed' }
                 Write-WeComTitleCopyTrace $clock 'copy_read_begin' $copyTrace $copySeq
                 $observedSeq = [WeComWin32]::GetClipboardSequenceNumber()
                 $sameOwner = $copyOwner -eq [WeComWin32]::GetClipboardOwner()
@@ -546,8 +557,8 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 if (-not $sameOwner -or $copySeq -ne $observedSeq) {
                     $reason = if ($sameOwner) { 'copy_read_generation_changed' } else { 'copy_owner_changed' }
                     Write-WeComTitleCopyTrace $clock $reason $copyTrace $observedSeq
-                    # 本人标题可能分批发布格式。丢弃旧读数，仅在原所有者未变时重新采样一代。
-                    if ($Calibration -and $CalibrationName -and $sameOwner -and -not $resampling) {
+                    # 企微可能分批发布格式。丢弃失效样本，在原时限内只重采一代。发送调用方仍须核对实际标题。
+                    if (($ForSend -or ($Calibration -and $CalibrationName)) -and $sameOwner -and -not $resampling) {
                         $copySeq = $observedSeq
                         $resampling = $true
                         continue
@@ -558,9 +569,10 @@ function Get-WeComCopiedTitle([int64]$Hwnd, [string]$Section, $Point, [switch]$C
                 if (-not [string]::IsNullOrWhiteSpace($title)) {
                     if ($resampling) {
                         if ([WeComWin32]::GetForegroundWindow() -ne [IntPtr]$Hwnd -or
-                            -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi)) { throw 'window_changed' }
+                            -not (Test-WeComTitleWindowUnchanged ([IntPtr]$Hwnd) $main $copyTrace.dpi) -or
+                            ($ForSend -and -not (Test-WeComTitleCopyFocus $Hwnd $copyHwnd $screenX $screenY))) { throw 'window_changed' }
                         if ([DateTime]::UtcNow -ge $deadline -or
-                            -not [string]::Equals($title, $CalibrationName, [StringComparison]::Ordinal)) {
+                            ($Calibration -and -not [string]::Equals($title, $CalibrationName, [StringComparison]::Ordinal))) {
                             if ($attempt -lt $maxAttempts) { continue copyAttempt }
                             throw 'clipboard_changed'
                         }

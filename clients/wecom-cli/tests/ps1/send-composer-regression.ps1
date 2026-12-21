@@ -305,7 +305,8 @@ function Open-WeComNamedChat { param($Hwnd, $Name)
 function Get-WeComSearchPanels { param($Main)
     if ([WeComWin32]::Mode -eq 'current-panel') { return @{ Hwnd = 404 } }
 }
-function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, $CurrentChatState)
+function Get-WeComCopiedTitle { param($Hwnd, $Section, $Point, [switch]$RetryUnconfirmed, [switch]$SelfConversation, [switch]$RequireForeground, $CurrentChatState, [switch]$ForSend)
+    Assert-True $ForSend.IsPresent 'all send paths must recover split clipboard publications before matching the target'
     [void]$script:Actions.Add('title')
     [void]$script:TitleModes.Add($SelfConversation.IsPresent)
     [void]$script:TitleForegroundModes.Add($RequireForeground.IsPresent)
