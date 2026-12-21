@@ -1116,6 +1116,15 @@ async def run_worker(arguments):
     from src.application_local_tools import configure_local_tool_products
     from src.config.settings import settings
     from src.db.database import init_postgres_pool, close_postgres_pool, init_logs_pool, close_logs_pool
+    # Runner worker 必须与 API/background 一致接入 setup_logging（含
+    # error_log_sink）：此前 worker 侧所有 ERROR 只进 docker logs，
+    # log_error 表零记录，周巡检对 runner 侧故障全盲
+    # （2026-12-21 压缩落库失败 idx_ccs_session_active 事故漏检根因之一）
+    try:
+        from src.config.logging import setup_logging
+        setup_logging(log_level=os.getenv('LOG_LEVEL', 'INFO'))
+    except Exception as logging_err:
+        print(f'runner worker setup_logging failed: {logging_err}', flush=True)
     config = settings.agent_runner
     slot_path = getattr(arguments, 'slot_state_file', None)
     explicit_concurrency = getattr(arguments, 'slot_concurrency', None)

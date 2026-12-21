@@ -187,3 +187,61 @@ ORDER BY t.created_at, s.start_time;
 
 - 我方分歧修复后，轮首命中恢复 ~99%（省 2~3 积分/轮首）。
 - 服务端 0% 命中笔数 × 13~16 积分仍存在，部署后观察频率再决定是否向七牛反馈缓存粘性；256K 阈值维持 2026-12-17 裁决不下调。
+
+## 8. 2026-12-21 生产复查：滑动窗口 + 压缩落库失败（第二层根因）
+
+433fcfe 部署 agent2 后测试环境正常，但生产（agent.aidingyi.cn，万联易达
+`wecom_proxy_204eb09179b69713ab988a4d`）单笔仍 16~20 积分。指纹插桩二次实战
+定位，与 §7 的 wire 失配是**叠加关系**，生产还有两层独立问题。
+
+### 8.1 指纹证据（16:57 轮 vs 16:58 轮首调对比）
+
+- 16:58 重建历史 = 16:57 历史砍掉头部 17 条 + 追加本轮：spec 的 (role, 长度)
+  模式从 A[19:] 起 186/186 完全对齐，链式哈希从下标 2 断裂（B[2] 是另一条
+  摘要消息，链式哈希因前缀分歧无法逐位比对，以 spec 对齐为准）。
+- 每轮首轮 cached 仅 2048/8192（≈头部摘要+ack 段），轮内第 2/3 步调用命中
+  98~99%（Qiniu 刚写完的缓存轮内可用）——**跨轮必失配、轮内正常**。
+- 计费明细：单笔 17.55 积分 = 主循环 non-cached 127,837 tokens（12.78 积分）
+  + deepseek-flash 3.95 积分（每轮白烧的失败压缩摘要 LLM 调用）。
+
+### 8.2 根因链（三层叠加）
+
+1. **200 条滑动窗口**：`history.py` read_web/read_channel 的
+   `limit=memory.short_term.max_messages`（200）在活跃消息超限后每轮前移
+   一次，历史整体错位，前缀从第 3 条消息断掉。适用于**全部智能体/全部渠道**
+   的长会话（web/chat_messages 与 channel/channel_messages 同构），不是企微
+   代理独有。按设计 200 条兜底压缩触发后活跃数回落 ~30 条，滑动只应是瞬态。
+2. **压缩落库 100% 失败**：`mid_term.py` `_persist_atomically` 原顺序
+   ① 查旧 active → ② INSERT 新 active → ③ 降级旧 active，违反
+   `idx_ccs_session_active`（(session_id, source_type) WHERE status='active'
+   部分唯一索引）——旧 active 未降级就插入第二条 active 必撞 duplicate key。
+   该会话第二次及以后的压缩全部失败（log：`skipped_due_to_error ... duplicate
+   key value violates unique constraint "idx_ccs_session_active"`）→
+   compacted 永远写不进去 → 活跃消息卡 295 条 → 滑动永久化 + 每轮白烧摘要
+   LLM（deepseek-flash ~4 积分/轮）+ 摘要停在 2026-12-18 version 1。
+3. **Runner worker 巡检盲区**：`setup_logging`（含 error_log_sink → log_error
+   表）只在 main.py / background_runner.py 挂载，`agent_runner/worker.py` 入口
+   从未调用——runner 侧所有 ERROR 只进 docker logs，log_error 表零记录，
+   周巡检（读 log_error）对该故障无感。生产 worker 已配 WRITE_LOG_ERROR=true
+   但 sink 从未注册。
+
+### 8.3 修复（2026-12-21，同日提交）
+
+| 环节 | 文件 | 改动 |
+|---|---|---|
+| 落库顺序 | `src/memory/mid_term.py` `_persist_atomically` | 旧 active 降级挪到 INSERT 之前；docstring 同步；唯一索引并发防线保留（并发双压缩仍由约束拒绝后者，失败方回滚下轮重试） |
+| 回归锁序 | `tests/unit/test_mid_term/test_persist_atomically.py` | 2 新用例：降级必须先于 INSERT（按 SQL 序断言）+ 降级 UPDATE 带 status='active' 条件 |
+| 真库验证 | `tests/integration/test_persist_atomically_unique_index.py`（新） | 隔离库 3 用例：首次压缩 v1、第二次压缩成功且旧 active 变 superseded、连续三次 version 1→2→3 链 |
+| worker 接 sink | `src/services/agent_runner/worker.py` `run_worker` | 入口补 `setup_logging()`，runner ERROR 从此进 log_error 表 |
+
+验证：mid_term 全目录 395 passed + persist 单测 11 passed + worker/logging 相关
+99 passed + 隔离库集成 18 passed（含 history_repository）。
+
+### 8.4 部署后动作与预期
+
+- 部署后该会话下一轮压缩应成功落库：活跃 295 → ~30 条，滑动停止，轮首命中
+  恢复 ~98%+；单轮成本从 16~20 积分降至 ~1-2 积分（+压缩后首轮一次性代价）。
+- 若部署后仍见 duplicate key 日志 → 检查多 worker 并发压缩同会话的调度重叠
+  （约束拒绝属预期，失败方下轮重试；持续失败则需查压缩准入）。
+- 全部部署环境的 worker 容器（agent-runner-worker-N、agent1/agent3 同名容器）
+  需重启生效；重启后抽查 log_error 表应开始出现 runner 模块来源的记录。

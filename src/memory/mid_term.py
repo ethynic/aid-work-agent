@@ -1220,10 +1220,13 @@ class ContextCompressionService:
         """原子事务持久化（缺一不可）。
 
         四步一个事务：
-          ① SELECT 旧 active summary（用于 ③ 步骤 superseded）
-          ② INSERT chat_context_summaries（status='active'），summary_version 由
+          ① SELECT 旧 active summary（用于 ② 步骤 superseded）
+          ② UPDATE 旧 active summary → status='superseded'（先降级再插入，
+             2026-12-21 修复：原顺序先 INSERT 后降级，必然违反
+             idx_ccs_session_active 部分唯一索引，该会话第二次及以后的压缩
+             100% 落库失败）
+          ③ INSERT chat_context_summaries（status='active'），summary_version 由
              INSERT...SELECT COALESCE(MAX(version),0)+1 单 SQL 计算（P1-3，避免竞态）
-          ③ UPDATE 旧 active summary → status='superseded'
           ④ UPDATE compacted=true（按 source_type 分流）：
              - source_type='chat' → UPDATE chat_messages
              - 其他 source_type（wecom_kf/dingtalk/feishu）
@@ -1281,7 +1284,31 @@ class ContextCompressionService:
                 )
                 old_active_rows = cursor.fetchall() or []
 
-                # ② INSERT 新 summary（status='active'）+ summary_version 单 SQL 计算（P1-3）
+                # ② 先降级旧 active summary → 'superseded'（2026-12-21 顺序修复）
+                # 必须在 INSERT 新 active 之前执行：idx_ccs_session_active 是
+                # (session_id, source_type) WHERE status='active' 部分唯一索引，
+                # 旧 active 未降级时插入第二条 active 必然违反约束，导致该会话
+                # 第二次及以后的压缩 100% 落库失败（duplicate key）→ compacted
+                # 永远写不进去 → 活跃消息数只增不减 → 200 条滑动窗口每轮前移，
+                # DeepSeek 跨轮前缀缓存永久失效（agent.aidingyi.cn 2026-12-21 事故）。
+                for old_row in old_active_rows:
+                    old_id = old_row.get("summary_id")
+                    if not old_id:
+                        continue
+                    cursor.execute(
+                        f"""
+                        UPDATE chat_context_summaries
+                        SET status = 'superseded',
+                            superseded_at = CURRENT_TIMESTAMP
+                        WHERE summary_id = {placeholder} AND status = 'active'
+                        """,
+                        (old_id,),
+                    )
+
+                # ③ INSERT 新 summary（status='active'）+ summary_version 单 SQL 计算（P1-3）
+                # 并发防线说明：并发双压缩时仍可能双双通过降级检查后同时 INSERT，
+                # 由 idx_ccs_session_active 唯一约束拒绝后者（失败方整事务回滚、
+                # 下轮重试），保证最终至多一条 active，此处顺序调整不削弱该防线。
                 cursor.execute(
                     f"""
                     INSERT INTO chat_context_summaries (
@@ -1311,21 +1338,6 @@ class ContextCompressionService:
                         fallback_used, "active",
                     ),
                 )
-
-                # ③ 旧 active summary → 'superseded'
-                for old_row in old_active_rows:
-                    old_id = old_row.get("summary_id")
-                    if not old_id:
-                        continue
-                    cursor.execute(
-                        f"""
-                        UPDATE chat_context_summaries
-                        SET status = 'superseded',
-                            superseded_at = CURRENT_TIMESTAMP
-                        WHERE summary_id = {placeholder} AND status = 'active'
-                        """,
-                        (old_id,),
-                    )
 
                 # ④ UPDATE compacted=true（按 source_type 分流到对应消息表）
                 # v3.2.1 P0 修复：第三方渠道消息在 channel_messages 表，不能硬编码 chat_messages，
