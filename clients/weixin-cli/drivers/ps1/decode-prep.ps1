@@ -578,5 +578,5 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WeixinCli.DecodePrep' -Body {
     $payload = @{ version = 1; databases = $databases } | ConvertTo-Json -Compress -Depth 5
     $blob = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect(
         [Text.Encoding]::UTF8.GetBytes($payload), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser))
-    @{ ready = $true; encrypted_key = $blob; database_count = $databases.Count }
+    @{ ready = $true; encrypted_key = $blob; database_count = $databases.Count; data_root = $dataRoot }
 }

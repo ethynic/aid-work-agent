@@ -101,6 +101,7 @@ $rows.ready = @{
   ready = $case.data.ready
   count = $case.data.database_count
   names = $names
+  dataRoot = [string]$case.data.data_root
   version = $payload.version
   dbCount = $dbList.Count
   firstOk = ($dbList[0].path -eq 'acct\\db_storage\\a\\one.db' -and $dbList[0].salt -eq $salt1 -and $dbList[0].key -eq $key1)
@@ -141,7 +142,7 @@ ConvertTo-Json -Compress -Depth 6 -InputObject $rows
         outcomeNull: { ok: boolean; code: string; message: string }
         notReady: { ok: boolean; code: string; message: string }
         ready: {
-          ok: boolean; ready: boolean; count: number; names: string[]; version: number; dbCount: number
+          ok: boolean; ready: boolean; count: number; names: string[]; dataRoot: string; version: number; dbCount: number
           firstOk: boolean; secondOk: boolean; leakOk: boolean; blobLength: number
         }
         single: {
@@ -162,7 +163,8 @@ ConvertTo-Json -Compress -Depth 6 -InputObject $rows
       assert.equal(rows.ready.ok, true)
       assert.equal(rows.ready.ready, true)
       assert.equal(rows.ready.count, 2)
-      assert.deepEqual(rows.ready.names, ['database_count', 'encrypted_key', 'ready'])
+      assert.deepEqual(rows.ready.names, ['data_root', 'database_count', 'encrypted_key', 'ready'])
+      assert.equal(rows.ready.dataRoot, 'C:\\fixture-root')
       assert.equal(rows.ready.version, 1)
       assert.equal(rows.ready.dbCount, 2)
       assert.equal(rows.ready.firstOk, true)

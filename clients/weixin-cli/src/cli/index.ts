@@ -124,7 +124,8 @@ async function main(): Promise<number> {
       return versionCommand({ json: hasFlag(args, 'json') })
     }
     case 'lab': {
-      if (flagString(args, 'domain') !== 'decode-prep') return unknownCommand(command)
+      const domain = flagString(args, 'domain')
+      if (domain !== 'decode-prep' && domain !== 'chat-export') return unknownCommand(command)
       const { labCommand } = await import('./commands/lab.js')
       return labCommand(args)
     }

@@ -16,7 +16,7 @@ test('decode-prep operation returns the DPAPI blob and database count from the d
   const operation = createWeixinDecodePrepOperation({
     runDriverFn: async (options) => {
       calls.push(options)
-      return { ready: true, encrypted_key: 'BLOB', database_count: 3 }
+      return { ready: true, encrypted_key: 'BLOB', database_count: 3, data_root: 'R:\\root' }
     },
   })
   const result = await operation.execute({}, {
@@ -28,6 +28,7 @@ test('decode-prep operation returns the DPAPI blob and database count from the d
   assert.equal(result.effect, 'none')
   assert.equal(result.data.encrypted_key, 'BLOB')
   assert.equal(result.data.database_count, 3)
+  assert.equal(result.data.data_root, 'R:\\root')
   assert.ok(result.message.includes('3 个数据库'))
   assert.equal(calls.length, 1)
   assert.equal(calls[0]!.useVisionProxy, false)
