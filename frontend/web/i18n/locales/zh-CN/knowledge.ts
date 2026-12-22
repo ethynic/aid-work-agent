@@ -68,6 +68,7 @@ export default {
       succeeded: '已完成',
       failed: '失败',
     },
+    autoCloseHint: '全部处理完成，{n} 秒后自动关闭',
     progressWithFile: '上传中 {current}/{total} - {name}',
     progressCount: '上传中 ({n} 个文件)...',
     buttonWithCount: '上传 ({n})',

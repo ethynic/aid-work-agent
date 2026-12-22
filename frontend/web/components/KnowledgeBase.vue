@@ -334,6 +334,9 @@
             <span v-if="task.error" class="text-warning-600 min-w-0 truncate" :title="task.error">{{ task.error }}</span>
           </li>
         </ul>
+        <p v-if="autoCloseCountdown > 0" class="mt-2 text-xs text-muted">
+          {{ $t('knowledge.upload.autoCloseHint', { n: autoCloseCountdown }) }}
+        </p>
       </div>
       <div v-if="uploadError" class="mt-3 p-3 bg-danger-50 rounded-lg">
         <p class="text-sm text-danger-500">{{ uploadError }}</p>
@@ -1092,6 +1095,7 @@ function getSelectedCategoryId(): string {
 }
 
 function openUploadModal() {
+  stopAutoClose()
   uploadSourceType.value = selectedSourceType.value || ''
   uploadSubCategory.value = selectedSubCategory.value || ''
   showUploadModal.value = true
@@ -1382,8 +1386,36 @@ function clearFiles() {
 }
 
 function handleCancelUpload() {
+  stopAutoClose()
   clearFiles()
   showUploadModal.value = false
+}
+
+// ---------- 上传全部完成后自动关闭弹框（延时 5 秒回列表页） ----------
+const autoCloseCountdown = ref(0)
+let autoCloseTimer: ReturnType<typeof setInterval> | null = null
+
+function stopAutoClose() {
+  if (autoCloseTimer) {
+    clearInterval(autoCloseTimer)
+    autoCloseTimer = null
+  }
+  autoCloseCountdown.value = 0
+}
+
+function startAutoClose() {
+  stopAutoClose()
+  autoCloseCountdown.value = 5
+  autoCloseTimer = setInterval(() => {
+    autoCloseCountdown.value--
+    if (autoCloseCountdown.value <= 0) {
+      stopAutoClose()
+      // 清空本次会话任务记录，防止下次打开弹框显示旧任务
+      sessionTaskIds.value.clear()
+      clearFiles()
+      showUploadModal.value = false
+    }
+  }, 1000)
 }
 
 // ---------- 异步上传任务轮询（后台处理大文档，弹框内展示进度） ----------
@@ -1418,6 +1450,15 @@ function startIngestPolling() {
     }
     const hasActive = tasks.some(t => t.status === 'pending' || t.status === 'processing')
     if (!hasActive) stopIngestPolling()
+    // 本次提交的任务全部成功且无失败文件时，5 秒倒计时后自动关闭弹框回列表页；
+    // 有失败任务时保持打开，让用户查看失败原因
+    const sessionTasks = tasks.filter(t => sessionTaskIds.value.has(t.task_uuid))
+    if (!isUploading.value && sessionTasks.length > 0
+      && sessionTasks.every(t => t.status === 'succeeded')
+      && uploadErrors.value.length === 0 && !uploadError.value
+      && autoCloseCountdown.value === 0) {
+      startAutoClose()
+    }
   }, 5000)
 }
 
@@ -1435,12 +1476,16 @@ function ingestBadgeIntent(status: string): 'success' | 'danger' | 'info' | 'neu
   return 'neutral'
 }
 
-onUnmounted(stopIngestPolling)
+onUnmounted(() => {
+  stopIngestPolling()
+  stopAutoClose()
+})
 
 async function handleUpload() {
   if (isUploading.value) return
   if (selectedFiles.value.length === 0) return
   isUploading.value = true
+  stopAutoClose()
   uploadError.value = ''
   uploadErrors.value = []
 
