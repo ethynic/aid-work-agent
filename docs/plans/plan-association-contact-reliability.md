@@ -1,13 +1,13 @@
 # 协会信息采集客户端：联系电话座机降级与微信输入可靠性计划
 
 > 关联设计：[协会信息收集客户端设计](../tools/association-client-design.md) · [协会官网优先资料补全设计](../tools/association-profile-enrichment-design.md) · [桌面客户端输入操作实现规范](../guides/development/desktop-client-operation-reliability.md)
-> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`；Phase 4 开始前已快进到 master `dadebcca1`；Phase 5 开始前已合入 master `8987666fc`，仅文档；Phase 9 前合入 master `353764530`，随后本分支合入 master）
+> 工作分支：`dev/association-contact-reliability`（独立 worktree，基于 master `a8be4d6d6`；Phase 4 开始前已快进到 master `dadebcca1`；Phase 5 开始前已合入 master `8987666fc`，仅文档；Phase 9 前合入 master `353764530`，随后本分支合入 master；Phase 10 完成后再次合入 master，合并只带进 BOSS 插件与文档的提交，打包输入未变，1.3.2 产物未重打）
 
 ## 开发进度
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
-| Phase 10 | 安装包瘦身与通用打包脚本 | ✅ 完成（2026-12-22） | 开发自测 → 独立测试（两轮，另写 11 个独立用例）→ 只读评审（5 处已修）。独立测试发现 self-check 未真正隐藏且单测假通过，已修。最终代码回归 516 passed、5 subtests passed。重新打包：安装包 `AssociationClient-1.3.2-win-x64.exe`（162,199,342 字节，SHA256 `c02d54e1…cdcd27`，2026-12-22 18:38 打包，包内 CLI 与 `app.asar` 同构建产物一致）；内含 `association-cli.exe`（63,544,905 字节，SHA256 `9290bbea…22f9f`，包内 6 个脚本与仓库源码逐字节一致；冻结 exe 实跑 `--help`、`self-check`、`llm-judge` 通过）。真实站点第 1–2 步用仓库源码加按最终 exe 模块清单的屏蔽环境验证 4 家通过。未合并 master、未部署服务端、安装包未交付 |
+| Phase 10 | 安装包瘦身与通用打包脚本 | ✅ 完成（2026-12-22） | 开发自测 → 独立测试（两轮，另写 11 个独立用例）→ 只读评审（5 处已修）。独立测试发现 self-check 未真正隐藏且单测假通过，已修。最终代码回归 516 passed、5 subtests passed。重新打包：安装包 `AssociationClient-1.3.2-win-x64.exe`（162,199,342 字节，SHA256 `c02d54e1…cdcd27`，2026-12-22 18:38 打包，包内 CLI 与 `app.asar` 同构建产物一致）；内含 `association-cli.exe`（63,544,905 字节，SHA256 `9290bbea…22f9f`，包内 6 个脚本与仓库源码逐字节一致；冻结 exe 实跑 `--help`、`self-check`、`llm-judge` 通过）。真实站点第 1–2 步用仓库源码加按最终 exe 模块清单的屏蔽环境验证 4 家通过。已合入 master（合并只带进 BOSS 插件与文档的提交，打包输入未变，1.3.2 产物未重打）；未部署服务端、安装包未交付 |
 | Phase 7 | 官网步骤打不开：禁用浏览器「HTTPS 优先」、专用调试端口、浏览器探测与明确报错、首页二次跳转与换域名容错 | ✅ 完成（2026-12-21） | 独立测试 358 passed；CR 共 9 处已修（3 条 P1：采纳的域名未用于资料抽取；`wenxin_collect.py` 仓库根路径算错；Chrome 158 的 HTTPS 优先拦截 http 官网）。真机：前 5 家 4/5（石化网站故障），此前失败的 11 家 11/11 不再被拦，Edge 启动路径可用。安装包 `AssociationClient-1.2.2-win-x64.exe`（SHA256 `1294f17e…e464`）。遗留见文末；未合并 master |
 | Phase 8a | 服务端 `POST /api/client/v1/web-search`：DeepSeek Search，每次固定 0.2 积分 | ✅ 完成（2026-12-22） | 独立测试未发现缺陷；端点与路由测试 98 passed（含会话历史解析）。固定积分经 `credit_cost_override` 与扣减余额同事务落账，provider 报错返回 502 不扣费；顺带修复 402 响应头含中文导致客户端实收 500。未部署 |
 | Phase 8b | 第 1 步改用联网搜索，移除文心网页采集与第 4 步文心电话路径（秘书长电话直接走微信） | ✅ 完成（2026-12-22） | 客户端网关 `web_search`（402/401/404/5xx 映射）；官网核对改为主机与结果链接或摘要内链接一致并归一到站点根（逐字核对在 16 家真实结果里误拒 2 家）；文心模块、脚本与测试整体移除，浏览器模块改名 `collector_browser` |
