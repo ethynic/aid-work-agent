@@ -77,7 +77,6 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261216-1418 | 协会客户端全量运行阻断缺陷修复 | 🔧 部分完成（1.3.1 安装包已重打，未合并 master） | 阻断缺陷与官网打不开已修复；联网搜索替代文心、官网采集改为目标导向、计费段改为中文名称，打进 1.3.1 安装包，待合并 master。 | [设计](tools/association-client-design.md) | [计划](plans/plan-association-contact-reliability.md) |
 | 20261209-1158 | 数据分析支持百万行数据库表 | 🔧 部分完成 | 清洗快速路径、执行框架、大表取数、缓存与关联已完成，集成验收中。 | [设计](system/design-data-analysis-large-table-design.md) | — |
 | 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
