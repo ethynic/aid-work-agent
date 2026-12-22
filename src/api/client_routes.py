@@ -7,6 +7,7 @@
                           用管理端签发的 static 长期 token 直连，见 /api/saas/client-bindings/static）
 - GET  /credits           积分余额查询
 - POST /llm/chat          LLM 代理（计费 ×10；可选 model 白名单路由，如 kimi-k3 视觉模型）
+- POST /web-search        联网搜索代理（DeepSeek Search，每次固定 0.2 积分，provider 报错不扣费）
 - POST /ocr/parse         OCR 代理（不扣费，记录调用）
 - POST /session-history   会话聊天记录解析（M10a：GLM-5.3-Flash 多模态并行分页，计费 成本×100 积分）
 - POST /logs              日志上报
@@ -46,6 +47,9 @@ from src.db.client_binding_db import (
 )
 from src.llm.gateway import LLMGateway, llm_gateway
 from src.services.boss_visual_service import BossVisualRequestBody, diagnose_visual
+from src.services.web_search.domains import normalize_domains
+from src.services.web_search.models import SearchRequest
+from src.services.web_search.registry import create_provider
 
 router = APIRouter(prefix="/api/client/v1", tags=["协会客户端"])
 
@@ -208,7 +212,8 @@ def _check_credit(binding: ClientBinding) -> None:
     """余额阻断：≤0 时拒绝。"""
     balance = float(binding.tenant.get("credit_balance") or 0)
     if balance <= 0:
-        raise HTTPException(status_code=402, detail="NO_CREDIT", headers={"X-Reason": "积分余额不足，请充值"})
+        # header 值必须 latin-1 可编码（中文曾致响应渲染 UnicodeEncodeError，客户端实收 500）
+        raise HTTPException(status_code=402, detail="NO_CREDIT", headers={"X-Reason": "insufficient_credit"})
 
 
 # ============== 激活 ==============
@@ -396,6 +401,110 @@ async def llm_chat(
             "cached_tokens": usage.get("cached_tokens", usage.get("cached_input_tokens", 0)),
             "total_tokens": usage.get("total_tokens", 0),
         },
+        "billing": {
+            "raw_credit_cost": billing["raw_credit_cost"],
+            "credit_cost": billing["credit_cost"],
+            "balance_after": billing["balance_after"],
+        },
+    }
+
+
+# ============== 联网搜索代理（DeepSeek Search，固定积分，设计 §2.2.5） ==============
+
+class WebSearchRequest(BaseModel):
+    """联网搜索请求。query 纯度与域名合法性在路由内校验（400）；
+    pydantic 层校验（max_results 范围、域名个数、search_depth 字面量）保持 FastAPI 默认 422。"""
+
+    query: str
+    association: Optional[str] = None
+    max_results: int = Field(default=8, ge=1, le=10)
+    include_domains: Optional[List[str]] = Field(default=None, max_length=3)
+    search_depth: Literal["basic", "advanced"] = "basic"
+
+
+@router.post("/web-search")
+async def web_search(
+    req: WebSearchRequest,
+    binding: ClientBinding = Depends(_require_binding),
+):
+    """联网搜索代理：服务端 web_search provider（默认 DeepSeek 独立 Search API，不调用模型）。
+
+    - 计费：每次调用固定扣 settings.client.web_search_credit_cost 积分
+      （credit_cost_override 路径，raw/credit 同值，不走 calculate_credit_cost、
+      不吃客户端 ×10 系数）；搜索成功（含零结果）固定扣费，provider 报错不扣费；
+    - 只调用一次 provider，不重试、不自动换源。
+    """
+    query = req.query.strip()
+    if not query or len(query) > 100:
+        raise HTTPException(status_code=400, detail="SEARCH_REQUEST_INVALID")
+    try:
+        include_domains = normalize_domains(req.include_domains)
+    except (ValueError, UnicodeError):
+        raise HTTPException(status_code=400, detail="SEARCH_REQUEST_INVALID")
+
+    _check_credit(binding)
+
+    provider = create_provider(settings.client.web_search_provider, settings)
+    if provider is None:
+        raise HTTPException(
+            status_code=502,
+            detail=f"SEARCH_PROVIDER_ERROR: 未知的搜索 provider {settings.client.web_search_provider}",
+        )
+
+    response = await provider.search(SearchRequest(
+        keyword=query,
+        max_results=req.max_results,
+        include_answer=False,
+        search_depth=req.search_depth,
+        topic="general",
+        time_range=None,
+        include_domains=include_domains or None,
+        exclude_domains=None,
+    ))
+    if not response.get("success"):
+        # 只记 provider 的脱敏码（如 timeout），不记原始响应/请求头
+        logger.warning(f"客户端联网搜索失败 binding={binding.binding_id} code={response.get('debug')}")
+        raise HTTPException(
+            status_code=502, detail=f"SEARCH_PROVIDER_ERROR: {response.get('error')}"
+        )
+
+    # 透传 title/url/content/score/source（source 为 provider 的 site_name，
+    # 客户端据此判断哪条才是协会自己的官网；缺省空串），其余键丢弃
+    results = [
+        {
+            "title": r.get("title"),
+            "url": r.get("url"),
+            "content": r.get("content"),
+            "score": r.get("score"),
+            "source": r.get("source") or "",
+        }
+        for r in (response.get("results") or [])
+    ]
+
+    # 固定积分显式落账（raw/credit 同值），同事务扣减租户余额；零结果同样扣费；
+    # 落库异常不吞，与 /llm/chat 一致
+    billing = ClientUsageLogDB.record_llm_usage(
+        tenant_id=binding.tenant_id,
+        binding_id=binding.binding_id,
+        model="web_search",
+        provider=response.get("provider") or settings.client.web_search_provider,
+        usage={},
+        association_name=req.association,
+        stage="web_search",
+        credit_cost_override=settings.client.web_search_credit_cost,
+        detail={
+            "query": query,
+            "result_count": len(results),
+            "include_domains": include_domains or None,
+            "search_depth": req.search_depth,
+        },
+    )
+
+    return {
+        "query": query,
+        "provider": response.get("provider") or settings.client.web_search_provider,
+        "results": results,
+        "count": len(results),
         "billing": {
             "raw_credit_cost": billing["raw_credit_cost"],
             "credit_cost": billing["credit_cost"],

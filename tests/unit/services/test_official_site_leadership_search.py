@@ -322,6 +322,26 @@ def test_secretary_binding_count():
     assert _secretary_binding_count("") == 0
 
 
+def test_secretary_binding_count_accepts_parenthetical_roster_lines():
+    """名册行「秘书长（以姓氏笔画为序） 郭枭」：职务与姓名之间夹括号说明也计绑定。
+
+    真机（焊接协会「历届理事会」）：第九届名单全是这种写法；不计绑定的话这一页
+    在按「秘书长-姓名绑定」排序的领导页里排到最后，专项提取拿不到它。
+    """
+    from src.services.official_site_leadership_search import (
+        _secretary_binding_count,
+    )
+
+    roster = (
+        "协会会长（以姓氏笔画为序） 刘清勇 协会秘书长（以姓氏笔画为序） 郭枭 "
+        "协会副秘书长（以姓氏笔画为序） 方乃文"
+    )
+    assert _secretary_binding_count(roster) == 2
+    assert _secretary_binding_count("秘书长（兼）\n陈志远") == 1
+    # 括号后面不是姓名（「以下简称…负责…」）不计数
+    assert _secretary_binding_count("秘书长（以下简称秘书处）负责日常工作") == 0
+
+
 def test_leadership_markers():
     """强标记命中即领导页；单一弱标记（会长单位/理事长新闻/页脚秘书处）不算。"""
     pad = "协会简介正文。" * 60  # 满足内容长度门槛（导航壳页面不算领导页）

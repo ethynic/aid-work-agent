@@ -111,7 +111,7 @@ def test_discovers_all_required_high_value_sections_in_chinese_and_english():
 def test_discovers_society_and_leadership_word_variants():
     """学会镜像词 + 领导泛化词必须命中（人口学会/冶金教育学会等学会站点
 
-    曾因词表只有「协会」前缀被整体拦截，导致秘书长姓名只能依赖文心错值）。
+    曾因词表只有「协会」前缀被整体拦截，导致秘书长姓名只能依赖第 1 步错值）。
     """
     variants = {
         "/xhjj": "学会简介",

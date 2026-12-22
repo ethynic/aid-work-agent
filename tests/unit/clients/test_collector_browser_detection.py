@@ -1,4 +1,4 @@
-"""wenxin_browser 浏览器探测的单元测试。
+"""collector_browser 浏览器探测的单元测试。
 
 安装包不带浏览器：找不到浏览器时必须给出用户能看懂的 BROWSER_NOT_FOUND
 错误，而不是要求客户机跑 `playwright install chromium`。探测顺序为系统
@@ -21,14 +21,14 @@ CLI_ROOT = (
 
 @pytest.fixture()
 def browser_module(monkeypatch):
-    """加载真实的 runtime.wenxin_browser（每次全新 import）。"""
+    """加载真实的 runtime.collector_browser（每次全新 import）。"""
     monkeypatch.syspath_prepend(str(CLI_ROOT))
-    for name in ("runtime.wenxin_browser", "runtime"):
+    for name in ("runtime.collector_browser", "runtime"):
         sys.modules.pop(name, None)
-    import runtime.wenxin_browser as browser
+    import runtime.collector_browser as browser
 
     yield browser
-    for name in ("runtime.wenxin_browser", "runtime"):
+    for name in ("runtime.collector_browser", "runtime"):
         sys.modules.pop(name, None)
 
 
@@ -168,7 +168,7 @@ def test_missing_winreg_module_is_ignored(browser_module, isolated_paths, monkey
 
 
 @pytest.mark.asyncio
-async def test_ensure_wenxin_browser_raises_user_facing_error_when_no_browser(
+async def test_ensure_collector_browser_raises_user_facing_error_when_no_browser(
     browser_module, isolated_paths, monkeypatch
 ):
     """没有任何候选浏览器：抛 BROWSER_NOT_FOUND，文案面向最终用户。"""
@@ -187,7 +187,7 @@ async def test_ensure_wenxin_browser_raises_user_facing_error_when_no_browser(
     monkeypatch.setattr(browser_module, "_cdp_ready", not_ready)
 
     with pytest.raises(RuntimeError) as exc_info:
-        await browser_module.ensure_wenxin_browser()
+        await browser_module.ensure_collector_browser()
 
     message = str(exc_info.value)
     assert message.startswith("BROWSER_NOT_FOUND")
@@ -197,7 +197,7 @@ async def test_ensure_wenxin_browser_raises_user_facing_error_when_no_browser(
 
 
 @pytest.mark.asyncio
-async def test_ensure_wenxin_browser_keeps_not_ready_error_code(
+async def test_ensure_collector_browser_keeps_not_ready_error_code(
     browser_module, isolated_paths, monkeypatch
 ):
     """端口未就绪的错误码与语义保持不变，地址来自专用端口常量。"""
@@ -228,17 +228,17 @@ async def test_ensure_wenxin_browser_keeps_not_ready_error_code(
     monkeypatch.setattr("asyncio.sleep", instant_sleep)
 
     with pytest.raises(RuntimeError) as exc_info:
-        await browser_module.ensure_wenxin_browser()
+        await browser_module.ensure_collector_browser()
 
     message = str(exc_info.value)
-    assert message.startswith("WENXIN_BROWSER_NOT_READY")
+    assert message.startswith("BROWSER_NOT_READY")
     assert CDP_URL in message
     assert checks["count"] > 1
     assert spawned, "端口未就绪时应已尝试 spawn 浏览器"
 
 
 @pytest.mark.asyncio
-async def test_ensure_wenxin_browser_launch_args_disable_https_first(
+async def test_ensure_collector_browser_launch_args_disable_https_first(
     browser_module, isolated_paths, monkeypatch
 ):
     """自启浏览器必须禁用 Chrome 的 HTTPS 优先特性。
@@ -270,7 +270,7 @@ async def test_ensure_wenxin_browser_launch_args_disable_https_first(
     monkeypatch.setattr(browser_module.subprocess, "Popen", FakePopen)
     monkeypatch.setattr(browser_module, "_cdp_ready", ready_after_spawn)
 
-    assert await browser_module.ensure_wenxin_browser() == CDP_URL
+    assert await browser_module.ensure_collector_browser() == CDP_URL
 
     assert len(spawned) == 1
     cmd = spawned[0]

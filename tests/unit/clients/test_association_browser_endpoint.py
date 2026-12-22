@@ -29,12 +29,7 @@ def _load_runtime_module(monkeypatch, name):
 
 @pytest.fixture()
 def browser_module(monkeypatch):
-    yield from _load_runtime_module(monkeypatch, "runtime.wenxin_browser")
-
-
-@pytest.fixture()
-def collector_module(monkeypatch):
-    yield from _load_runtime_module(monkeypatch, "runtime.wenxin_collector")
+    yield from _load_runtime_module(monkeypatch, "runtime.collector_browser")
 
 
 def test_endpoint_constants_are_dedicated_port():
@@ -44,17 +39,11 @@ def test_endpoint_constants_are_dedicated_port():
     assert CDP_URL == "http://localhost:9333"
 
 
-def test_wenxin_browser_reuses_endpoint_constant(browser_module):
+def test_collector_browser_reuses_endpoint_constant(browser_module):
     from src.services.association_browser_endpoint import CDP_PORT, CDP_URL
 
     assert browser_module.CDP_URL is CDP_URL
     assert browser_module.CDP_PORT is CDP_PORT
-
-
-def test_wenxin_collector_reuses_endpoint_constant(collector_module):
-    from src.services.association_browser_endpoint import CDP_URL
-
-    assert collector_module.CDP_URL is CDP_URL
 
 
 def test_cdp_connect_sites_use_endpoint_constant():

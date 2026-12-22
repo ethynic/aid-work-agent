@@ -485,6 +485,19 @@ def test_prompt_includes_contact_phone_landline_guidance():
     assert "协会总机" in prompt
 
 
+def test_prompt_includes_current_leader_precedence_rule():
+    """负责人姓名只填现任：名单页与换届记录冲突时取更新的，无法比较以名单页为准
+    （真机：焊接协会「历届理事会」第九届秘书长郭枭，发展历程停在 2021 年
+    「秘书长为李连胜」；没有规则时模型取了前任）。"""
+    prompt = _build_prompt([page("协会秘书长（以姓氏笔画为序） 郭枭")])
+
+    assert "只填现任" in prompt
+    assert "名单页" in prompt
+    assert "换届记录" in prompt
+    assert "以名单页为准" in prompt
+    assert "以姓氏笔画为序" in prompt
+
+
 @pytest.mark.asyncio
 async def test_name_and_mobile_binding_does_not_require_fixed_role_word():
     quote = "日常事务由王承展统筹，可通过18511597486与其联系"

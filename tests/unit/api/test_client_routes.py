@@ -123,6 +123,68 @@ class TestRecordLlmUsageBilling:
         assert result["balance_after"] == 90.0
 
 
+# ============== 余额预检 402 响应可渲染（真实 ASGI 路径回归） ==============
+
+class TestCheckCredit402ResponseRendering:
+    """_check_credit 的 402 异常必须能经真实 ASGI 响应渲染。
+
+    回归背景：X-Reason 曾为中文文案，Starlette init_headers 以 latin-1 编码
+    header 值时抛 UnicodeEncodeError，客户端实收 500 而非 402。
+    """
+
+    @staticmethod
+    def _binding(balance: float):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            binding_id="cb_credit", tenant_id="tenant_credit",
+            tenant={"credit_balance": balance},
+        )
+
+    def test_zero_balance_402_renders_via_real_asgi(self):
+        """余额 0：_check_credit 抛 402，JSONResponse(…, headers=exc.headers) 能成功写出"""
+        import asyncio
+
+        from fastapi import HTTPException
+        from fastapi.responses import JSONResponse
+
+        from src.api.client_routes import _check_credit
+
+        with pytest.raises(HTTPException) as ei:
+            _check_credit(self._binding(0.0))
+        exc = ei.value
+        assert exc.status_code == 402
+        assert exc.detail == "NO_CREDIT"
+
+        response = JSONResponse(
+            {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers,
+        )
+        messages: list[dict] = []
+
+        async def receive():
+            return {"type": "http.request", "body": b""}
+
+        async def send(message):
+            messages.append(message)
+
+        scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}
+        asyncio.run(response(scope, receive, send))
+
+        start = messages[0]
+        assert start["type"] == "http.response.start"
+        assert start["status"] == 402
+        body = b"".join(
+            m.get("body", b"") for m in messages if m["type"] == "http.response.body"
+        )
+        assert b"NO_CREDIT" in body
+
+    def test_positive_balance_does_not_raise(self):
+        """余额 > 0：_check_credit 直接放行不抛异常"""
+        from src.api.client_routes import _check_credit
+
+        _check_credit(self._binding(0.01))
+        _check_credit(self._binding(100.0))
+
+
 # ============== 客户端 model 白名单路由（GLM-5.3-Flash → zhipu） ==============
 
 class TestClientModelWhitelist:

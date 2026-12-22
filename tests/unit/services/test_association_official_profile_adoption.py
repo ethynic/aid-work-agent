@@ -152,3 +152,127 @@ async def test_collect_official_profile_keeps_original_domain_without_adoption(
     assert len(miss) == 1
     assert miss[0]["association"] == OLD_DOMAIN
     assert miss[0]["summary"] == f"官网未拿到秘书长：{OLD_DOMAIN}"
+
+
+@pytest.mark.asyncio
+async def test_collect_official_profile_passes_gateway_and_targeted_search_adapter(
+    monkeypatch,
+):
+    """采集器收到 gateway 与 web_search 适配器；入口被采纳到新域名后，
+    适配器按采纳后的域名限定定向搜索（max_results=5、stage=官网采集）。"""
+    from src.services.association_profile_extractor import (
+        AssociationProfile,
+        ExtractionResult,
+    )
+
+    captured = {}
+    search_calls = []
+    events = []
+
+    async def fake_collect(
+        entry_url,
+        verified_domain,
+        *,
+        headless,
+        gateway=None,
+        web_search=None,
+        **kwargs,
+    ):
+        captured["gateway"] = gateway
+        captured["web_search"] = web_search
+        # 模拟采集器在入口打开后采纳新域名，随后第 2 轮调用定向搜索适配器
+        kwargs["entry_adopted_callback"](NEW_ENTRY, NEW_DOMAIN)
+        captured["search_result"] = await web_search(
+            "中国机械工业联合会 秘书长 组织机构 领导"
+        )
+        return []
+
+    async def fake_extract(_pages, _verified_domain, gateway=None):
+        return ExtractionResult(
+            status="success",
+            profile=AssociationProfile(
+                **{name: None for name in PROFILE_FIELDS}
+            ),
+        )
+
+    async def fake_leadership_search(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(
+        providers_module, "collect_official_pages_with_playwright", fake_collect
+    )
+    monkeypatch.setattr(providers_module, "extract_association_profile", fake_extract)
+    monkeypatch.setattr(
+        "src.services.official_site_leadership_search."
+        "search_leadership_pages_with_playwright",
+        fake_leadership_search,
+    )
+
+    providers = _make_providers(events)
+
+    async def fake_web_search(query, **kwargs):
+        search_calls.append((query, kwargs))
+        return [{"title": "组织机构", "url": "https://www.mei.net.cn/org.html"}]
+
+    monkeypatch.setattr(providers, "_web_search", fake_web_search)
+
+    await providers.collect_official_profile(
+        ENTRY, False, association_name="中国机械工业联合会"
+    )
+
+    assert captured["gateway"] is providers._gateway
+    assert search_calls == [(
+        "中国机械工业联合会 秘书长 组织机构 领导",
+        {
+            "association_name": "中国机械工业联合会",
+            "include_domains": [NEW_DOMAIN],
+            "max_results": 5,
+            "stage": "官网采集",
+        },
+    )]
+    assert captured["search_result"] == [
+        {"title": "组织机构", "url": "https://www.mei.net.cn/org.html"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_leadership_prompt_prefers_newer_roster_over_history_record(monkeypatch):
+    """规则①补充：名单页与换届记录给出不同的人时取更新的，无法比较以名单页为准
+    （真机：焊接协会名单页第九届秘书长郭枭，发展历程停在 2021 年「秘书长为李连胜」）。"""
+    captured = {}
+
+    async def fake_strict_json_chat(messages, max_tokens):
+        captured["system"] = messages[0]["content"]
+        return {
+            name: {"value": None, "evidence_quote": None, "source_url": None}
+            for name in (
+                "secretary_general_name",
+                "member_director_name",
+                "office_director_name",
+            )
+        }
+
+    providers = _make_providers([])
+    monkeypatch.setattr(providers, "_strict_json_chat", fake_strict_json_chat)
+
+    result = await providers._extract_leadership(
+        [
+            VerifiedOfficialPage(
+                url="https://www.example.org/councils",
+                title="历届理事会",
+                content="协会秘书长（以姓氏笔画为序） 郭枭",
+                verified_official=True,
+            )
+        ],
+        "www.example.org",
+    )
+
+    assert set(result) == {
+        "secretary_general_name",
+        "member_director_name",
+        "office_director_name",
+    }
+    system = captured["system"]
+    assert "换届记录" in system
+    assert "名单页" in system
+    assert "以名单页为准" in system

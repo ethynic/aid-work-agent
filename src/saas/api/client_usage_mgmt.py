@@ -10,7 +10,7 @@
 
 数据来源 client_usage_logs 表，同表含两类行：
 - LLM 计费行（stage=llm/purpose, credit_cost>0）
-- 客户端遥测/日志行（stage=run_start/run_complete/wenxin_browser/..., credit_cost=0, detail.level 保留级别）
+- 客户端遥测/日志行（stage=run_start/run_complete 等遥测 stage, credit_cost=0, detail.level 保留级别）
 """
 
 from __future__ import annotations

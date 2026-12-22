@@ -1,17 +1,15 @@
-"""文心采集用的常驻调试浏览器管理。
+"""官网采集用的常驻调试浏览器（端口 9333）。
 
-复用单一常开 CDP 实例避风控（见 memory wenxin-reuse-session-anti-captcha：
-新开浏览器问 2 个就触发验证码，同一会话连问 20+ 不触发）。
+复用单一常开 CDP 实例（新开浏览器实例频繁会触发站点风控/验证码），
+官网采集与第 2 步页面采集共用这一个常驻浏览器。
 
-cli 启动 collect 时调 ensure_wenxin_browser() 确保浏览器开着：
+cli 启动 collect 时调 ensure_collector_browser() 确保浏览器开着：
 - 已开（9333 可达）→ 直接复用
 - 未开 → spawn detached Chrome/Edge（独立 user-data-dir，不碰用户日常浏览器），
-  脱离父进程，cli 退出后浏览器常驻，后续 collect 复用
+  脱离父进程，cli 退出后浏览器常驻，后续采集复用
 - 启动参数显式禁用 Chrome 的 HTTPS 优先特性（HttpsUpgrades、
   HttpsFirstBalancedModeAutoEnable）：采集器里有只有 http 的协会官网，
   自动升级成 https 会被拦截回退（net::ERR_BLOCKED_BY_CLIENT）
-
-文心无需登录，全新 profile 可用；首次若弹验证码，由 wenxin_collect.py 上报。
 """
 
 from __future__ import annotations
@@ -97,7 +95,7 @@ def _chrome_candidates() -> list[str]:
 def _user_data_dir() -> str:
     """独立 user-data-dir，与 cli-config.json 同根（%APPDATA%/association-client/）。"""
     base = os.environ.get("APPDATA", str(Path.home()))
-    return str(Path(base) / "association-client" / "wenxin-chrome-profile")
+    return str(Path(base) / "association-client" / "collector-chrome-profile")
 
 
 async def _cdp_ready() -> bool:
@@ -109,7 +107,7 @@ async def _cdp_ready() -> bool:
         return False
 
 
-async def ensure_wenxin_browser() -> str:
+async def ensure_collector_browser() -> str:
     """确保 9333 调试浏览器开着，返回 cdp url。已开复用；没开 spawn detached 浏览器。
 
     spawn 参数显式禁用 HTTPS 优先（HttpsUpgrades、HttpsFirstBalancedModeAutoEnable），
@@ -154,5 +152,5 @@ async def ensure_wenxin_browser() -> str:
             return CDP_URL
         await asyncio.sleep(0.5)
     raise RuntimeError(
-        f"WENXIN_BROWSER_NOT_READY: {CDP_URL} 未在 {READY_TIMEOUT_SECONDS}s 内就绪"
+        f"BROWSER_NOT_READY: {CDP_URL} 未在 {READY_TIMEOUT_SECONDS}s 内就绪"
     )

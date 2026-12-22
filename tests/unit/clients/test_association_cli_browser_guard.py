@@ -5,7 +5,7 @@ emit session_fatal 的 error 事件、退出码 1，不再静默继续跑批次�
 WARNING 继续，官网采集被跳过、积分照扣）。前端按 cliRunner.ts 的 error 事件
 + close 退出码处理，与现有 NOT_ACTIVATED 分支同构。
 
-通过 monkeypatch.syspath_prepend 加载真实 main 模块；ensure_wenxin_browser、
+通过 monkeypatch.syspath_prepend 加载真实 main 模块；ensure_collector_browser、
 enricher、providers、事件输出全部 mock，全程无真实浏览器与网络。
 """
 
@@ -22,7 +22,7 @@ CLI_ROOT = (
 )
 
 BROWSER_NOT_FOUND_MESSAGE = (
-    "未找到可用的浏览器。打开文心和协会官网都需要浏览器，"
+    "未找到可用的浏览器。打开协会官网需要浏览器，"
     "请安装 Google Chrome 或 Microsoft Edge 后重新运行。"
 )
 BROWSER_NOT_READY_MESSAGE = (
@@ -79,8 +79,7 @@ def cli_harness(cli_main_module, monkeypatch):
             self.search_profile = None
             self.wechat_mobile = None
             self.wechat_search_leader_name = None
-            self.wenxin_search_secretary_mobile = None
-
+            
     monkeypatch.setattr(providers_module, "ProjectAssociationProviders", FakeProviders)
 
     def fake_parse_association_input(**_kwargs):
@@ -123,7 +122,7 @@ async def test_cmd_collect_fails_batch_when_browser_not_found(cli_harness, tmp_p
         )
 
     monkeypatch.setattr(
-        "runtime.wenxin_browser.ensure_wenxin_browser", failing_browser
+        "runtime.collector_browser.ensure_collector_browser", failing_browser
     )
     _forbid_enricher(monkeypatch)
 
@@ -147,17 +146,17 @@ async def test_cmd_collect_fails_batch_when_debug_port_not_ready(
 
     async def not_ready():
         raise RuntimeError(
-            "WENXIN_BROWSER_NOT_READY: http://localhost:9333 未在 15s 内就绪"
+            "BROWSER_NOT_READY: http://localhost:9333 未在 15s 内就绪"
         )
 
-    monkeypatch.setattr("runtime.wenxin_browser.ensure_wenxin_browser", not_ready)
+    monkeypatch.setattr("runtime.collector_browser.ensure_collector_browser", not_ready)
     _forbid_enricher(monkeypatch)
 
     result = await cli_main.cmd_collect(_collect_args(tmp_path))
 
     assert result == 1
     error = events["error"][0]
-    assert error["error_code"] == "WENXIN_BROWSER_NOT_READY"
+    assert error["error_code"] == "BROWSER_NOT_READY"
     assert error["message"] == BROWSER_NOT_READY_MESSAGE
     assert error["session_fatal"] is True
 
@@ -167,20 +166,20 @@ async def test_cmd_collect_unexpected_browser_error_uses_stable_code(
     cli_harness, tmp_path
 ):
     """不带「CODE: 文案」前缀的意外异常：错误码用稳定的
-    WENXIN_BROWSER_UNAVAILABLE，原始文本附在文案里（码与文案不脱节）。"""
+    BROWSER_UNAVAILABLE，原始文本附在文案里（码与文案不脱节）。"""
     cli_main, events, monkeypatch = cli_harness
 
     async def broken():
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("runtime.wenxin_browser.ensure_wenxin_browser", broken)
+    monkeypatch.setattr("runtime.collector_browser.ensure_collector_browser", broken)
     _forbid_enricher(monkeypatch)
 
     result = await cli_main.cmd_collect(_collect_args(tmp_path))
 
     assert result == 1
     error = events["error"][0]
-    assert error["error_code"] == "WENXIN_BROWSER_UNAVAILABLE"
+    assert error["error_code"] == "BROWSER_UNAVAILABLE"
     assert error["message"] == "浏览器启动失败：boom"
     assert error["session_fatal"] is True
 
@@ -202,7 +201,7 @@ async def test_cmd_collect_success_keeps_ready_log_and_runs_batch(
     async def ready_browser():
         return CDP_URL
 
-    monkeypatch.setattr("runtime.wenxin_browser.ensure_wenxin_browser", ready_browser)
+    monkeypatch.setattr("runtime.collector_browser.ensure_collector_browser", ready_browser)
 
     class FakeEnricher:
         def __init__(self, **_kwargs):
@@ -235,6 +234,6 @@ async def test_cmd_collect_success_keeps_ready_log_and_runs_batch(
     assert result == 0
     assert enrichers[0].calls == [["协会一"]]
     assert any(
-        level == "INFO" and f"文心采集浏览器已就绪({CDP_URL})" in message
+        level == "INFO" and f"采集浏览器已就绪({CDP_URL})" in message
         for level, message in events["log"]
     )

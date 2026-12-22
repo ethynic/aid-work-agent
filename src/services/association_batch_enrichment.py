@@ -38,9 +38,9 @@ CONTACT_ROLES = (
     ("办公室主任", "office_director_name", "office_director_mobile"),
 )
 
-# 座机备选来源优先级：官网 > 微信 > 文心（数字越小优先级越高）。
-_LANDLINE_SOURCE_PRIORITY = {"official": 0, "wechat": 1, "wenxin": 2}
-_LANDLINE_SOURCE_LABELS = {"official": "官网", "wechat": "微信", "wenxin": "文心"}
+# 座机备选来源优先级：官网 > 微信（数字越小优先级越高）。
+_LANDLINE_SOURCE_PRIORITY = {"official": 0, "wechat": 1}
+_LANDLINE_SOURCE_LABELS = {"official": "官网", "wechat": "微信"}
 
 # Excel 中文表头：非人员基础信息列 + 3 个采集目标联系角色列（姓名+联系电话）。
 _EXCEL_HEADERS: tuple[tuple[str, str | None], ...] = (
@@ -78,11 +78,10 @@ FallbackProfileProvider = Callable[
 ]
 WechatMobileProvider = Callable[[str, str, str], Awaitable[str | None]]
 WechatLeaderNameProvider = Callable[[str, str], Awaitable[str | None]]
-WenxinSecretaryMobileProvider = Callable[[str, str], Awaitable[str | None]]
 ProgressReporter = Callable[[str], None]
 # 每个协会开始前的余额守卫：抛异常即熔断批次（客户端注入余额查询，
 # 余额不足停止后续协会，充值后重跑；真机教训：中途 402 被当单协会失败
-# 吞掉后，后续协会仍会白跑文心/微信等不计费步骤且无任何提醒）
+# 吞掉后，后续协会仍会白跑搜索/微信等不计费步骤且无任何提醒）
 CreditGuard = Callable[[], Awaitable[None]]
 
 
@@ -368,7 +367,6 @@ class AssociationBatchEnricher:
         fallback_profile_provider: FallbackProfileProvider,
         wechat_mobile_provider: WechatMobileProvider,
         wechat_leader_name_provider: WechatLeaderNameProvider | None = None,
-        wenxin_secretary_mobile_provider: WenxinSecretaryMobileProvider | None = None,
         headless: bool = False,
         progress_reporter: ProgressReporter | None = None,
         credit_guard: CreditGuard | None = None,
@@ -380,7 +378,6 @@ class AssociationBatchEnricher:
         self._fallback_profile = fallback_profile_provider
         self._wechat_mobile = wechat_mobile_provider
         self._wechat_leader_name = wechat_leader_name_provider
-        self._wenxin_secretary_mobile = wenxin_secretary_mobile_provider
         self._headless = headless
         self._progress_reporter = progress_reporter
         self._credit_guard = credit_guard
@@ -395,13 +392,14 @@ class AssociationBatchEnricher:
 
     async def enrich_one(self, association_name: str) -> AssociationEnrichmentRow:
         row = AssociationEnrichmentRow(association_name=association_name)
-        # 第1步：LLM 搜索获取基础信息（含官网URL）
-        self._progress(f"[{association_name}] 【1/4】正在文心联网采集协会基础信息")
+        # 第1步：联网搜索获取基础信息（含官网URL）。「基础信息」四个字是
+        # progress_reporter 推断计费阶段 search_profile 的关键词，不能改。
+        self._progress(f"[{association_name}] 【1/4】正在联网搜索协会基础信息与官网")
         try:
             from src.services.association_profile_extractor import PROFILE_FIELDS as _PF
             search_profile = await self._fallback_profile(association_name)
             self._merge(row.values, search_profile)
-            row.sources.append("wenxin_search")
+            row.sources.append("web_search")
             # 输出拿到的关键字段
             got_fields = {k: v for k, v in search_profile.items() if v}
             self._progress(f"[{association_name}] 【1/4】基础信息获取完成：{got_fields}")
@@ -482,27 +480,7 @@ class AssociationBatchEnricher:
             if existing_kind == "landline":
                 landline_candidates["official"] = str(row.values[mobile_field])
                 self._progress(f"[{association_name}] 【4/4】官网只采到{role}座机，继续查手机号")
-            # 秘书长手机号：先走文心快速路径（公开网更易命中），命中手机即跳过微信兜底。
-            # 文心只给座机时记为备选继续找手机；其余角色直接走微信兜底（公开手机号概率低）。
-            if role == "秘书长" and self._wenxin_secretary_mobile is not None:
-                try:
-                    self._progress(f"[{association_name}] 【4/4】正在文心查秘书长（{person_name}）手机号")
-                    wenxin_mobile = await self._wenxin_secretary_mobile(
-                        association_name, str(person_name)
-                    )
-                    wenxin_kind = classify_contact_phone(wenxin_mobile)
-                    if wenxin_kind == "mobile":
-                        row.values[mobile_field] = str(wenxin_mobile)
-                        row.sources.append("wenxin_mobile:秘书长")
-                        self._progress(f"[{association_name}] 【4/4】文心查到秘书长手机号，跳过微信")
-                        continue
-                    if wenxin_kind == "landline":
-                        landline_candidates["wenxin"] = str(wenxin_mobile)
-                        self._progress(f"[{association_name}] 【4/4】文心只查到秘书长座机，转微信找手机号")
-                    else:
-                        self._progress(f"[{association_name}] 【4/4】文心未查到秘书长手机号，转微信兜底")
-                except Exception as exc:
-                    self._progress(f"[{association_name}] 【4/4】文心查秘书长手机号失败，转微信兜底：{type(exc).__name__}")
+            # 各角色（含秘书长）手机号一律直接走微信搜一搜，不联网查电话。
             try:
                 self._progress(f"[{association_name}] 【4/4】正在微信检索{role}（{person_name}）手机号")
                 mobile = await self._wechat_mobile(
@@ -542,7 +520,7 @@ class AssociationBatchEnricher:
                 if getattr(exc, "session_fatal", False):
                     self._finalize_row(row)
                     raise AssociationBatchAborted(row, exc) from exc
-            # 角色收尾：仍无手机号时回填优先级最高的座机备选（官网 > 微信 > 文心），
+            # 角色收尾：仍无手机号时回填优先级最高的座机备选（官网 > 微信），
             # 不记 not_found；既无手机也无座机且微信确认没找到才记 not_found。
             if classify_contact_phone(row.values.get(mobile_field)) != "mobile":
                 if landline_candidates:

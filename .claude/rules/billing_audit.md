@@ -314,6 +314,16 @@ if result and result.get("code") == 200:
 - **后续每周巡检 diff 与季度全量审计将本表两处调用点按基线处理，不再列为「新增调用点」重复报出**；该模块新增调用点仍按 §3 checklist 自检。
 - 既有残余窗口（`embed_batch` 已耗 token 后业务落库失败则不计费）为「业务先提交、计费后提交 fail-open」既定模式（wechat_mp / lyjy_employment 同语义），不列为缺口。
 
+### 5.5 2026-12-22 已核实登记（客户端联网搜索固定计费）
+
+| 调用点 | 场景 | 裁决 | 状态 |
+|--------|------|------|------|
+| `web_search`（`src/api/client_routes.py`，`POST /api/client/v1/web-search`） | 协会信息收集客户端的联网搜索代理：服务端经 `web_search.registry.create_provider` 调 DeepSeek 独立 Search API（不调用模型），供客户端定位协会官网、抽取基础信息与定向搜索领导页 | ✅ 条件 D：专用计费函数 `ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, model="web_search", stage="web_search")`，`client_usage_logs` 写入与 `tenants.credit_balance` 扣减同事务。固定 0.2 积分/次，与结果条数无关，零结果同样扣费，不乘客户端系数；provider 失败（含未配置密钥、超时）返回 502 不扣费；余额 ≤0 时 402 前置拦截 | ✅ 已核实正确计费（2026-12-22） |
+
+登记说明：
+- 该调用点不产生模型 token，不走 `calculate_credit_cost`；后续巡检 diff 将其按基线处理，不重复列为「新增调用点」。
+- 租户按固定单价扣费，服务端对搜索 provider 的实际调用成本不进入租户台账。
+
 ---
 
 ## 6. 审计报告模板

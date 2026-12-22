@@ -3,7 +3,7 @@
 文件：%LOCALAPPDATA%\\AidWorkAgent\\association-client\\logs\\evidence\\{协会名}_{YYYY-MM-DD}.log
 
 记录内容（按采集链路）：
-- 文心：发送的问句、文心输出的回答原文
+- 联网搜索：发送的问句、返回结果的标题与链接
 - 微信搜一搜：每次搜索的查询词、列表页复制文本、详情页复制文本（含 OCR 文本）
 
 与 app.log 的分工：app.log 记脱敏进度/审计事件（会滚动清理）；证据日志保存
@@ -47,7 +47,7 @@ def evidence_log(association_name: str, kind: str, text: object) -> None:
 
     Args:
         association_name: 协会名（决定文件名）
-        kind: 片段类型（如「文心·问句」「微信搜手机·详情文本·第2条」）
+        kind: 片段类型（如「联网搜索·问句」「微信搜手机·详情文本·第2条」）
         text: 原文内容（str/None 均可；None 记为 <空>）
     """
     try:

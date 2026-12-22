@@ -49,14 +49,14 @@ from runtime.proxy_gateway import NoCreditError, ProxyLLMGateway  # noqa: E402
 from src.services.association_browser_endpoint import CDP_URL  # noqa: E402
 
 
-# wenxin_browser 错误码 → 给最终用户看的友好文案（emit_error 的 message）。
+# collector_browser 错误码 → 给最终用户看的友好文案（emit_error 的 message）。
 # 文案要能自助排查：没装浏览器说装哪个；端口起不来给重启路径。
 _BROWSER_FAILURE_MESSAGES = {
     "BROWSER_NOT_FOUND": (
-        "未找到可用的浏览器。打开文心和协会官网都需要浏览器，"
+        "未找到可用的浏览器。打开协会官网需要浏览器，"
         "请安装 Google Chrome 或 Microsoft Edge 后重新运行。"
     ),
-    "WENXIN_BROWSER_NOT_READY": (
+    "BROWSER_NOT_READY": (
         "浏览器已启动但调试端口未就绪，可能被其他程序占用或被系统策略禁用。"
         "请关闭本工具后重试，仍不行请重启电脑。"
     ),
@@ -278,8 +278,8 @@ async def cmd_collect(args: argparse.Namespace) -> int:
         from src.services.association_enrichment_providers import ProjectAssociationProviders
 
         def _audit_to_log(**event):
-            # 审计事件落到 app.log，便于排查采集分支（文心原文 wenxin_collected /
-            # 降级 wenxin_fallback）、原文长度、失败 note（captcha/cdp_attach_failed 等）。
+            # 审计事件落到 app.log，便于排查采集分支（联网搜索 web_search_collected /
+            # 不可用降级 web_search_fallback）、结果条数、失败原因码（web_search_unavailable 等）。
             # association/stage/kind/detail 透传给遥测：经 /api/client/v1/logs 落到
             # 服务端 client_usage_logs（官网未拿到秘书长等事件按 audit_kind 可查）
             extra = {"stage": event.get("stage", ""), "audit_kind": event.get("kind", "")}
@@ -300,26 +300,26 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             audit_callback=_audit_to_log,
         )
 
-        # 第1步文心联网采集和第2步官网采集都依赖常开调试浏览器(9333)。浏览器
-        # 不可用时批次直接失败——此前仅打 WARNING 继续跑，客户机没装浏览器时
-        # 官网采集被静默跳过、积分照扣，用户不知道原因。
+        # 第1步联网搜索（服务端执行，不依赖本机浏览器）和第2步官网采集依赖
+        # 常开调试浏览器(9333)。浏览器不可用时批次直接失败——此前仅打 WARNING
+        # 继续跑，客户机没装浏览器时官网采集被静默跳过、积分照扣，用户不知道原因。
         try:
-            from runtime.wenxin_browser import ensure_wenxin_browser
+            from runtime.collector_browser import ensure_collector_browser
 
-            await ensure_wenxin_browser()
-            emit_log("INFO", f"文心采集浏览器已就绪({CDP_URL})")
+            await ensure_collector_browser()
+            emit_log("INFO", f"采集浏览器已就绪({CDP_URL})")
         except Exception as exc:
             message = str(exc)
-            # wenxin_browser 的错误以「CODE: 文案」开头（BROWSER_NOT_FOUND /
-            # WENXIN_BROWSER_NOT_READY），映射成给最终用户看的友好文案；
-            # 不带错误码前缀的意外异常用稳定码 WENXIN_BROWSER_UNAVAILABLE，
+            # collector_browser 的错误以「CODE: 文案」开头（BROWSER_NOT_FOUND /
+            # BROWSER_NOT_READY），映射成给最终用户看的友好文案；
+            # 不带错误码前缀的意外异常用稳定码 BROWSER_UNAVAILABLE，
             # 原始文本附在文案里（码与文案不脱节）。
             match = re.match(r"([A-Z][A-Z0-9_]+):", message)
             if match:
                 error_code = match.group(1)
                 friendly = _BROWSER_FAILURE_MESSAGES.get(error_code, message)
             else:
-                error_code = "WENXIN_BROWSER_UNAVAILABLE"
+                error_code = "BROWSER_UNAVAILABLE"
                 friendly = f"浏览器启动失败：{message}"
             emit_error(
                 association="",
@@ -341,7 +341,6 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             fallback_profile_provider=providers.search_profile,
             wechat_mobile_provider=providers.wechat_mobile,
             wechat_leader_name_provider=providers.wechat_search_leader_name,
-            wenxin_secretary_mobile_provider=providers.wenxin_search_secretary_mobile,
             headless=False,
             progress_reporter=reporter,
             credit_guard=_make_credit_guard(server_url, access_token),

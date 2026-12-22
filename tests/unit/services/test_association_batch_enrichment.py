@@ -1,6 +1,7 @@
 import csv
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -821,149 +822,419 @@ async def test_website_only_official_profile_uses_fallback_then_wechat():
     assert row.values["official_website"] == "https://association.example.cn/"
     assert row.values["secretary_general_name"] == "潘华"
     assert row.values["secretary_general_mobile"] == "18612345678"
-    assert "wenxin_search" in row.sources
+    assert "web_search" in row.sources
+
+
+CLI_ROOT = (
+    Path(__file__).resolve().parents[3] / "clients" / "association-client-cli"
+)
+
+
+@pytest.fixture()
+def web_search_errors(monkeypatch):
+    """加载 runtime.proxy_gateway 的稳定异常类型（容器/本地都可 import）。
+
+    服务端模块不能静态 import runtime 包（服务端环境没有该顶层包），
+    测试通过 syspath 前缀加载真实异常类，模拟客户端 CLI 注入的
+    web_search 可调用抛出的异常。
+    """
+    monkeypatch.syspath_prepend(str(CLI_ROOT))
+    for name in ("runtime.proxy_gateway", "runtime"):
+        sys.modules.pop(name, None)
+    import runtime.proxy_gateway as proxy
+
+    yield proxy
+    for name in ("runtime.proxy_gateway", "runtime"):
+        sys.modules.pop(name, None)
+
+
+class _FakeWebSearch:
+    """按次序返回预设结果/异常的可注入 web_search，记录每次入参。"""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.queries = []
+        self.kwargs = []
+
+    async def __call__(self, query, **kwargs):
+        self.queries.append(query)
+        self.kwargs.append(kwargs)
+        response = self.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    @property
+    def calls(self):
+        return len(self.queries)
+
+
+def _audit_events(events):
+    return [event.get("kind") for event in events]
 
 
 @pytest.mark.asyncio
-async def test_search_profile_returns_basic_info(monkeypatch, tmp_path):
-    """文心采集失败时降级 llm_gateway 直出（DeepSeek 不联网）。
+async def test_search_profile_website_taken_verbatim_from_results(
+    monkeypatch, tmp_path
+):
+    """官网必须逐字取自某条搜索结果的链接；基础字段从标题与摘要抽取。
 
-    DeepSeek 直出不联网，秘书长/会员/办公室负责人姓名及手机号即使模型返回也
-    强制 null（避免过期/幻觉，交给官网组织领导页或微信搜一搜精确取证）。
-    显式 mock _collect_wenxin 返回 None，避免依赖 runtime import / 9222 状态。
+    联网路径返回三个联系人姓名（搜索结果明确写明）；手机号恒为 None。
+    官网已定 → 不再发起第二次搜索。结果本身就是根地址时保持不变。
     """
     import src.services.association_enrichment_providers as module
 
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_wenxin(_name):
-        return None  # 文心采集失败 → fallback DeepSeek 直出
-    monkeypatch.setattr(providers, "_collect_wenxin", fake_wenxin)
-
-    mock_result = {name: None for name in PROFILE_FIELDS}
-    mock_result["address"] = "北京市测试路1号"
-    mock_result["official_website"] = "https://example.cn"
-    # 模型瞎给的姓名/手机号——fallback 分支必须强制清掉
-    mock_result["secretary_general_name"] = "李四"
-    mock_result["member_director_name"] = "王五"
-    mock_result["office_director_name"] = "赵六"
-    mock_result["secretary_general_mobile"] = "13800000000"
-
-    class MockGateway:
-        async def chat(self, **kwargs):
-            return {"content": json.dumps(mock_result, ensure_ascii=False)}
-
-    monkeypatch.setattr(module, "llm_gateway", MockGateway())
-
-    result = await providers.search_profile("测试协会")
-    assert result["address"] == "北京市测试路1号"
-    assert result["secretary_general_name"] is None
-    assert result["member_director_name"] is None
-    assert result["office_director_name"] is None
-    assert result["secretary_general_mobile"] is None
-
-
-class _RecordingGateway:
-    """记录 DeepSeek 收到的 messages，供验证文心/降级分支用。"""
-
-    def __init__(self, content: str):
-        self.content = content
-        self.messages = None
-
-    async def chat(self, **kwargs):
-        self.messages = kwargs.get("messages")
-        return {"content": self.content}
-
-
-@pytest.mark.asyncio
-async def test_search_profile_parses_wenxin_raw_text(monkeypatch, tmp_path):
-    """文心联网采集到原文时，DeepSeek 从原文提取——官网/三个联系人姓名均来自原文。"""
-    import src.services.association_enrichment_providers as module
-
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    wenxin_answer = (
-        "地址：北京市测试路1号\n"
-        "官网网址：http://www.zgct.org.cn\n"
-        "主管单位：工业和信息化部\n"
-        "现任秘书长：李四\n"
-        "会员服务部主任：王五\n"
-        "办公室主任：赵六"
-    )
-
-    async def fake_wenxin(name):
-        assert name == "测试协会"
-        return {"ok": True, "answer": wenxin_answer, "note": ""}
-
-    monkeypatch.setattr(providers, "_collect_wenxin", fake_wenxin)
-
+    results = [
+        {
+            "title": "测试协会官方网站",
+            "url": "https://www.cst.org.cn/",
+            "source": "测试协会",
+            "content": "测试协会官方网站。现任秘书长：李四。会员部主任：王五。办公室主任：赵六。地址：北京市测试路1号。",
+            "score": 2.5,
+        },
+        {
+            "title": "测试协会 - 百度百科",
+            "url": "https://baike.baidu.com/item/测试协会",
+            "source": "百度百科",
+            "content": "测试协会是全国性社会组织。",
+            "score": 1.0,
+        },
+    ]
+    search = _FakeWebSearch([{"results": results, "provider": "deepseek", "count": 2}])
     parsed = {name: None for name in PROFILE_FIELDS}
     parsed["address"] = "北京市测试路1号"
-    parsed["official_website"] = "http://www.zgct.org.cn"
+    parsed["official_website"] = "https://www.cst.org.cn/"
     parsed["secretary_general_name"] = "李四"
     parsed["member_director_name"] = "王五"
     parsed["office_director_name"] = "赵六"
     gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
     monkeypatch.setattr(module, "llm_gateway", gateway)
+    events = []
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path, web_search=search, audit_callback=lambda **e: events.append(e)
+    )
 
     result = await providers.search_profile("测试协会")
 
-    # DeepSeek 收到的必须是文心原文，而非泛泛提问（降级路径）
-    assert "原文" in gateway.messages[0]["content"]
-    assert wenxin_answer in gateway.messages[1]["content"]
-    assert "给出测试协会的以下信息" not in gateway.messages[1]["content"]
-    # 官网/三个联系人姓名从原文提取（文心联网，可靠）；手机号强制 null（由微信取证）
-    assert result["official_website"] == "http://www.zgct.org.cn"
+    assert search.queries == ["测试协会 官网"]
+    assert search.kwargs[0]["max_results"] == 8
+    assert result["official_website"] == "https://www.cst.org.cn/"
     assert result["address"] == "北京市测试路1号"
     assert result["secretary_general_name"] == "李四"
     assert result["member_director_name"] == "王五"
     assert result["office_director_name"] == "赵六"
     assert result["secretary_general_mobile"] is None
+    assert result["member_director_mobile"] is None
+    assert result["office_director_mobile"] is None
+    # LLM 输入是编号列表：序号|站点名|标题|链接|摘要（摘要截断 500 字）
+    user_content = gateway.messages[1]["content"]
+    assert "1|测试协会|测试协会官方网站|https://www.cst.org.cn/|" in user_content
+    assert "2|百度百科|测试协会 - 百度百科|https://baike.baidu.com/item/测试协会|" in user_content
+    assert _audit_events(events) == ["web_search_collected"]
+    assert "2" in str(events[0].get("summary"))
 
 
 @pytest.mark.asyncio
-async def test_search_profile_falls_back_when_wenxin_returns_none(monkeypatch, tmp_path):
-    """文心 spawn 失败/返回 None 时，降级原 DeepSeek 直出（保底，不至整步空）。"""
+async def test_search_profile_deep_page_normalized_to_site_root(
+    monkeypatch, tmp_path
+):
+    """结果链接是深层页面 → 校验通过后归一为 scheme://netloc/ 站点根。
+
+    真机结果里协会自有域名多为深层页（如 content.html?articleId=…），
+    第 2 步要从首页进入才拿得到导航；归一发生在防幻觉校验之后，
+    LLM 编造的深层网址仍然被置空。
+    """
     import src.services.association_enrichment_providers as module
 
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
+    results = [
+        {
+            "title": "协会概况 - 中国钢铁工业协会",
+            "url": "https://www.chinaisa.org.cn/gxportal/xfgl/portal/content.html?articleId=123",
+            "source": "中国钢铁工业协会",
+            "content": "中国钢铁工业协会官方网站",
+            "score": 2.5,
+        },
+    ]
+    search = _FakeWebSearch([{"results": results, "provider": "deepseek", "count": 1}])
+    parsed = {name: None for name in PROFILE_FIELDS}
+    # LLM 逐字返回结果链接（含协议与端口时同样保留）
+    parsed["official_website"] = (
+        "https://www.chinaisa.org.cn/gxportal/xfgl/portal/content.html?articleId=123"
+    )
+    gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
+    monkeypatch.setattr(module, "llm_gateway", gateway)
+    providers = ProjectAssociationProviders(repository_root=tmp_path, web_search=search)
 
-    async def fake_wenxin(name):
-        return None
+    result = await providers.search_profile("测试协会")
 
-    monkeypatch.setattr(providers, "_collect_wenxin", fake_wenxin)
+    assert result["official_website"] == "https://www.chinaisa.org.cn/"
+
+
+@pytest.mark.asyncio
+async def test_search_profile_root_url_with_port_kept_on_normalize(
+    monkeypatch, tmp_path
+):
+    """根归一保留结果里的 scheme 与端口；结果就是根地址时不变。"""
+    import src.services.association_enrichment_providers as module
+
+    results = [
+        {
+            "title": "测试协会官网（8000 端口）",
+            "url": "http://www.cst.org.cn:8000/portal/index.html",
+            "source": "",
+            "content": "测试协会官方网站",
+            "score": 2.5,
+        },
+        {
+            "title": "测试协会（无路径根地址）",
+            "url": "https://cst.example.org",
+            "source": "",
+            "content": "测试协会官方网站",
+            "score": 2.0,
+        },
+    ]
+    search = _FakeWebSearch([
+        {"results": results[:1], "provider": "deepseek", "count": 1},
+        {"results": results, "provider": "deepseek", "count": 2},
+    ])
+    gateway = _RecordingGateway([
+        json.dumps({name: None for name in PROFILE_FIELDS}, ensure_ascii=False),
+        json.dumps(
+            {**{name: None for name in PROFILE_FIELDS},
+             "official_website": "http://www.cst.org.cn:8000/portal/index.html"},
+            ensure_ascii=False,
+        ),
+    ])
+    monkeypatch.setattr(module, "llm_gateway", gateway)
+    providers = ProjectAssociationProviders(repository_root=tmp_path, web_search=search)
+
+    result = await providers.search_profile("测试协会")
+
+    assert result["official_website"] == "http://www.cst.org.cn:8000/"
+
+
+@pytest.mark.asyncio
+async def test_search_profile_rejects_website_not_in_results(
+    monkeypatch, tmp_path
+):
+    """LLM 编造（改写）的官网网址被置 None 并审计 web_search_url_rejected。"""
+    import src.services.association_enrichment_providers as module
+
+    results = [
+        {
+            "title": "测试协会官网",
+            "url": "https://www.cst.org.cn/",
+            "content": "测试协会官方网站",
+            "score": 2.5,
+        },
+    ]
+    search = _FakeWebSearch([
+        {"results": results, "provider": "deepseek", "count": 1},
+        [],  # 第二次搜索无结果（官网被拒后触发重搜）
+    ])
+    parsed = {name: None for name in PROFILE_FIELDS}
+    # 模型编造了结果里没有的域名（主机对不上任何一条结果链接）
+    parsed["official_website"] = "http://www.cst-fake.org.cn/about"
+    gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
+    monkeypatch.setattr(module, "llm_gateway", gateway)
+    events = []
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path, web_search=search, audit_callback=lambda **e: events.append(e)
+    )
+
+    result = await providers.search_profile("测试协会")
+
+    assert result["official_website"] is None
+    assert "web_search_url_rejected" in _audit_events(events)
+    assert search.calls == 2  # 官网被拒后重搜一次，仍无果 → 保持 None
+
+
+class _RecordingGateway:
+    """记录 LLM 收到的 messages，供验证联网搜索/降级分支用。
+
+    content 传 list 时按调用次序依次返回（最后一次调用重复返回末项）；
+    传 str 时所有调用返回同一内容。
+    """
+
+    def __init__(self, content):
+        self.contents = list(content) if isinstance(content, list) else [content]
+        self.messages = None
+
+    async def chat(self, **kwargs):
+        self.messages = kwargs.get("messages")
+        if len(self.contents) > 1:
+            return {"content": self.contents.pop(0)}
+        return {"content": self.contents[0]}
+
+
+@pytest.mark.asyncio
+async def test_search_profile_second_search_merges_dedupes_and_backfills(
+    monkeypatch, tmp_path
+):
+    """第一次没定出官网 → 换「官方网站」再搜一次；两次结果按 url 去重合并。
+
+    第二次抽取的非空字段回填第一次为空的字段；每家协会第 1 步最多 2 次搜索。
+    """
+    import src.services.association_enrichment_providers as module
+
+    first_results = [
+        {
+            "title": "测试协会 - 百度百科",
+            "url": "https://baike.baidu.com/item/测试协会",
+            "content": "测试协会是全国性社会组织。",
+            "score": 1.0,
+        },
+    ]
+    second_results = [
+        {
+            "title": "测试协会官方网站",
+            "url": "https://www.cst.org.cn/",
+            "content": "测试协会官方网站，现任秘书长李四。",
+            "score": 2.5,
+        },
+        {
+            "title": "测试协会 - 百度百科（重复）",
+            "url": "https://baike.baidu.com/item/测试协会",
+            "content": "重复条目，应按 url 去重。",
+            "score": 0.5,
+        },
+    ]
+    search = _FakeWebSearch([
+        {"results": first_results, "provider": "deepseek", "count": 1},
+        {"results": second_results, "provider": "deepseek", "count": 2},
+    ])
+    first_parsed = {name: None for name in PROFILE_FIELDS}
+    first_parsed["address"] = "北京市测试路1号"
+    second_parsed = {name: None for name in PROFILE_FIELDS}
+    second_parsed["official_website"] = "https://www.cst.org.cn/"
+    second_parsed["secretary_general_name"] = "李四"
+    gateway = _RecordingGateway([
+        json.dumps(first_parsed, ensure_ascii=False),
+        json.dumps(second_parsed, ensure_ascii=False),
+    ])
+    monkeypatch.setattr(module, "llm_gateway", gateway)
+    providers = ProjectAssociationProviders(repository_root=tmp_path, web_search=search)
+
+    result = await providers.search_profile("测试协会")
+
+    assert search.queries == ["测试协会 官网", "测试协会 官方网站"]
+    # 合并后的第二次抽取输入：两个 url 各出现一次
+    merged_content = gateway.messages[1]["content"]
+    assert merged_content.count("https://baike.baidu.com/item/测试协会") == 1
+    assert "https://www.cst.org.cn/" in merged_content
+    # 官网来自第二次抽取；地址保留第一次的值（回填只填空字段）
+    assert result["official_website"] == "https://www.cst.org.cn/"
+    assert result["secretary_general_name"] == "李四"
+    assert result["address"] == "北京市测试路1号"
+    assert search.calls == 2  # 最多两次
+
+
+@pytest.mark.asyncio
+async def test_search_profile_unavailable_falls_back_to_direct(
+    monkeypatch, tmp_path, web_search_errors
+):
+    """搜索不可用（旧服务端 404）→ 审计后走原不联网直出，联系人姓名强制 None。"""
+    import src.services.association_enrichment_providers as module
+
+    search = _FakeWebSearch([
+        web_search_errors.WebSearchError("Not Found", code="WEB_SEARCH_HTTP_404"),
+    ])
+    parsed = {name: None for name in PROFILE_FIELDS}
+    parsed["address"] = "北京市测试路1号"
+    parsed["official_website"] = "https://example.cn"
+    # 模型直出瞎给的姓名/手机号——直出分支必须强制清掉
+    parsed["secretary_general_name"] = "李四"
+    parsed["member_director_name"] = "王五"
+    parsed["office_director_name"] = "赵六"
+    parsed["secretary_general_mobile"] = "13800000000"
+    gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
+    monkeypatch.setattr(module, "llm_gateway", gateway)
+    events = []
+    providers = ProjectAssociationProviders(
+        repository_root=tmp_path, web_search=search, audit_callback=lambda **e: events.append(e)
+    )
+
+    result = await providers.search_profile("测试协会")
+
+    assert result["address"] == "北京市测试路1号"
+    assert result["official_website"] == "https://example.cn"
+    assert result["secretary_general_name"] is None
+    assert result["member_director_name"] is None
+    assert result["office_director_name"] is None
+    assert result["secretary_general_mobile"] is None
+    assert _audit_events(events)[:2] == ["web_search_unavailable", "web_search_fallback"]
+    assert str(events[0].get("summary")) == "WEB_SEARCH_HTTP_404"
+    assert search.calls == 1  # 不可用后不重搜
+    # 直出 prompt 原样保留：泛泛提问，不含编号列表
+    assert "给出测试协会的以下信息" in gateway.messages[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_search_profile_no_credit_error_propagates(
+    monkeypatch, tmp_path, web_search_errors
+):
+    """余额不足必须原样抛出（与 _strict_json_chat 的 NoCreditError 口径一致）。"""
+    import src.services.association_enrichment_providers as module
+
+    search = _FakeWebSearch([
+        web_search_errors.NoCreditError("积分余额不足"),
+    ])
+    providers = ProjectAssociationProviders(repository_root=tmp_path, web_search=search)
+
+    with pytest.raises(web_search_errors.NoCreditError):
+        await providers.search_profile("测试协会")
+
+
+@pytest.mark.asyncio
+async def test_search_profile_without_web_search_capability_direct_out(
+    monkeypatch, tmp_path
+):
+    """未注入 web_search 且网关没有该方法（服务端内部模式）→ 不联网直出。"""
+    import src.services.association_enrichment_providers as module
 
     parsed = {name: None for name in PROFILE_FIELDS}
     parsed["official_website"] = "https://example.cn"
     gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
+    assert not hasattr(gateway, "web_search")
     monkeypatch.setattr(module, "llm_gateway", gateway)
+    providers = ProjectAssociationProviders(repository_root=tmp_path)
 
     result = await providers.search_profile("测试协会")
 
-    # 降级：user content 是泛泛提问，不含原文
     assert "给出测试协会的以下信息" in gateway.messages[1]["content"]
     assert result["official_website"] == "https://example.cn"
 
 
 @pytest.mark.asyncio
-async def test_search_profile_falls_back_on_captcha(monkeypatch, tmp_path):
-    """文心返回验证码时，降级 DeepSeek 直出。"""
+async def test_search_profile_resolves_web_search_from_proxy_gateway(
+    monkeypatch, tmp_path, web_search_errors
+):
+    """未显式注入时，从 ProxyLLMGateway 的 web_search 方法解析（客户端模式）。"""
     import src.services.association_enrichment_providers as module
 
+    class _ProxyGatewayStub:
+        def __init__(self):
+            self.search_calls = []
+
+        async def web_search(self, query, **kwargs):
+            self.search_calls.append((query, kwargs))
+            raise web_search_errors.WebSearchError(
+                "old server", code="WEB_SEARCH_HTTP_404"
+            )
+
+        async def chat(self, **kwargs):
+            parsed = {name: None for name in PROFILE_FIELDS}
+            parsed["address"] = "北京市"
+            return {"content": json.dumps(parsed, ensure_ascii=False)}
+
+    proxy_gateway = _ProxyGatewayStub()
+    monkeypatch.setattr(module, "llm_gateway", proxy_gateway)
     providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_wenxin(name):
-        return {"ok": False, "answer": "", "note": "captcha"}
-
-    monkeypatch.setattr(providers, "_collect_wenxin", fake_wenxin)
-
-    parsed = {name: None for name in PROFILE_FIELDS}
-    gateway = _RecordingGateway(json.dumps(parsed, ensure_ascii=False))
-    monkeypatch.setattr(module, "llm_gateway", gateway)
 
     result = await providers.search_profile("测试协会")
 
-    assert gateway.messages is not None
-    assert all(v is None for v in result.values())
+    assert proxy_gateway.search_calls[0][0] == "测试协会 官网"
+    assert result["address"] == "北京市"
 
 
 @pytest.mark.asyncio
@@ -1157,10 +1428,10 @@ async def test_official_main_extraction_failure_still_runs_leadership_fallback(
 async def test_official_missing_secretary_triggers_llm_leadership_search(
     monkeypatch, tmp_path
 ):
-    """词表采集没拿到秘书长 → 触发 LLM 逐层导航搜索，找到后纠错（覆盖文心错值）。
+    """词表采集没拿到秘书长 → 触发 LLM 逐层导航搜索，找到后纠错（覆盖第 1 步错值）。
 
-    这是官网纠正文心错秘书长姓名的主链路：搜索找到的页面交给 _extract_leadership，
-    提取结果经 enricher override=True 覆盖文心值。
+    这是官网纠正联网搜索错秘书长姓名的主链路：搜索找到的页面交给
+    _extract_leadership，提取结果经 enricher override=True 覆盖第 1 步的值。
     """
     import src.services.association_enrichment_providers as module
     from src.services.association_profile_extractor import (
@@ -1219,6 +1490,78 @@ async def test_official_missing_secretary_triggers_llm_leadership_search(
 
 
 @pytest.mark.asyncio
+async def test_official_focused_leadership_prefers_secretary_binding_pages(
+    monkeypatch, tmp_path
+):
+    """领导专项提取的页面：标题命中领导词的在前，同类按「秘书长-姓名绑定数」排，取前 3。
+
+    真机（焊接协会）：全站页面标题是同一句站点口号，只按标题排序时名单页
+    （「协会秘书长（以姓氏笔画为序） 郭枭」）被首页新闻挤出前 2，专项提取
+    拿不到名单页，秘书长为空后又去跑 300s 的逐层搜索。
+    """
+    import src.services.association_enrichment_providers as module
+    from src.services.association_profile_extractor import (
+        ExtractionResult,
+        VerifiedOfficialPage,
+    )
+
+    providers = ProjectAssociationProviders(repository_root=tmp_path)
+    slogan = "协会网站—行业最权威的专业网站"
+
+    def page(path, content):
+        return VerifiedOfficialPage(
+            url=f"https://example.cn{path}",
+            title=slogan,
+            content=content,
+            verified_official=True,
+        )
+
+    homepage = page("/", "秘书长出席年会。秘书长带队调研。" * 20)
+    image_org = page("/structure", "协会组织机构（图片）秘书处")
+    roster = page(
+        "/councils",
+        "第九届 第八届 第七届 协会会长（以姓氏笔画为序） 刘清勇 "
+        "协会秘书长（以姓氏笔画为序） 郭枭 协会副秘书长（以姓氏笔画为序） 方乃文" * 5,
+    )
+    intro = page("/intro", "协会简介。" * 100)
+
+    async def collect(*_args, **_kwargs):
+        return [homepage, image_org, roster, intro]
+
+    async def extract(*_args, **_kwargs):
+        return ExtractionResult(status="inconclusive", reason_code="STRICT_JSON_INVALID")
+
+    captured = []
+
+    async def focused(pages, _domain):
+        captured.append(list(pages))
+        return {
+            "secretary_general_name": "郭枭",
+            "member_director_name": None,
+            "office_director_name": None,
+        }
+
+    async def no_last_resort(*_args, **_kwargs):
+        raise AssertionError("名单页必须进入专项提取，不应再跑逐层搜索")
+
+    monkeypatch.setattr(module, "collect_official_pages_with_playwright", collect)
+    monkeypatch.setattr(module, "extract_association_profile", extract)
+    monkeypatch.setattr(
+        "src.services.official_site_leadership_search.search_leadership_pages_with_playwright",
+        no_last_resort,
+    )
+    monkeypatch.setattr(providers, "_extract_leadership", focused)
+
+    result = await providers.collect_official_profile(
+        "https://example.cn", False, association_name="测试协会"
+    )
+
+    assert result["secretary_general_name"] == "郭枭"
+    assert captured[0][0] is roster
+    assert captured[0] == [roster, homepage, image_org]
+
+
+@pytest.mark.asyncio
 async def test_official_secretary_found_skips_llm_leadership_search(
     monkeypatch, tmp_path
 ):
@@ -1261,7 +1604,7 @@ async def test_credit_guard_stops_batch_before_next_association():
     """余额守卫抛异常 → 当前协会标 aborted、批次熔断，后续协会不再处理。
 
     真机教训：中途 402（NoCreditError）被当单协会失败吞掉后，后续协会仍会
-    白跑文心/微信等不计费步骤且无提醒——守卫把透支/白跑范围压到一个协会。
+    白跑微信等不计费步骤且无提醒——守卫把透支/白跑范围压到一个协会。
     """
 
     async def collect(_url, _headless, **_kwargs):
@@ -1718,461 +2061,77 @@ async def test_wechat_invalid_json_audits_response_error(monkeypatch, tmp_path):
     assert events[-1]["summary"] == "WECHAT_RPA_RESPONSE_INVALID"
 
 
-# ---- 秘书长手机号「文心快速路径」enricher 级测试 ----
+# ---- 第4步：秘书长与其他角色一致，直接走微信搜一搜 ----
 
 
 @pytest.mark.asyncio
-async def test_secretary_wenxin_hit_skips_wechat():
-    """秘书长文心命中手机号 → 填值并跳过微信；会员/办公室负责人仍走微信。"""
-    async def collect(url, _headless, **kwargs):
-        return {}
-
-    async def fallback(_name):
-        return {
-            "secretary_general_name": "秘书长乙",
-            "member_director_name": "会员丙",
-            "office_director_name": "办公室丁",
-        }
-
-    wenxin_calls = []
-    async def wenxin_secretary_mobile(association, name):
-        wenxin_calls.append((association, name))
-        return "13812345678"  # 秘书长文心命中
-
+async def test_secretary_without_mobile_goes_straight_to_wechat():
+    """联网查电话的快速路径已移除：秘书长无手机号时直接进入微信检索。"""
     wechat_calls = []
-    async def wechat(association, person, role):
-        wechat_calls.append((association, person, role))
-        return "13900000000"
+
+    async def collect(_url, _headless, **kwargs):
+        return {}
+
+    async def fallback(_name):
+        return {"secretary_general_name": "秘书长乙"}
+
+    async def wechat(_association, _person, role):
+        wechat_calls.append(role)
+        if role == "秘书长":
+            return "13812345678"
+        return None
 
     enricher = AssociationBatchEnricher(
         official_profile_collector=collect,
         fallback_profile_provider=fallback,
         wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin_secretary_mobile,
     )
     row = await enricher.enrich_one("测试协会")
 
+    assert wechat_calls[0] == "秘书长"
     assert row.values["secretary_general_mobile"] == "13812345678"
-    assert row.values["member_director_mobile"] == "13900000000"
-    assert row.values["office_director_mobile"] == "13900000000"
-    assert "wenxin_mobile:秘书长" in row.sources
-    assert "wechat:会员部主任" in row.sources
-    assert "wechat:办公室主任" in row.sources
-    assert "wechat:秘书长" not in row.sources
-    # 秘书长走文心（命中跳过微信），会员/办公室负责人走微信
-    assert wechat_calls == [
-        ("测试协会", "会员丙", "会员部主任"),
-        ("测试协会", "办公室丁", "办公室主任"),
-    ]
-    assert wenxin_calls == [("测试协会", "秘书长乙")]
-
-
-@pytest.mark.asyncio
-async def test_secretary_wenxin_miss_falls_back_to_wechat():
-    """秘书长文心未命中(返None) → 落回微信搜一搜。"""
-    async def collect(url, _headless, **kwargs):
-        return {}
-
-    async def fallback(_name):
-        return {"secretary_general_name": "秘书长乙"}
-
-    async def wenxin_secretary_mobile(_association, _name):
-        return None  # 文心未查到
-
-    async def wechat(_association, _person, role):
-        return "13900000001" if role == "秘书长" else "13900000000"
-
-    enricher = AssociationBatchEnricher(
-        official_profile_collector=collect,
-        fallback_profile_provider=fallback,
-        wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin_secretary_mobile,
-    )
-    row = await enricher.enrich_one("测试协会")
-
-    assert row.values["secretary_general_mobile"] == "13900000001"
-    assert "wechat:秘书长" in row.sources
-    assert "wenxin_mobile:秘书长" not in row.sources
-
-
-@pytest.mark.asyncio
-async def test_secretary_wenxin_exception_falls_back_to_wechat():
-    """秘书长文心 provider 抛异常 → 不崩，落回微信兜底。"""
-    async def collect(url, _headless, **kwargs):
-        return {}
-
-    async def fallback(_name):
-        return {"secretary_general_name": "秘书长乙"}
-
-    async def wenxin_secretary_mobile(_association, _name):
-        raise RuntimeError("wenxin boom")
-
-    async def wechat(_association, _person, role):
-        return "13900000002" if role == "秘书长" else "13900000000"
-
-    enricher = AssociationBatchEnricher(
-        official_profile_collector=collect,
-        fallback_profile_provider=fallback,
-        wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin_secretary_mobile,
-    )
-    row = await enricher.enrich_one("测试协会")
-
-    assert row.values["secretary_general_mobile"] == "13900000002"
     assert "wechat:秘书长" in row.sources
 
 
-@pytest.mark.asyncio
-async def test_non_secretary_roles_never_use_wenxin_mobile():
-    """会员/办公室负责人手机号永远不走文心（只秘书长走文心快速路径）。"""
-    async def collect(url, _headless, **kwargs):
-        return {}
-
-    async def fallback(_name):
-        return {
-            "secretary_general_name": "秘书长乙",
-            "member_director_name": "会员丙",
-            "office_director_name": "办公室丁",
-        }
-
-    wenxin_calls = []
-    async def wenxin_secretary_mobile(_association, name):
-        wenxin_calls.append(name)
-        return None
-
-    async def wechat(_association, _person, _role):
-        return None
-
-    enricher = AssociationBatchEnricher(
-        official_profile_collector=collect,
-        fallback_profile_provider=fallback,
-        wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin_secretary_mobile,
-    )
-    await enricher.enrich_one("测试协会")
-
-    # 文心只被秘书长调用一次，会员/办公室负责人从不调用
-    assert wenxin_calls == ["秘书长乙"]
-
-
-@pytest.mark.asyncio
-async def test_secretary_wenxin_skipped_when_no_secretary_name():
-    """无秘书长姓名时，文心 provider 不被调用（Step4 守卫先 continue）。"""
-    async def collect(url, _headless, **kwargs):
-        return {}
-
-    async def fallback(_name):
-        return {"member_director_name": "会员丙"}  # 无秘书长姓名
-
-    wenxin_calls = []
-    async def wenxin_secretary_mobile(_association, name):
-        wenxin_calls.append(name)
-        return None
-
-    async def wechat(_association, _person, _role):
-        return None
-
-    enricher = AssociationBatchEnricher(
-        official_profile_collector=collect,
-        fallback_profile_provider=fallback,
-        wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin_secretary_mobile,
-    )
-    await enricher.enrich_one("测试协会")
-
-    assert wenxin_calls == []
-
-
-# ---- wenxin_search_secretary_mobile providers 级测试（候选圈选 + LLM 判别归属）----
-
-
-class _MobileJudgeGateway:
-    """按号码返回固定 mobile/landline 判别结果的假网关。"""
-
-    def __init__(self, mobile=None, landline=None):
-        self.mobile = mobile
-        self.landline = landline
-        self.messages = None
-
-    async def chat(self, **kwargs):
-        self.messages = kwargs.get("messages")
-        return {"content": json.dumps(
-            {"mobile": self.mobile, "landline": self.landline},
-            ensure_ascii=False,
-        )}
-
-
-def _audit_kinds(events):
-    return [event.get("kind") for event in events]
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_extracts_valid_number(monkeypatch, tmp_path):
-    """文心回答明确绑定秘书长本人 + LLM 确认 → 返回该号码。"""
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    queries = []
-
-    async def fake_query(query, **kwargs):
-        queries.append(query)
-        return {"ok": True, "answer": "秘书长张三，手机 13812345678", "note": ""}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway(mobile="13812345678")
-    monkeypatch.setattr(module, "llm_gateway", gateway)
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile == "13812345678"
-    # 提问模板同时包含座机与手机关键词（手机优先）
-    assert "联系电话" in queries[0]
-    assert "手机号" in queries[0]
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_excludes_fax_line_candidates(
-    monkeypatch, tmp_path,
-):
-    """号码只出现在传真行 → 座机候选被剔除，无候选时记 wenxin_mobile_not_found。"""
-    events = []
-    providers = ProjectAssociationProviders(
-        repository_root=tmp_path,
-        audit_callback=lambda **event: events.append(event),
+def test_landline_source_priority_official_and_wechat_only():
+    """座机回填只保留官网与微信两个来源。"""
+    from src.services.association_batch_enrichment import (
+        _LANDLINE_SOURCE_LABELS,
+        _LANDLINE_SOURCE_PRIORITY,
     )
 
-    async def fake_query(_query, **kwargs):
-        return {
-            "ok": True,
-            "answer": "秘书长张三 联系传真：010-12345678",
-            "note": "",
-        }
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-
-    gateway_calls = []
-
-    class CountingGateway:
-        async def chat(self, **kwargs):
-            gateway_calls.append(kwargs)
-            return {"content": json.dumps({"mobile": None, "landline": None})}
-
-    import src.services.association_enrichment_providers as module
-    monkeypatch.setattr(module, "llm_gateway", CountingGateway())
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-    assert _audit_kinds(events)[-1] == "wenxin_mobile_not_found"
-    # 传真候选剔除后无任何候选，不进 LLM 判别
-    assert gateway_calls == []
+    assert set(_LANDLINE_SOURCE_PRIORITY) == {"official", "wechat"}
+    assert set(_LANDLINE_SOURCE_LABELS) == {"official", "wechat"}
 
 
 @pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_returns_landline_when_llm_confirms(
-    monkeypatch, tmp_path,
-):
-    """只有座机候选且 LLM 确认归属 → 返回座机并记 wenxin_landline_found（脱敏）。"""
-    events = []
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(
-        repository_root=tmp_path,
-        audit_callback=lambda **event: events.append(event),
-    )
+async def test_step_one_progress_message_is_web_search_wording():
+    """第 1 步进度文案换成联网搜索措辞，保留「基础信息」四个字。
 
-    async def fake_query(_query, **kwargs):
-        return {
-            "ok": True,
-            "answer": "秘书处联系电话 010-12345678，秘书长张三",
-            "note": "",
-        }
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway(landline="010-12345678")
-    monkeypatch.setattr(module, "llm_gateway", gateway)
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile == "010-12345678"
-    assert _audit_kinds(events)[-1] == "wenxin_landline_found"
-    assert events[-1]["summary"] == "010-****5678"
-    # LLM 提示词要求座机仅在没有本人手机号时给出，且值必须来自候选列表
-    system_content = gateway.messages[0]["content"]
-    assert "没有属于本人的手机号时" in system_content
-    assert "逐字取自给定候选列表" in system_content
-    assert "010-12345678" in gateway.messages[1]["content"]
-
-
-@pytest.mark.asyncio
-async def test_wenxin_mobile_llm_picks_right_person_when_multiple(monkeypatch, tmp_path):
-    """多个手机号（协会其他人号码在前）→ LLM 判别出秘书长本人的号码，不再取第一个。
-
-    这是纯正则取第一个方案的真实事故场景：文心回答常含办公室/其他负责人的
-    号码且排在前面，取第一个会张冠李戴。
+    progress_reporter 靠「基础信息」推断计费阶段 search_profile，措辞改了
+    但关键词丢了会导致第 1 步 LLM 计费行错标阶段。
     """
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
+    messages = []
 
-    async def fake_query(_query, **kwargs):
-        return {
-            "ok": True,
-            "answer": (
-                "办公室李四：13811112222。"
-                "秘书长张三：13833334444。"
-                "会员部王五：13855556666。"
-            ),
-            "note": "",
-        }
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway(mobile="13833334444")  # LLM 选出张三的号码（非第一个）
-    monkeypatch.setattr(module, "llm_gateway", gateway)
+    async def collect(_url, _headless, **kwargs):
+        return {}
 
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile == "13833334444"
-    # 判别提示必须带上全部候选 + 原文，且要求明确绑定才返回
-    assert "13811112222" in gateway.messages[1]["content"]
-    assert "张三" in gateway.messages[0]["content"]
-    assert "严禁猜测" in gateway.messages[0]["content"]
+    async def fallback(_name):
+        return {"address": "北京市"}
 
-
-@pytest.mark.asyncio
-async def test_wenxin_mobile_llm_unconfirmed_returns_none(monkeypatch, tmp_path):
-    """LLM 无法确认候选中有秘书长本人的号码 → None（落回微信兜底，宁缺毋错）。"""
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": "13811112222 13833334444", "note": ""}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    gateway = _MobileJudgeGateway()  # LLM 判定都不是本人
-    monkeypatch.setattr(module, "llm_gateway", gateway)
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("answer", "gateway_kwargs"),
-    [
-        # 幻觉手机号：证据只有 13812345678，LLM 返回不在候选中的 13900000000
-        ("秘书长张三：13812345678", {"mobile": "13900000000"}),
-        # 幻觉座机：证据只有 010-12345678，LLM 返回不在候选中的 010-99999999
-        ("秘书处电话 010-12345678，秘书长张三", {"landline": "010-99999999"}),
-    ],
-)
-async def test_wenxin_mobile_llm_hallucinated_number_rejected(
-    monkeypatch, tmp_path, answer, gateway_kwargs,
-):
-    """LLM 返回不在候选中的号码（幻觉手机号/幻觉座机）→ 均拒绝返回 None。"""
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": answer, "note": ""}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-    monkeypatch.setattr(module, "llm_gateway", _MobileJudgeGateway(**gateway_kwargs))
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_none_on_no_candidates(monkeypatch, tmp_path):
-    """回答无任何手机/座机候选 → 记 wenxin_mobile_not_found，不进 LLM。"""
-    events = []
-    providers = ProjectAssociationProviders(
-        repository_root=tmp_path,
-        audit_callback=lambda **event: events.append(event),
-    )
-
-    async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": "官网未公布联系方式", "note": ""}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-    assert _audit_kinds(events)[-1] == "wenxin_mobile_not_found"
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_none_on_wenxin_failure(monkeypatch, tmp_path):
-    """文心采集失败(返回None) → None。"""
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_query(_query, **kwargs):
+    async def wechat(_association, _person, _role):
         return None
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
 
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_none_on_captcha(monkeypatch, tmp_path):
-    """文心返回验证码 → None。"""
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_query(_query, **kwargs):
-        return {"ok": False, "note": "captcha"}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-
-
-@pytest.mark.asyncio
-async def test_wenxin_secretary_mobile_none_on_llm_failure(monkeypatch, tmp_path):
-    """LLM 判别调用失败（非 JSON/超时）→ 不崩，None 落回微信兜底。"""
-    import src.services.association_enrichment_providers as module
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-
-    async def fake_query(_query, **kwargs):
-        return {"ok": True, "answer": "秘书长张三：13812345678", "note": ""}
-    monkeypatch.setattr(providers, "_collect_wenxin_query", fake_query)
-
-    class BoomGateway:
-        async def chat(self, **kwargs):
-            raise RuntimeError("llm down")
-    monkeypatch.setattr(module, "llm_gateway", BoomGateway())
-
-    mobile = await providers.wenxin_search_secretary_mobile("测试协会", "张三")
-    assert mobile is None
-
-
-@pytest.mark.asyncio
-async def test_wechat_landline_artifact_output_is_normalized(monkeypatch, tmp_path):
-    """extract-mobile 输出座机 artifact（原文写法）→ 终验标准化后返回。"""
-    import src.services.association_enrichment_providers as module
-
-    artifact_root = (
-        tmp_path / "AidWorkAgent" / "wechat-souyisou-rpa" / "artifacts"
+    enricher = AssociationBatchEnricher(
+        official_profile_collector=collect,
+        fallback_profile_provider=fallback,
+        wechat_mobile_provider=wechat,
+        progress_reporter=messages.append,
     )
-    artifact_root.mkdir(parents=True)
-    artifact = artifact_root / f"{'a' * 32}.dpapi"
-    artifact.write_bytes(b"encrypted")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    await enricher.enrich_one("测试协会")
 
-    class CompletedProcess:
-        returncode = 0
-
-        async def communicate(self):
-            return (
-                json.dumps({
-                    "matched": True,
-                    "mobile": "（010）1234 5678",
-                    "phone_type": "landline",
-                }).encode("utf-8"),
-                b"",
-            )
-
-    async def fake_subprocess(*_args, **_kwargs):
-        return CompletedProcess()
-
-    providers = ProjectAssociationProviders(repository_root=tmp_path)
-    monkeypatch.setattr(module.asyncio, "create_subprocess_exec", fake_subprocess)
-
-    mobile = await providers._extract_wechat_mobile(
-        tmp_path / "scripts" / "wechat-souyisou.ps1",
-        str(artifact),
-        "测试协会",
-        "张三",
-    )
-    assert mobile == "010-12345678"
+    assert messages[0] == "[测试协会] 【1/4】正在联网搜索协会基础信息与官网"
+    assert "基础信息" in messages[0]
 
 
 def test_wechat_script_path_uses_cli_scripts_directory():
@@ -2189,7 +2148,7 @@ def test_wechat_script_path_uses_cli_scripts_directory():
 # ---- 第4步「手机优先，无手机用座机」编排测试 ----
 
 
-def _landline_enricher(collect_result, wenxin_phone, wechat_phone,
+def _landline_enricher(collect_result, wechat_phone,
                        *, wechat_calls=None, wechat_leader_name=None):
     async def collect(_url, _headless, **kwargs):
         return collect_result
@@ -2202,9 +2161,6 @@ def _landline_enricher(collect_result, wenxin_phone, wechat_phone,
             "official_website": "https://association.example.cn/",
         }
 
-    async def wenxin(_association, _name):
-        return wenxin_phone
-
     async def wechat(_association, _person, role):
         if wechat_calls is not None:
             wechat_calls.append(role)
@@ -2214,7 +2170,6 @@ def _landline_enricher(collect_result, wenxin_phone, wechat_phone,
         official_profile_collector=collect,
         fallback_profile_provider=fallback,
         wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin,
         wechat_leader_name_provider=wechat_leader_name,
     )
 
@@ -2225,7 +2180,6 @@ async def test_official_landline_with_wechat_mobile_prefers_mobile():
     enricher = _landline_enricher(
         {"secretary_general_name": "秘书长乙",
          "secretary_general_mobile": "010-12345678"},
-        wenxin_phone=None,
         wechat_phone="13900000000",
     )
     row = await enricher.enrich_one("测试协会")
@@ -2237,7 +2191,7 @@ async def test_official_landline_with_wechat_mobile_prefers_mobile():
 
 @pytest.mark.asyncio
 async def test_official_landline_used_when_no_mobile_found_anywhere():
-    """官网座机 + 文心/微信均无手机 → 回填官网座机，不记 not_found。"""
+    """官网座机 + 微信无手机 → 回填官网座机，不记 not_found。"""
     async def collect(_url, _headless, **kwargs):
         return {
             "secretary_general_name": "秘书长乙",
@@ -2251,9 +2205,6 @@ async def test_official_landline_used_when_no_mobile_found_anywhere():
     async def fallback(_name):
         return {"official_website": "https://association.example.cn/"}
 
-    async def wenxin(_association, _name):
-        return None
-
     async def wechat(_association, _person, _role):
         return None
 
@@ -2261,7 +2212,6 @@ async def test_official_landline_used_when_no_mobile_found_anywhere():
         official_profile_collector=collect,
         fallback_profile_provider=fallback,
         wechat_mobile_provider=wechat,
-        wenxin_secretary_mobile_provider=wenxin,
     )
     row = await enricher.enrich_one("测试协会")
 
@@ -2273,44 +2223,26 @@ async def test_official_landline_used_when_no_mobile_found_anywhere():
 
 
 @pytest.mark.asyncio
-async def test_wenxin_landline_with_wechat_landline_prefers_wechat():
-    """文心座机 + 微信座机 → 用微信座机（微信 > 文心）。"""
+async def test_wechat_landline_used_when_wechat_finds_only_landline():
+    """微信只采到座机 → 用微信座机回填，不记 not_found。"""
     enricher = _landline_enricher(
         {},
-        wenxin_phone="010-66666666",
         wechat_phone="010-88888888",
     )
     row = await enricher.enrich_one("测试协会")
 
     assert row.values["secretary_general_mobile"] == "010-88888888"
     assert "landline:wechat:秘书长" in row.sources
-    assert "landline:wenxin:秘书长" not in row.sources
-
-
-@pytest.mark.asyncio
-async def test_wenxin_landline_used_when_wechat_finds_nothing():
-    """文心座机 + 微信无结果 → 用文心座机，不记 not_found。"""
-    enricher = _landline_enricher(
-        {},
-        wenxin_phone="010-66666666",
-        wechat_phone=None,
-    )
-    row = await enricher.enrich_one("测试协会")
-
-    assert row.values["secretary_general_mobile"] == "010-66666666"
-    assert "landline:wenxin:秘书长" in row.sources
     assert "wechat:秘书长:not_found" not in row.errors
 
 
 @pytest.mark.asyncio
 async def test_official_mobile_still_skips_step_four():
-    """官网已采到手机号 → 第 4 步该角色直接跳过，不再微信/文心补查。"""
+    """官网已采到手机号 → 第 4 步该角色直接跳过，不再微信补查。"""
     wechat_calls = []
-    wenxin_calls = []
     enricher = _landline_enricher(
         {"member_director_name": "会员丙",
          "member_director_mobile": "13911112222"},
-        wenxin_phone=None,
         wechat_phone="13900000000",
     )
     original_wechat = enricher._wechat_mobile
@@ -2319,17 +2251,11 @@ async def test_official_mobile_still_skips_step_four():
         wechat_calls.append(role)
         return await original_wechat(_association, _person, role)
 
-    async def wenxin(_association, name):
-        wenxin_calls.append(name)
-        return None
-
     enricher._wechat_mobile = wechat
-    enricher._wenxin_secretary_mobile = wenxin
     row = await enricher.enrich_one("测试协会")
 
     assert row.values["member_director_mobile"] == "13911112222"
     assert "会员部主任" not in wechat_calls
-    assert "会员丙" not in wenxin_calls
 
 
 @pytest.mark.asyncio
@@ -2339,7 +2265,6 @@ async def test_non_secretary_official_landline_still_searches_wechat():
     enricher = _landline_enricher(
         {"member_director_name": "会员丙",
          "member_director_mobile": "010-12345678"},
-        wenxin_phone=None,
         wechat_phone="13900000000",
         wechat_calls=wechat_calls,
     )
@@ -2352,8 +2277,8 @@ async def test_non_secretary_official_landline_still_searches_wechat():
 
 @pytest.mark.asyncio
 async def test_no_phone_anywhere_records_wechat_not_found():
-    """微信与文心都无、也无官网座机 → 仍记 wechat:角色:not_found。"""
-    enricher = _landline_enricher({}, wenxin_phone=None, wechat_phone=None)
+    """微信无手机、也无官网座机 → 仍记 wechat:角色:not_found。"""
+    enricher = _landline_enricher({}, wechat_phone=None)
     row = await enricher.enrich_one("测试协会")
 
     assert row.values["secretary_general_mobile"] is None
@@ -2399,7 +2324,7 @@ async def test_wechat_exception_recovered_landline_backfills_without_not_found()
 async def test_progress_redacts_landline_numbers():
     """进度文本中的座机（含分机）被脱敏。"""
     messages = []
-    enricher = _landline_enricher({}, wenxin_phone=None, wechat_phone=None)
+    enricher = _landline_enricher({}, wechat_phone=None)
     enricher._progress_reporter = messages.append
 
     await enricher.enrich_one("测试协会 010-12345678转801")

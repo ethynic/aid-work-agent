@@ -390,13 +390,13 @@ Content-Type: multipart/form-data
 {
   "query": "中国钢铁工业协会 官网",
   "provider": "deepseek",
-  "results": [{"title": "…", "url": "https://…", "content": "…", "score": 2.5}],
+  "results": [{"title": "…", "url": "https://…", "content": "…", "score": 2.5, "source": "站点名"}],
   "count": 8,
   "billing": {"raw_credit_cost": 0.2, "credit_cost": 0.2, "balance_after": 99.8}
 }
 ```
 
-搜索成功但没有结果（`results` 为空）同样扣费。错误码：`400 SEARCH_REQUEST_INVALID`、`401 UNAUTHORIZED`、`402 NO_CREDIT`、`502 SEARCH_PROVIDER_ERROR`（不扣费）。
+`results` 每项固定五个字段：`title`、`url`、`content`、`score`、`source`（站点名，是判断“哪条才是协会自己的官网”的主要依据；provider 未给出时为空串）。搜索成功但没有结果（`results` 为空）同样扣费。错误码：`400 SEARCH_REQUEST_INVALID`、`401 UNAUTHORIZED`、`402 NO_CREDIT`、`502 SEARCH_PROVIDER_ERROR`（不扣费）。
 
 **兼容**：旧客户端不调用本端点。新客户端连到尚未升级的服务端（404）时，第 1 步退回不联网直出，第 2 步不做定向搜索，其余步骤照常。
 
@@ -875,7 +875,7 @@ resp = await self._gateway.chat(messages=..., max_tokens=2500)
 ```python
 async def web_search(self, query, *, association=None, max_results=None,
                      include_domains=None, search_depth=None) -> dict[str, Any]:
-    """返回 {"results": [{title, url, content, score}], "provider": str}，billing 记入 self.last_billing。
+    """返回 {"results": [{title, url, content, score, source}], "provider": str}，billing 记入 self.last_billing。
 
     Raises:
         NoCreditError: 余额不足（402）
@@ -1006,7 +1006,7 @@ if __name__ == "__main__":
 
 > **2026-12-21 更新（采集浏览器）**：调试浏览器改用协会客户端专用端口 **9333**（常量在 `src/services/association_browser_endpoint.py`），不再与 BOSS 简历助手的 9222 共用。CLI 启动采集时自己启动浏览器（系统 Chrome → 系统 Edge → Playwright Chromium，含注册表 `App Paths` 登记的路径），启动参数显式禁用 `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`：新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`net::ERR_BLOCKED_BY_CLIENT`），Playwright 的这组默认参数只在它自己 `launch` 时生效，`connect_over_cdp` 接管时不会带上。找不到或起不来浏览器时批次直接失败（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`），不再只打警告后跳过官网继续扣积分。详见[开发计划](../plans/plan-association-contact-reliability.md#phase-7官网步骤打不开2026-12-21)。
 
-> **2026-12-22 更新（联网搜索替代文心，官网采集改为目标导向）**：文心网页采集整体移除，第 1 步与第 4 步的联网能力改走 `POST /api/client/v1/web-search`（§2.2.5，DeepSeek Search，每次固定 0.2 积分）。第 1 步：搜索「{协会名} 官网」，LLM 只从搜索结果里选出该协会自己的官网网址（必须逐字取自结果链接，不得改写或猜测），并从摘要里抽取基础字段；确定不了官网时再搜一次「{协会名} 官方网站」，仍确定不了则 `official_website` 为空，第 2 步跳过。搜索不可用（旧服务端、provider 报错）时退回原来的不联网直出。第 4 步：去掉原来用文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜，不用联网搜索查电话。第 2 步不再按关键词权重广度遍历：打开首页后由 LLM 从导航里选出最可能含「协会概况 / 领导与组织机构 / 秘书处与联系方式」的页面（最多 4 个）；仍没有领导页时定向搜索一次（限定官网域名）并由 LLM 再选最多 3 个。算法、预算与审计事件见[协会官网优先资料补全设计](association-profile-enrichment-design.md)。每家协会的搜索次数上限为 3（常规 1 次），最多 0.6 积分。
+> **2026-12-22 更新（联网搜索替代文心，官网采集改为目标导向）**：文心网页采集整体移除，第 1 步与第 4 步的联网能力改走 `POST /api/client/v1/web-search`（§2.2.5，DeepSeek Search，每次固定 0.2 积分）。第 1 步：搜索「{协会名} 官网」，LLM 只从搜索结果里选出该协会自己的官网网址，主机必须与某条结果链接、或结果标题/摘要里出现的链接一致（防止编造），核对通过后归一到该链接的站点根地址（`scheme://netloc/`；真实搜索结果多为官网的深层页面，第 2 步需要从首页进入）。不要求与结果链接逐字一致：真实结果的链接常带 `#1` 片段或深层路径，LLM 照抄时只写站点根、去掉片段甚至改写协议（2026-12-22 真实链路 16 家里 2 家因此被误判成编造、丢了官网）；船舶行业协会的主站不在结果链接里、只在第三方页面摘要里被提到，所以摘要里出现的链接也算可核对依据。并从摘要里抽取基础字段；确定不了官网时再搜一次「{协会名} 官方网站」，仍确定不了则 `official_website` 为空，第 2 步跳过。搜索不可用（旧服务端、provider 报错）时退回原来的不联网直出。第 4 步：去掉原来用文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜，不用联网搜索查电话。第 2 步不再按关键词权重广度遍历：打开首页后由 LLM 从导航里选出最可能含「协会概况 / 领导与组织机构 / 秘书处与联系方式」的页面（最多 4 个）；仍没有领导页时定向搜索一次（限定官网域名）并由 LLM 再选最多 3 个。算法、预算与审计事件见[协会官网优先资料补全设计](association-profile-enrichment-design.md)。每家协会的搜索次数上限为 3（常规 1 次），最多 0.6 积分。浏览器错误码 `WENXIN_BROWSER_NOT_READY` 改名为 `BROWSER_NOT_READY`（`BROWSER_NOT_FOUND` 不变），浏览器模块改名为 `runtime/collector_browser.py`，独立用户目录改为 `collector-chrome-profile`。
 
 **官网 URL 来源**：第1步 `search_profile` 让 DeepSeek 直接返回 `official_website` 字段。`resolve_official_site` 方法（原 Tavily 搜索兜底）已从 `ProjectAssociationProviders` 删除；`AssociationBatchEnricher.official_site_resolver` 注入项改为**可选**（默认 `None`），`enrich_one` 里仅在传入 resolver 且 `search_profile` 未返回官网 URL 时才调用。客户端 CLI 构造 enricher 时**不传** `official_site_resolver`，官网 URL 完全依赖 `search_profile` 的 DeepSeek 输出。
 
@@ -1509,18 +1509,18 @@ nsis:
 1. 用户输入"中国黄金协会" → 点击"开始收集"
 2. Electron → spawn cli.exe collect --associations "中国黄金协会" --output ...
 3. CLI 启动 AssociationBatchEnricher.enrich_one("中国黄金协会")
-4. 步骤1：search_profile（文心联网采集原文 → DeepSeek 解析）
-   - 进程内 await runtime.wenxin_collector.collect_one → attach 常开调试浏览器(9333) → 文心一言联网采集协会基础信息原文
-     （含"官网网址：..."），根治 DeepSeek 不联网直出官网的幻觉
+4. 步骤1：search_profile（联网搜索 → DeepSeek 解析；2026-12-22 起替代文心网页采集）
+   - ProxyLLMGateway.web_search("{协会名} 官网") → POST /api/client/v1/web-search
+     → 服务端 DeepSeek Search 返回结果列表 → 每次固定扣 0.2 积分（provider 报错不扣费）
    - ProxyLLMGateway.chat() → POST /api/client/v1/llm/chat
-     → 服务端 llm_gateway(DeepSeek) 按原文解析成结构化字段 → 扣积分（×10）→ 返回
-     （文心是网页信息源，不引入文心 API、无文心计费；DeepSeek 解析那步才计费）
-   - 文心失败（浏览器未就绪/验证码/超时）→ fallback 原 DeepSeek 直出，不至于整步空
-   - 获取地址/邮箱/官网URL/主管单位等基础字段（不含人员/手机号）
+     → 服务端 llm_gateway(DeepSeek) 只从搜索结果里选官网网址、从摘要解析成结构化字段 → 扣积分（×10）→ 返回
+   - 确定不了官网时再搜一次「{协会名} 官方网站」；搜索不可用（旧服务端、provider 报错）→ fallback 原 DeepSeek 直出，不至于整步空
+   - 获取地址/邮箱/官网URL/主管单位等基础字段（不含手机号）
    - stdout: {"event":"progress","step":"search_profile","status":"success"}
 5. 步骤2：collect_official_profile（官网采集）
    - 用第1步 search_profile 返回的 official_website
-   - Playwright 启动可见 Chromium → 采集官网页面（override=true 覆盖搜索结果）
+   - 复用常开调试浏览器(9333) → 目标导向采集：LLM 从首页导航选页，仍没有领导页时定向搜索一次
+     （override=true 覆盖搜索结果）
    - extract_association_profile → ProxyLLMGateway.chat(抽取14字段)
      → POST /api/client/v1/llm/chat → 扣积分 → 返回
    - stdout: {"event":"progress","step":"official_profile","status":"success"}
@@ -1795,7 +1795,7 @@ credit_cost（客户端实扣） = ceil(raw_credit_cost × 5 × 100) / 100
 
 **实现与设计的差异（如实登记）**
 
-- 流水线步数口径：本文与 CLI docstring 称"5 步"，代码进度标注为 4 步（【1/4】文心联网采集→【2/4】官网 Playwright 采集→【3/4】微信搜一搜搜姓名→【4/4】手机号取证；LLM 证据判断与 Excel 导出不单独计步）。
+- 流水线步数口径：本文与 CLI docstring 称"5 步"，代码进度标注为 4 步（【1/4】联网搜索基础信息与官网→【2/4】官网采集→【3/4】微信搜一搜搜姓名→【4/4】手机号取证；LLM 证据判断与 Excel 导出不单独计步）。
 - 版本号线索不一致：`package.json` 为 1.2.0，README 与部署手册写 1.0.0——最近实际交付版本号以发布记录为准。
 - 结果落盘：增量 `*.partial.jsonl` 防进程被杀丢结果；最终 `write_enrichment_workbook` 产出中文表头 xlsx；本地加密详情复用 EncryptedAuditStore（DPAPI）。
 

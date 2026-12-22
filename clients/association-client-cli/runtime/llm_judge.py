@@ -6,8 +6,8 @@
 - 开发模式：scripts/llm_judge.py thin wrapper 以 stdin/stdout 协议调用，gateway 省略时
   回退到 src.llm.gateway.llm_gateway（仓库根开发调试用）。
 
-参考已验证模式：runtime/wenxin_collector.py（被 main.py collect 子命令进程内 await +
-scripts/wenxin_collect.py thin wrapper 共用）。
+参考已验证模式：runtime/collector_browser.py（被 main.py collect 子命令进程内
+调用的 runtime 单点模块）。
 """
 
 from __future__ import annotations
