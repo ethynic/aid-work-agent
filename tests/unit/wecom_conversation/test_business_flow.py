@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from loguru import logger
 
 from src.core.agent_engine.contracts import AgentMode, CheckpointFailure, ExecutionState, Identity, Outcome
 from src.core.request_context import AgentRequestContext
@@ -639,6 +640,85 @@ async def test_summary_parser_rejects_non_json_and_missing_structure():
     assert flow._parse_summary_json(_digest('group result')) is None
     assert flow._parse_summary_json(_digest('group result'), chunk=True)['digest'] == 'group result'
     assert flow._parse_summary_json(_summary('ok'))['overview'] == ['ok']
+
+
+def test_summary_parser_normalizes_digit_string_evidence():
+    """模型常把证据 msg_id 写成字符串；完整输出归一为整数后照常保存，页面证据定位依赖整数。"""
+    text = _summary('ok', pending_human=[{'detail': '确认颜色及收件方式。', 'evidence': ['1980', 1981]}],
+                    anomalies=[{'detail': '链接打不开。', 'evidence': ['1970']}])
+    parsed = flow._parse_summary_json(text)
+    assert parsed['pending_human'][0]['evidence'] == [1980, 1981]
+    assert parsed['anomalies'][0]['evidence'] == [1970]
+
+
+def test_summary_parser_still_rejects_evidence_that_is_not_a_message_id():
+    """归一只接受不超过 18 位的数字字符串；缺失、非数字、布尔、小数、嵌套仍不能当报告。"""
+    for evidence in (['abc'], [True], [1970.5], [[1970]], '1970', None, ['9' * 19]):
+        assert flow._parse_summary_json(
+            _summary('ok', anomalies=[{'detail': '链接打不开。', 'evidence': evidence}])) is None
+
+
+def test_summary_parser_accepts_fenced_json_only():
+    """代码块围栏只是包装，里面仍是完整结构；围栏前的其它文字仍按无效。"""
+    assert flow._parse_summary_json('```json\n' + _summary('ok') + '\n```')['overview'] == ['ok']
+    assert flow._parse_summary_json('```JSON\n' + _summary('ok') + '\n```')['overview'] == ['ok']
+    assert flow._parse_summary_json('说明：\n```json\n' + _summary('ok') + '\n```') is None
+
+
+def test_summary_parser_joins_digest_written_as_sentences():
+    """分组 digest 偶发写成句子数组；每项都是文字时拼成一段，空数组、空项或非文字仍判无效。"""
+    text = json.dumps({'digest': ['活动已发布。', '多人询问发货。'],
+                       'items': [{'kind': 'pending', 'detail': '回复发货时间', 'evidence': ['1522']}]})
+    parsed = flow._parse_summary_json(text, chunk=True)
+    assert parsed['digest'] == '活动已发布。\n多人询问发货。'
+    assert parsed['items'][0]['evidence'] == [1522]
+    for digest in ([], [''], ['有内容', 3]):
+        assert flow._parse_summary_json(json.dumps({'digest': digest, 'items': []}), chunk=True) is None
+
+
+@pytest.mark.asyncio
+async def test_long_path_passes_integer_evidence_into_synthesis_and_saves_report():
+    """分组输出的字符串 ID 先归一：合成输入不再出现字符串形式的证据，最终报告照常保存。"""
+    long_text = '长' * 9000
+    pages = [_page([_day_message(1, long_text)], has_more=True, cursor='wd1.next'),
+             _page([_day_message(2, long_text)])]
+    adapter = FakeAdapter({'ws1.ev': pages})
+    chunk = json.dumps({'digest': '组1', 'items': [
+        {'kind': 'event', 'detail': '已登记', 'evidence': ['1']}]})
+    final = _summary('合成', pending_human=[{'detail': '确认收件方式。', 'evidence': ['2']}])
+    llm = FakeLLM([chunk, chunk, final])
+    execution = FakeExecution(adapter, llm)
+    saved = []
+    with patch.object(flow, '_resolve_conversations',
+                      lambda e, d: [_conversation(9, 'ws1.ev')]), \
+         patch.object(flow, '_save_report',
+                      _async_save(lambda e, c, d, a, s, r: saved.append(a['summary']))), \
+         patch.object(flow, '_descriptor_date', lambda descriptor: '2026-11-02'):
+        await _collect(flow.run_wecom_business(execution, {'kind': 'daily'}, adapter))
+    synthesis_input = llm.calls[2]['user']
+    assert '"evidence": [1]' in synthesis_input and '"evidence": ["1"]' not in synthesis_input
+    assert saved[0]['overview'] == ['合成'] and saved[0]['pending_human'][0]['evidence'] == [2]
+
+
+@pytest.mark.asyncio
+async def test_summary_failure_log_names_rejection_without_chat_text():
+    """单会话失败日志给出校验失败的固定原因，便于按执行 ID 定位；不带模型输出和聊天内容。"""
+    adapter = FakeAdapter({'ws1.rej': [_page([_day_message(1, '客户聊天原文不应进日志')])]})
+    execution = FakeExecution(adapter, FakeLLM(['{"overview":"私聊内容不得外泄"}']))
+    messages = []
+    sink = logger.add(lambda message: messages.append(str(message)), level='WARNING')
+    try:
+        with patch.object(flow, '_resolve_conversations',
+                          lambda e, d: [_conversation(1, 'ws1.rej')]), \
+             patch.object(flow, '_save_report', _async_save(lambda *a: None)), \
+             patch.object(flow, '_descriptor_date', lambda descriptor: '2026-11-02'):
+            with pytest.raises(flow.WecomBusinessFlowError):
+                await _collect(flow.run_wecom_business(execution, {'kind': 'daily'}, adapter))
+    finally:
+        logger.remove(sink)
+    line = next(message for message in messages if '企微日报单会话失败' in message)
+    assert 'code=WECOM_SUMMARY_INVALID' in line and 'overview' in line
+    assert '私聊内容不得外泄' not in line and '客户聊天原文' not in line
 
 
 def test_summary_contract_keeps_only_actionable_followups_and_observed_anomalies():

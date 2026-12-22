@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -52,8 +53,8 @@ SUMMARY_SYSTEM_TEMPLATE = '''你是企业微信会话日报分析引擎，负责
 输出必须是合法 JSON（UTF-8，不带其它文字），结构：
 {
   "overview": ["一件独立事情的概览，不带序号"],
-  "pending_human": [{"detail": "需本账号或团队跟进的下一步", "evidence": [消息ID]}],
-  "anomalies": [{"detail": "已发生且需关注的异常", "evidence": [消息ID]}],
+  "pending_human": [{"detail": "需本账号或团队跟进的下一步", "evidence": [1500, 1502]}],
+  "anomalies": [{"detail": "已发生且需关注的异常", "evidence": [1500, 1502]}],
   "notes": "确实影响理解的读取缺口（无则省略）"
 }
 判定纪律：
@@ -61,12 +62,12 @@ SUMMARY_SYSTEM_TEMPLATE = '''你是企业微信会话日报分析引擎，负责
 - overview 只交代主要事情及进展；pending_human 只写本账号或团队确需继续处理的具体下一步，不重复概览经过，不把群友之间尚未回复的交流自动变成待办；
 - anomalies 只收录消息中已发生且需关注的问题，不写泛泛风险、商机、正常操作或无关的系统通知；没有异常则为空列表；
 - 只描述本会话中可见的事实。“群内未见下单记录”不等于订单未完成，不推断私聊、外部系统或未给出的状态；不为凑内容追加通用建议或说明；
-- evidence 使用输入中每条消息标注的 msg_id；没有消息依据的条目不要写；
+- evidence 填输入中该条消息标注的 msg_id，必须是 JSON 整数（如 [1500, 1502]），不要写成带引号的字符串；没有消息依据的条目不要写；
 - 附件未展开时只依据文本与元数据，不得假装已看过图片/文件内容；
 - 背景消息（早于当日窗口，输入中明确标注）只作上下文，不计入当日事项。'''
 
 CHUNK_SYSTEM_TEMPLATE = '''你是企业微信会话日报的分组分析引擎。对一组当日消息提取紧凑的中间结论，供最终日报合成使用。按实际内容合并同一件事，只保留实质进展、明确待跟进事项和已发生异常；不要分类计数、重复叙述或推断会话外状态。只依据给出的消息，不编造。输出 JSON：
-{"digest": "每件独立事情一句话", "items": [{"kind": "event|pending|anomaly", "detail": "...", "evidence": [msg_id]}]}'''
+{"digest": "每件独立事情一句话", "items": [{"kind": "event|pending|anomaly", "detail": "...", "evidence": [整数 msg_id，如 1500，不加引号]}]}'''
 
 
 from src.services.agent_runner.contracts import RunnerError as _RunnerError
@@ -409,38 +410,109 @@ async def _model_call(execution, system_prompt, user_text):
     return response.get('content') or ''
 
 
-def _parse_summary_json(text, *, chunk=False):
-    """Accept only complete structured JSON; partial text is not a saved report."""
-    if not isinstance(text, str) or not text.strip():
+# 消息 ID 是本地库自增整数，量级远小于 18 位；这里以 18 位为接受上限，更长的数字串按无效处理，
+# 也避免 int() 转换超长数字时抛异常
+_EVIDENCE_DIGITS = re.compile(r'[0-9]{1,18}')
+
+
+class _SummaryRejected(Exception):
+    """模型输出不符合约定结构；消息是固定的原因类别，不含聊天内容。"""
+
+
+def _json_body(text):
+    """只接受 JSON 本体；模型偶发用 Markdown 代码块包住完整 JSON，此时去掉围栏，其它文字仍按无效。"""
+    stripped = text.strip() if isinstance(text, str) else ''
+    if stripped.startswith('```'):
+        body = stripped.split('\n', 1)[1] if '\n' in stripped else ''
+        body = body.rstrip()
+        if body.endswith('```'):
+            body = body[:-3]
+        stripped = body.strip()
+    return stripped
+
+
+def _evidence_ids(value):
+    """evidence 统一成整数 msg_id。模型常把 ID 写成 "1500" 这样的字符串，属于完整输出的
+    表示差异；缺失、非数字、布尔或嵌套结构仍按无效。"""
+    if not isinstance(value, list):
         return None
-    try:
-        value = json.loads(text.strip())
-    except ValueError:
-        return None
-    if not isinstance(value, dict):
-        return None
-    if chunk:
-        if (not isinstance(value.get('digest'), str) or not value['digest'].strip()
-                or not isinstance(value.get('items'), list)):
+    ids = []
+    for item in value:
+        if type(item) is int:
+            ids.append(item)
+        elif isinstance(item, str) and _EVIDENCE_DIGITS.fullmatch(item.strip()):
+            ids.append(int(item))
+        else:
             return None
+    return ids
+
+
+def _checked_summary(text, *, chunk=False):
+    """校验并归一模型输出；不符合约定结构时抛 _SummaryRejected（消息为原因类别）。"""
+    stripped = _json_body(text)
+    if not stripped:
+        raise _SummaryRejected('输出为空')
+    try:
+        value = json.loads(stripped)
+    except ValueError:
+        raise _SummaryRejected('不是合法 JSON') from None
+    if not isinstance(value, dict):
+        raise _SummaryRejected('顶层不是 JSON 对象')
+    if chunk:
+        digest = value.get('digest')
+        if isinstance(digest, list):
+            # 偶发：digest 写成句子数组；每项都是非空文字时拼成一段，与单字符串等价。
+            if not digest or any(not isinstance(item, str) or not item.strip() for item in digest):
+                raise _SummaryRejected('分组 digest 无效')
+            digest = value['digest'] = '\n'.join(item.strip() for item in digest)
+        if not isinstance(digest, str) or not digest.strip():
+            raise _SummaryRejected('分组 digest 无效')
+        if not isinstance(value.get('items'), list):
+            raise _SummaryRejected('分组 items 不是数组')
+        for item in value['items']:
+            ids = _evidence_ids(item.get('evidence')) \
+                if isinstance(item, dict) and 'evidence' in item else None
+            if ids:
+                # 进入合成的中间结论统一带整数 ID，避免最终输出照抄字符串形式。
+                item['evidence'] = ids
         return value
-    if (not isinstance(value.get('overview'), list) or not value['overview']
-            or any(not isinstance(item, str) or not item.strip()
-                   for item in value['overview'])):
-        return None
-    if any(not isinstance(value.get(key), list)
-           for key in ('pending_human', 'anomalies')):
-        return None
+    overview = value.get('overview')
+    if not isinstance(overview, list) or not overview or \
+            any(not isinstance(item, str) or not item.strip() for item in overview):
+        raise _SummaryRejected('overview 缺失、为空或含非文字项')
+    if any(not isinstance(value.get(key), list) for key in ('pending_human', 'anomalies')):
+        raise _SummaryRejected('pending_human 或 anomalies 不是数组')
     if 'notes' in value and not isinstance(value['notes'], str):
-        return None
+        raise _SummaryRejected('notes 不是字符串')
     for key in ('pending_human', 'anomalies'):
         for item in value[key]:
             if not isinstance(item, dict) or not isinstance(item.get('detail'), str) \
-                    or not item['detail'].strip() or not isinstance(item.get('evidence'), list):
-                return None
-            if any(type(msg_id) is not int for msg_id in item['evidence']):
-                return None
+                    or not item['detail'].strip():
+                raise _SummaryRejected(f'{key} 条目缺少 detail')
+            ids = _evidence_ids(item.get('evidence'))
+            if ids is None:
+                raise _SummaryRejected(f'{key} 条目的 evidence 缺失或不是消息 ID')
+            item['evidence'] = ids
     return value
+
+
+def _parse_summary_json(text, *, chunk=False):
+    """Accept only complete structured JSON; partial text is not a saved report.
+
+    只归一完整输出的表示差异（代码块围栏、字符串形式的证据 ID、句子数组形式的 digest）。
+    """
+    try:
+        return _checked_summary(text, chunk=chunk)
+    except _SummaryRejected:
+        return None
+
+
+def _require_summary(content, label, *, chunk=False):
+    """模型输出必须是约定的完整结构；否则按 WECOM_SUMMARY_INVALID 失败，消息带原因类别。"""
+    try:
+        return _checked_summary(content, chunk=chunk)
+    except _SummaryRejected as rejected:
+        raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', f'{label}（{rejected}）') from None
 
 
 def _requirements_text(descriptor):
@@ -488,11 +560,8 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
                 'day_count': 0, 'background_count': len(background_messages)}
     if len(direct_input) <= DIRECT_SUMMARY_CHAR_LIMIT:
         content = await _model_call(execution, SUMMARY_SYSTEM_TEMPLATE, direct_input)
-        summary = _parse_summary_json(content)
-        if summary is not None:
-            return {'summary': summary, 'day_count': len(day_messages),
-                    'background_count': len(background_messages)}
-        raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', '日报模型输出为空')
+        return {'summary': _require_summary(content, '日报模型输出无效'),
+                'day_count': len(day_messages), 'background_count': len(background_messages)}
     # 分组分析（设计 §4.3）：按页分组保留证据与中间结论，再合成报告。
     digests = []
     for index, data in enumerate(pages):
@@ -505,9 +574,7 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
         if requirements:
             chunk += f'\n计划特殊关注要求：{requirements}'
         content = await _model_call(execution, CHUNK_SYSTEM_TEMPLATE, chunk)
-        parsed = _parse_summary_json(content, chunk=True)
-        if not isinstance(parsed, dict):
-            raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', f'分组 {index + 1} 模型输出无效')
+        parsed = _require_summary(content, f'分组 {index + 1} 模型输出无效', chunk=True)
         digests.append(json.dumps(parsed, ensure_ascii=False))
     # 有界背景提要（长短路径一致的理解输入；评审二 P2-9）。
     background_feed = _bounded_background_feed(background_messages, tz_name)
@@ -530,9 +597,7 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
                                     f'以下中间结论超出单组预算（{per_item_cap} 字符），'
                                     '请压缩为同结构 JSON（保留证据 msg_id 与关键事实，丢弃冗余引述），'
                                     '总长不超过预算：\n' + digest)
-        parsed = _parse_summary_json(content, chunk=True)
-        if not isinstance(parsed, dict):
-            raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', '中间结论压缩输出无效')
+        parsed = _require_summary(content, '中间结论压缩输出无效', chunk=True)
         compressed = json.dumps(parsed, ensure_ascii=False)
         if len(compressed) > per_item_cap:
             raise WecomBusinessFlowError(
@@ -564,9 +629,7 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
                                         '以下同会话中间结论需要合并压缩为一份同结构 JSON'
                                         f'（保留证据 msg_id 与关键事实），总长不超过 {per_item_cap} 字符：\n'
                                         + merge_input)
-            parsed = _parse_summary_json(content, chunk=True)
-            if not isinstance(parsed, dict):
-                raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', '中间结论归并输出无效')
+            parsed = _require_summary(content, '中间结论归并输出无效', chunk=True)
             merged_digest = json.dumps(parsed, ensure_ascii=False)
             if len(merged_digest) > per_item_cap:
                 # 归并输出与初始压缩同约束：超 per-item 先再压缩一次，仍超即缺口。
@@ -574,9 +637,7 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
                                             f'以下合并结论仍超出单组预算（{per_item_cap} 字符），'
                                             '请进一步压缩为同结构 JSON（保留证据 msg_id），'
                                             '总长不超过预算：\n' + merged_digest)
-                parsed = _parse_summary_json(content, chunk=True)
-                if not isinstance(parsed, dict):
-                    raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', '中间结论压缩输出无效')
+                parsed = _require_summary(content, '中间结论压缩输出无效', chunk=True)
                 merged_digest = json.dumps(parsed, ensure_ascii=False)
             if len(merged_digest) > per_item_cap:
                 raise WecomBusinessFlowError(
@@ -586,9 +647,7 @@ async def _analyze_conversation(execution, descriptor, conversation, business_da
     synthesis = synthesis_header + '\n---\n'.join(digests) \
         + '\n\n请合成该会话本日的最终结构化日报（沿用输出 JSON 结构）。'
     content = await _model_call(execution, SUMMARY_SYSTEM_TEMPLATE, synthesis)
-    summary = _parse_summary_json(content)
-    if summary is None:
-        raise WecomBusinessFlowError('WECOM_SUMMARY_INVALID', '日报模型输出为空')
+    summary = _require_summary(content, '日报模型输出无效')
     for note in notes_parts:
         if note and note not in (summary.get('notes') or ''):
             summary['notes'] = (summary.get('notes') + '；' if summary.get('notes') else '') + note
@@ -742,7 +801,8 @@ async def _run_daily(execution, descriptor, local_adapter, base_context):
                         error_code=error.code)
             await _save_fact(control, state, 'daily_conversation_failed')
             logger.warning(f'后端日志：企微日报单会话失败 conversation={conversation.get("id")} '
-                           f'runner={runner_id} date={business_date} phase={item["phase"]} code={error.code}')
+                           f'runner={runner_id} date={business_date} phase={item["phase"]} '
+                           f'code={error.code} reason={error}')
             await _emit_progress(observer, state,
                                  f'会话「{name}」日报生成失败（{error.code}），继续其他会话')
         except Exception as error:
