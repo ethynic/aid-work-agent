@@ -16,7 +16,10 @@ export interface QuickPrompt {
 }
 
 const BY_SUBAGENT: Record<string, QuickPrompt[]> = {
-  'recruiting-operator': [{ labelKey: 'chat.greeting.recruiting.filterResume', message: '帮我筛选简历' }],
+  'recruiting-operator': [
+    { labelKey: 'chat.greeting.recruiting.filterResume', message: '帮我筛选简历' },
+    { labelKey: 'chat.greeting.recruiting.filterInbound', message: '帮我筛选主动和我们打招呼的牛人简历' },
+  ],
 }
 
 /** 当前子智能体的快捷按钮；无配置返回空数组（不渲染） */

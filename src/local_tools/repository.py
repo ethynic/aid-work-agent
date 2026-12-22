@@ -1050,7 +1050,7 @@ def create_invocation_in_tx(
     )
     row = cursor.fetchone()
     if row is not None:
-        if tool_name in ('boss_send_to', 'boss_read_chat') and ('followup' in arguments or 'exchange' in arguments):
+        if tool_name in ('boss_send_to', 'boss_read_chat', 'boss_inbound_reply') and 'followup' in arguments:
             from .boss_followup import reserve
             reserve(cursor, tenant_id, user_id, tool_name, arguments, str(row["id"]))
         return str(row["id"])
@@ -1698,8 +1698,11 @@ def write_result(
         # 先 ceil 到分再判断，与 insert_tool_usage_row 的台账舍入保持同一数值
         bill_price: Optional[float] = None
         exchange = row.get('tool_name') == 'boss_send_to' and (row.get('arguments_json') or {}).get('exchange')
-        chargeable = not exchange or (effect == 'applied' and isinstance(data, dict)
-            and data.get('status') == 'requested' and data.get('replied') is True)
+        # boss_inbound_reply：核验不过/零效果的回执（CLI 成功 envelope、effect=none）不计费，
+        # 与 boss_send_to 交换申请「未申请不计费」、boss_inbound_read「跳过不扣费」同一口径
+        reply_not_applied = row.get('tool_name') == 'boss_inbound_reply' and effect == 'none'
+        chargeable = (not exchange or (effect == 'applied' and isinstance(data, dict)
+            and data.get('status') == 'requested' and data.get('replied') is True)) and not reply_not_applied
         if success and chargeable and policy.get('bill_on_result') is not False and row.get("credit_cost") is None:
             bill_price = math.ceil(tool_credit_price(row.get("tool_name"), provider_key=row.get("provider_key")) * 100) / 100
             if bill_price > 0:
@@ -1797,7 +1800,7 @@ def write_result(
             from . import boss_poll
             boss_poll.record(cursor, observed_invocation(updated))
         if updated.get('tool_name') in ('boss_greet', 'boss_greet_detail', 'boss_greet_selected',
-                                         'boss_read_chat', 'boss_send_to'):
+                                         'boss_read_chat', 'boss_send_to', 'boss_inbound_reply'):
             from .boss_followup import record
             record(cursor, observed_invocation(updated))
         conn.commit()

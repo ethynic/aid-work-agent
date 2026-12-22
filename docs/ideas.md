@@ -25,6 +25,7 @@
 | 20261202-1925 | 发布日志 deploy_history.log 推广全环境 | ✅ 已完成开发（agent2 实测验证；agent1/agent3 当日发布验证） | 各发布脚本成败各记一行（版本区间/分支/耗时），排查先看此日志。 | [说明](guides/deployment/deploy-history-log.md) | — |
 | 20261210-2000 | 主日志 INFO 降噪（有人用才响） | 🔧 已完成开发（待部署验证） | 监控轮询/管线内部 INFO 降 DEBUG、全日志注入租户/用户归属（ctx_tag），发布观察恢复用 docker logs 判断；纪律见 backend_dev.md。 | — | — |
 | 20261221-1130 | 实发形态重放修复跨轮前缀缓存失配 | 🔧 已完成开发（待部署验证） | 2026-12-21 指纹插桩定位实锤：时间戳前缀（48 字符）+ prompt_augmentations 不落库致每轮重建前缀失配（企微代理会话轮首 71~91%，叠加服务端 0% 命中单笔 13~16 积分）；wire 形态存主 user 消息 metadata + 重建重放 + P0-3 标记豁免，27 单测绿。 | [排查手册 §7](incidents/llm-prefix-cache-mismatch-credit-investigation-20261217.md) | — |
+| 20261221-1830 | 压缩落库顺序修复（second 压缩 100% 失败）+ Runner worker 接 error sink | 🔧 已完成开发（待部署验证） | 2026-12-21 生产实锤第二层根因：_persist_atomically 先 INSERT 后降级旧 active，违反 idx_ccs_session_active 部分唯一索引 → 会话第二次及以后压缩必失败 → compacted 写不进 → 活跃消息超 200 后滑动窗口每轮前移，跨轮缓存永久失效（13~16 积分/轮）+ 每轮白烧摘要 LLM；order 修复 + 隔离库 3 用例 + worker 入口补 setup_logging（此前 runner ERROR 不进 log_error，周巡检全盲）。 | [排查手册 §8](incidents/llm-prefix-cache-mismatch-credit-investigation-20261217.md) | — |
 
 ## 系统功能
 
@@ -58,6 +59,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261218-1202 | BOSS 牛人主动打招呼处理 | 🔧 部分完成（已合并，待真机验证） | 按职位筛选「牛人发起」，读简历评分入库，达标自动发预存话术并交换微信电话；插件 1.3.0 已打包，待上架与真机验证。 | [设计](design/recruiting/boss-inbound-greeting-design.md) / [探查](research/boss-inbound-greeting-probe-20261218.md) | [计划](plans/desktop-automation/plan-boss-inbound-greeting.md) |
 | 20261203-1104 | b2b-decision-maker-contact 决策链联系人快挖技能整合 | 🔧 部分完成（v1.3.0 待部署，抓取出循环+达标即停） | 2026-12-09 v1.3.0（trace tr_runner_2197f04b844549668ec2fcbdca837f85 复盘）：新增 qy_pipeline.py 一条命令全链（关键词发现省/行业列表页→并发抓详情→闭环→导入，AdaptiveGate 降速+AID_SCRAPE_PROXY 出口支持）；qy_import_fresh.py 升级并发+断点+预排除+target；SKILL.md 铁律 14/15（名录直抓优先于搜索引擎、达标即停不自行扩量）；44 单测绿+容器真抓冒烟过。2026-12-08 v1.2.3：record_page_url 改完整绝对 URL，修 LLM 自拼 www.aidingyi.cn 落官网 404；2026-12-04 合并上游 v1.2.0：CN 名录站「同页姓名一致闭环」挖法人手机 + 批量多来源脚本 + contact_pack v1.0.1 修复；改挂 ai-lead-scout。 | [技能](../src/skills/b2b-decision-maker-contact-1.0.0/SKILL.md) | — |
 | 20261207-1340 | ppt-content-planner PPT 内容策划技能移植 | 🔧 部分完成（本地验证过，待真机验收） | 移植 workbuddy 前置策划技能：ask_user 多轮访谈 → 叙事架构/逐页策划 → content.json 校验（容量表按我方 pptx-vi-gen 渲染器实测对齐，拦截静默截断）→ handoff 交接出片；新建 ppt-planner 子智能体挂载；12 单测绿+容器端到端冒烟过。 | [技能](../src/skills/ppt-content-planner-1.0.0/SKILL.md) / [SUBAGENT](../subagents/ppt-planner/SUBAGENT.md) | — |
 | 20261208-1130 | AI寻客长任务可观测性与批搜索风控优化 | 🔧 部分完成（批脚本改造已实现待部署验证；追踪页/进度推送待开发） | 2026-12-08「假卡死」复盘衍生三项：① 追踪页突出最新 attempt；② 长技能命令推送进度事件；③ batch_delegate 出口分片+出口限速+540s 运行预算已实现（34 单测绿，v1.2.2，根因=web_search 轮换 cursor 进程级归零致 35 连击同一出口）。 | [SUBAGENT](../subagents/ai-lead-scout/SUBAGENT.md) | — |

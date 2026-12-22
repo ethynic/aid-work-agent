@@ -6,8 +6,9 @@ if ($errors.Count) { throw ($errors | Out-String) }
 $main=$ast.FindAll({param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Invoke-DriverMain'},$true)[0]
 $body=($main.CommandElements | Where-Object {$_ -is [Management.Automation.Language.ScriptBlockExpressionAst]} | Select-Object -First 1).ScriptBlock.GetScriptBlock()
 . (Join-Path $DriverDir '_send-points.ps1')
-$session = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-WeComTextSessionId' }, $true)
-. ([scriptblock]::Create($session.Extent.Text))
+$fn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-WeComTextTitleKey' }, $true)
+. ([scriptblock]::Create($fn.Extent.Text))
+$SessionPid = 7
 $paste = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Send-WeComComposerText' }, $true)
 class SyntheticUnicodeInput {
     static [bool] TypePlainUnicode([IntPtr]$Target,[IntPtr]$Focus,[string]$Value) {
@@ -26,7 +27,7 @@ public static class WeComWin32 {
 '@
 function Assert-True($Value,[string]$Why) { if (-not $Value) { throw $Why } }
 function Resolve-WeComMainWindow { return 101 }
-function Get-WeComWindowInfo { param($Hwnd) return @{Hwnd=101;X=100;Y=200;W=1000;H=800} }
+function Get-WeComWindowInfo { param($Hwnd) return @{Hwnd=101;Pid=7;X=100;Y=200;W=1000;H=800} }
 function Get-WeComCachedPoints { param($Hwnd)
     if ($script:cache) { return @{x=440;y=38;input_x=550;input_y=710;cache_path=$script:cachePath;source='cache'} }
     return $null

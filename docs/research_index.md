@@ -6,6 +6,7 @@
 
 | 调研主题 | 文档 | 关联功能 |
 |---------|------|---------|
+| BOSS 沟通页「牛人发起」真机探查 | [探查记录](research/boss-inbound-greeting-probe-20261218.md) | 确认职位下拉、发起方标签、会话列表与在线简历入口的操作方式，供牛人主动打招呼处理设计使用。 |
 | BOSS 推荐列表重排与按评分打招呼 | [真机对照](research/boss-ranked-greeting-20261214.md) | 验证原候选人标识、跨列表找回范围和批量发送顺序。 |
 | 企微桌面发送驱动原生化 | [P52 原型与覆盖率回放](research/wecom-native-send-p52-20261213.md) | 同机比较两条路径的只读准备耗时，评估跨群覆盖对排队的影响。 |
 | 企微监控与发送的 DPAPI 调用开销 | [P51 进程对照与 300 群回放](research/wecom-dpapi-p51-20261213.md) | 比较 PowerShell、Node 子进程与 Worker 的耗时和故障隔离。 |
@@ -14,7 +15,7 @@
 | 统一 Agent Run 基础设施取舍 | [七项建议与验证](research/agent-run-infrastructure-20261212.md) | 三类知识库导入恢复、受信技能数据库冷启动及其余五项建议的复用边界。 |
 | 企微自动聊天响应时间分布 | [本机分段实测](research/wecom-auto-chat-latency-20261208.md) | 监控回执等待、CLI 发送、模型历史与下一轮释放。 |
 | 企微群聊原生成员提及 | [实验记录](research/wecom-desktop-mentions-20261207.md) | 候选选人、收件对照、剪贴板富格式回粘及生成草稿。 |
-| 企微当前会话只读识别可行性 | [调研](research/wecom-current-session-detection-research.md) | 记录会话 ID 核对、定位缓存及草稿表滞后于输入框的实测。 |
+| 企微当前会话只读识别可行性 | [调研](research/wecom-current-session-detection-research.md) | 验证进程读数、标题重采样及群名编辑权限对控件直读的影响。 |
 | 数据分析关系数据库真机准入 | [审计](audit/data-analysis-relational-readiness.md) | 智能客服第 14 行，核对选表导入与实际数据库加载。 |
 | Word 服务层抽取与独立评测 | [调研](research/word-service-extraction-research.md) | Word 工具、样版复刻与业务技能的复用边界、基线和迁移前验收。 |
 | Runtime 与插件制品托管和升级 | [调研](research/runtime-yunxiao-artifact-distribution.md) | 云效免费额度、本地打包、Nginx 分发与 Windows 安装路径。 |

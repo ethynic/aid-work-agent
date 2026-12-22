@@ -355,7 +355,11 @@ function canvasPixels(buf: Buffer, { x, y, w, h }: DeviceRect): Buffer {
 
 function matchesCanvas(base: CanvasObservation, current: CanvasObservation): boolean {
   const a = base.rect, b = current.rect
-  if (a.x !== b.x || a.w !== b.w || a.h !== b.h) return false
+  if (a.x !== b.x || a.w !== b.w) return false
+  // 沟通页在线简历浮层（真机探查 2026-12-18）：外层容器滚动到中间位置时画布上沿在视口上方
+  // 1 像素，裁剪后 h 少 1 而 y 不变；画布原始 x/width/height/backendNodeId 都不变。
+  // 只放行这一种裁剪差：裁剪后 y 与 h 的差都不超过 1 像素；其余差异照常拒绝。
+  if (a.h !== b.h && (Math.abs(a.h - b.h) > 1 || Math.abs(a.y - b.y) > 1)) return false
   if (base.id === null) return a.y === b.y
   if (current.id !== base.id || current.viewport.width !== base.viewport.width || current.viewport.height !== base.viewport.height) return false
   if (a.y === b.y) return true

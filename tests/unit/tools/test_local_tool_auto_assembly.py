@@ -186,5 +186,7 @@ async def test_production_execution_uses_real_recruiting_profile_for_legacy_visi
     runtime = RuntimeExecution(resources, Identity('tenant', 'user', 'session'))
     monkeypatch.setattr('src.local_tools.repository.list_devices', Mock(return_value=[]))
     await runtime._prime_local_tools()
+    # 牛人主动三件已随 Phase 4 白名单开放进入 recruiting-operator 档案，恢复全量断言
+    # （plan-boss-inbound-greeting.md Phase 4）。
     assert set(catalog.agent_tools('boss-recruiting')) <= names(runtime.catalog)
     assert 'boss_overlay_inspect' not in names(runtime.catalog)

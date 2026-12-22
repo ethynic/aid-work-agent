@@ -430,8 +430,8 @@ export default {
     dsInterrupted: 'Interrupted',
     dsFailed: 'Failed',
     dsInternal: 'Internal process',
-    runnerStillRunning: 'This execution is still running in the background (wakeup segment {attempt}); this page is a historical segment — "Waiting for user reply" at the end means the segment was archived while awaiting a reply, not a hang',
-    runnerContinued: 'After the user reply, the execution continued in a new trace segment',
+    runnerStillRunning: 'This execution is still running in the background (round {attempt}); this page is a snapshot taken while waiting for a user reply — not a hang',
+    runnerContinued: 'After the user reply, the execution continued in a later round',
     viewSegment: 'View segment :{id}',
   },
   clientLogs: {

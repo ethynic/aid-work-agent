@@ -27,7 +27,8 @@ function inViewport(point: ClickPoint, viewport: ReturnType<typeof viewportOf>) 
 }
 
 export async function checkFollowup(session: BossSession, ctx: OpContext, target: Followup, exchange?: Exchange,
-  evidence: FollowupEvidence = { replied: false, expires_at: Infinity }, state = new BusinessOperationState()) {
+  evidence: FollowupEvidence = { replied: false, expires_at: Infinity }, state = new BusinessOperationState(),
+  inbound = false) {
   const intent = { name: exchange ? 'boss_send_to' : 'boss_read_chat', target: target.name,
     goal: exchange ? '核实回复后申请交换联系方式' : '核实招呼后是否回复',
     expected: exchange ? '当前候选人会话新增本渠道申请确认' : '同一会话消息方向可核实',
@@ -36,7 +37,9 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
     await ensureChatPage(session,ctx)
     const snapshot = () => session.snapshot({ ...FILTER_SNAPSHOT_OPTIONS, includePaintOrder:true,
       computedStyles:[...FILTER_SNAPSHOT_OPTIONS.computedStyles,'pointer-events'] })
-    const badge = greetingBadge(await snapshot(),target)
+    // inbound=true：牛人主动回复的交换核验按身份四元组收窄同名条目（评审修复问题 4），
+    // 列表里有同名不同头像的会话时仍能唯一核验；打开的不是目标会话仍由选中项/头部核验拒绝。
+    const badge = greetingBadge(await snapshot(),target,inbound)
     const opener = new ChatOpenExecutor({ snapshot, click:session.click, clickAndType:session.clickAndType,
       mouseWheel:session.mouseWheel, pressEscape:session.pressEscape, clearInput:session.clearInput,
       ordinaryRetry:()=>state.retry(), signal:ctx.signal })
@@ -44,7 +47,7 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
     const before = await snapshot()
     state.bindContact(before,ctx.expectedContactRef)
     const knownReply = evidence.replied || badge
-    const observed = inspectGreeting(before,target,exchange,knownReply)
+    const observed = inspectGreeting(before,target,exchange,knownReply,inbound)
     const replied = observed.replied
     evidence.replied = replied
     if (evidence.sent) {
@@ -71,7 +74,7 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
       await new Promise(resolve=>setTimeout(resolve,350))
       const after = await snapshot()
       state.bindContact(after)
-      const result = inspectGreeting(after,target,exchange,knownReply)
+      const result = inspectGreeting(after,target,exchange,knownReply,inbound)
       if (result.replied && result.confirmations > observed.confirmations) {
         evidence.sent?.push(exchange)
         state.confirmed({ exchange }, '原会话新增本渠道交换确认')

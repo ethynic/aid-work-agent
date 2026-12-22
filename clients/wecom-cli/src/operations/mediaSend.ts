@@ -9,7 +9,7 @@ import { DEFAULT_DRIVER_TIMEOUT_MS, runPowerShellDriver, type RunPowerShellDrive
 import { artifactDir } from '../platform/environment.js'
 import { createTargetRef, verifyTargetRef, type CreateTargetRefFn, type VerifyTargetRefFn } from '../platform/targetRef.js'
 import { resolveTargetByName, sanitizeTiming, validateTargetSelector, type ResolvedByNameTarget } from './navigate.js'
-import { sessionProbeArgs, canUsePlainWechatTitle, withSendSnapshot, verifySendReceipt, type MediaSendReceipt, type SendBaseline } from '../platform/localdb/sendVerification.js'
+import { canUsePlainWechatTitle, withSendSnapshot, verifySendReceipt, type MediaSendReceipt, type SendBaseline } from '../platform/localdb/sendVerification.js'
 import { invalidateSendReceipt, saveSendReceipt, type ReceiptCrypto } from '../platform/sendReceipt.js'
 import { probeCurrentAccount, checkCancelled } from '../platform/localdb/identity.js'
 import { resolveFocusConversation } from '../platform/localdb/unread.js'
@@ -148,7 +148,7 @@ export function createMediaSendOperation(kind: 'image' | 'file', deps: MediaDeps
             '-TargetName', expectedName, '-Subtitle', target.subtitle, '-Section', target.type,
             kind === 'image' ? '-ImagePath' : '-FilePath', path,
             '-SelfName', selfName, '-ArtifactDir', dir,
-            ...sessionProbeArgs(receipt, live.windowPid),
+            '-SessionPid', String(live.windowPid),
             ...(allowPlainWechatTitle ? ['-AllowPlainWechatTitle'] : []),
           ], signal: opCtx.signal })
           if (data.sent !== true) throw new CodedOperationError('EXECUTION_UNKNOWN', '驱动未确认 Enter 投递，结果未知', 'unknown')

@@ -650,6 +650,8 @@ class BossToolBillingConfig(BaseModel):
         "boss_greet_detail": 1.0,
         "boss_send_to": 1.0,
         "boss_send_current": 1.0,
+        # 牛人主动回复（一条消息加两个交换申请算一次调用，与 boss_send_to 同价）
+        "boss_inbound_reply": 1.0,
         "boss_accept_resume": 1.0,
         "boss_reject_current": 0.5,
         # 简历链路（截图免费，识别费另计：成功一份扣一份 resume_recognition_price）

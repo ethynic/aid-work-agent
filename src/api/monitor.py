@@ -682,6 +682,16 @@ async def get_trace_detail(
             runner_status: Optional[str] = None
             runner_attempt: Optional[int] = None
             runner_id = _parse_runner_attempt_trace(trace_id)
+            if not runner_id and (trace_row.get("status") or "") in ("waiting", "paused"):
+                # 非分段 trace（durable_sleep 未启用，tr_{runner_id} 无冒号段号）：
+                # 等待期快照与恢复轮共用同一 trace_id，恢复轮跑完才会覆盖本行，
+                # 中间窗口本行仍是 waiting。等待/暂停态下按 tr_{runner_id} 反查
+                # agent_runners 实时行，让详情页在「已回复、继续执行中」时也出横幅。
+                # 普通 tr_{hex16} 非 runner trace 候选 id 在 agent_runners 查不到行，
+                # 自然无横幅，无副作用。
+                m = re.match(r"^tr_(.+)$", trace_id or "")
+                if m:
+                    runner_id = m.group(1)
             if runner_id:
                 try:
                     # 同一 Runner 的全部分段 trace（trace_id 前缀 LIKE，转义 runner_id 中的 _）
