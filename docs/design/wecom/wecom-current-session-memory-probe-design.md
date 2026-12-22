@@ -1,5 +1,42 @@
 # wecom-cli 当前会话只读核对
 
+## 2026-12-22 聊天页锚点链备用驱动
+
+[P74](#p74-窗口会话核对)停用了按会话查询参数判断当前窗口，原因是查询参数没有与聊天窗口绑定。[2026-12-22 实验](../../research/wecom-current-session-detection-research.md#18-2026-12-22-聊天页锚点链稳定性实验)改从聊天页对象本身取数，505 次随机切换无错读。据此在[实验目录](../../../clients/experiments/wecom-current-session-probe/README.md)新增备用驱动 `drivers/py/wecom_chat_views.py`。**未注册、未启用**：正式 CLI、插件包、Runtime 和服务端均不引用，发送链路仍按 P75 复制标题核对。本节取代下文「原实验记录」中把草稿语句绑定值当作当前会话的原理，其余章节不变。
+
+### 原理
+
+每个聊天窗口（主窗口 `WeWorkWindow`、独立聊天窗 `WwStandaloneConversationWnd`）各有一个 `wework::ui::InstantMessaging` 对象，代表该窗口的聊天页。切换会话时企微销毁并重建聊天管理器，`InstantMessaging` 对象本身不变，读数因此跟随窗口，而不是「最近打开过的会话」。
+
+`InstantMessaging` → 宿主窗口句柄、`IMChatManager` → `Conversation`（会话 ID、名称）
+
+各步成员都按对象结构在运行时定位，每一步必须恰好一个候选，否则返回未知：
+
+| 步骤 | 判据 |
+|---|---|
+| `InstantMessaging` 对象 | 首个 DWORD 等于该类的主虚表（按 RTTI 类名解析，this 偏移 0） |
+| 宿主窗口 | 对象内唯一等于本进程顶层聊天窗口句柄的 DWORD |
+| 聊天管理器 | 对象内唯一指向 `IMChatManager` 实例的指针 |
+| 会话 | 管理器前 0x100 字节内唯一指向 `Conversation` 控制块的指针 |
+| ID 与名称 | 控制块前 0x60 字节内唯一形如会话 ID 的 `std::string`，名称取其后 0x20 字节内的第一个字符串 |
+
+群及 `O:`、`Y:` 等条目的名称取会话对象自带的名称。单聊的会话对象名称为空，按对端 vid 查 `User` 对象。本人 vid 优先取 `--self-vid`，否则取全部单聊模型 ID 中出现最多的操作数，并列则不解析名称。
+
+### 驱动行为
+
+- 只读：`OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)`、`ReadProcessMemory`、`EnumWindows`（只读窗口类和属主进程）。不写目标进程、不注入、不操作界面与剪贴板。只扫描 4 GB 以下的已提交私有内存。
+- 失败封闭：任一步候选不唯一返回 `VERSION_UNSUPPORTED`（`stage=layout`）；找不到类返回 `VERSION_UNSUPPORTED`（`rtti`）；找不到聊天页对象返回 `CONTENT_UNAVAILABLE`（`anchor`）。沿用原错误码，不新增。
+- 瞬态重试：切换后 137–306 ms 内聊天页暂时没有管理器。驱动每 20 ms 重读，最多 500 ms，仍未就绪才报 `no_chat`。
+- 虚表缓存：`--cache <路径>` 保存四类主虚表地址，每次使用前按 RTTI 类名逐个校验，企微升级后自动作废并重新解析。本机冷启动约 1.5 秒，命中缓存约 0.4 秒。缓存文件只有虚表地址，不含会话数据。
+- 输出协议不变：stdout 末行 `LOCALDB_JSON: {…}`，退出码 0。`views` 按窗口句柄升序，每个窗口一条，含 `hwnd`、`hwnd_class`、`page_visible`（1 表示该聊天页是窗口当前显示的页面）和会话字段。会话字段沿用 §6 的 `status`、`conversation_id`、`kind`、`name`、`name_source`、`name_reason`、`name_candidates`、`peer_vid`、`self_vid`，窗口没有会话时 `status` 为 `no_chat`。顶层 `status` 取各窗口最差者：有 `no_chat` 为 `no_chat`，否则有 `id_only` 为 `id_only`。
+
+### 限制与启用前待办
+
+- 只在本机企微 5.0.13.8035（32 位）验证。类名和结构判据跨版本是否成立未知。写死的偏移有三处：聊天页对象的页面标志 `+0xe1`，以及沿用 §10 的会话 ID、联系人 vid 与名称偏移，换版本须重新核对。
+- 未覆盖：企微重启、锁屏与睡眠、切换账号、过夜运行、其他机器和企微版本、并发来信、窗口最小化。
+- 单聊名称来自 `User.name`，备注名场景未验证。
+- 启用前须在正式 CLI 增加命令包装（参照原 `currentSession.ts`），并另行评审与标题核对的接线、缓存文件的存放位置，以及重试和回退顺序。
+
 ## P75 标题复制重采样
 
 [实验依据](../../research/wecom-current-session-detection-research.md#16-p75-标题复制可靠性研究)。已知预期目标的发送链路（文本、群提及、图片、文件）在读取本次企微复制的新内容时，如果剪贴板序号再次变化但所有者仍是同一个企微窗口，丢弃旧值。在本次复制原有 1500 ms 期限内最多额外采样一代，空读和暂忙仍沿用原有限等待。恢复不重新发按键，不复用旧文本，普通成功路径不增加固定等待。
