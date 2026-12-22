@@ -10,7 +10,7 @@
 
 将现有的「协会信息收集」能力从服务端内部工具，改造成一个 **可交付给客户电脑独立运行的产品**：
 - **Electron 客户端**：用户输入协会名、查看进度/日志/结果/积分消耗的 GUI 入口
-- **本地命令行工具（PyInstaller exe）**：承载完整 5 步业务逻辑（文心联网采集基础信息→采集官网→微信搜一搜搜领导姓名→微信RPA取证手机号），LLM/OCR 能力通过 HTTP 调用服务端代理（服务端计费）
+- **本地命令行工具（PyInstaller exe）**：承载完整 5 步业务逻辑（联网搜索基础信息与官网→按目标采集官网→微信搜一搜搜领导姓名→微信RPA取证手机号），LLM/OCR 能力通过 HTTP 调用服务端代理（服务端计费）
 - **服务端（aid-work-agent）**：LLM 代理网关 + 积分计费 + 激活鉴权 + 日志接收
 
 客户端与客户租户绑定，消耗的积分按 **10 倍系数** 计入该租户的通用积分池。
@@ -352,11 +352,53 @@ Content-Type: multipart/form-data
 
 > **注意**：OCR 走 PaddleOCR 云端 API，成本由服务端承担，不对客户端收费（credit_cost=0）。但调用次数记录在 `client_usage_logs` 供统计。
 
-#### 2.2.5 WebSearch 代理端点（⚠️ 已废弃，见 §3.5）
+#### 2.2.5 联网搜索端点 `POST /api/client/v1/web-search`（2026-12-22 新增）
 
-> **2026-08-06**：Qwen `enable_search` 实验失败、Tavily 已移除。协会收集不再依赖任何独立搜索服务——所有信息获取走 DeepSeek 普通对话。此端点**无需实现**。
+替代原先的文心一言网页采集（文心网页隔一段时间要求登录，采集不稳定）。搜索由服务端 `src/services/web_search/` 完成，provider 固定为 DeepSeek 独立 Search API，不调用模型。**每次调用固定扣 0.2 积分**，与结果条数无关；provider 报错（超时、鉴权失败、未配置密钥）不扣费。
 
-~~POST /api/client/v1/websearch~~ — 已废弃。
+> 2026-08-06 曾废弃过同名设想（`/websearch`，当时 Tavily 已移除）；本端点是基于 DeepSeek Search 的新实现，与那次废弃无关。
+
+**请求**：
+
+```json
+{
+  "query": "中国钢铁工业协会 官网",
+  "association": "中国钢铁工业协会",
+  "max_results": 8,
+  "include_domains": ["chinaisa.org.cn"],
+  "search_depth": "basic"
+}
+```
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `query` | 是 | 1–100 字符；DeepSeek 连同域名条件合计不超过 128 字符 |
+| `association` | 否 | 写入消耗明细的协会名 |
+| `max_results` | 否 | 1–10，默认 8 |
+| `include_domains` | 否 | 最多 3 个域名（不含协议、端口、路径），只返回这些域名及其子域名下的结果 |
+| `search_depth` | 否 | `basic`（默认，标题与摘要）/ `advanced`（带正文） |
+
+**处理逻辑**：
+1. `_require_binding` 校验令牌，得到 binding 与 tenant
+2. 余额检查：`credit_balance <= 0` 返回 `402 NO_CREDIT`
+3. `create_provider(settings.client.web_search_provider, settings)` 创建 provider，调用一次 `search()`；不自动切换 provider
+4. 成功：`ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, stage="web_search", model="web_search")`，台账写入与余额扣减同事务
+
+**响应（200）**：
+
+```json
+{
+  "query": "中国钢铁工业协会 官网",
+  "provider": "deepseek",
+  "results": [{"title": "…", "url": "https://…", "content": "…", "score": 2.5}],
+  "count": 8,
+  "billing": {"raw_credit_cost": 0.2, "credit_cost": 0.2, "balance_after": 99.8}
+}
+```
+
+搜索成功但没有结果（`results` 为空）同样扣费。错误码：`400 SEARCH_REQUEST_INVALID`、`401 UNAUTHORIZED`、`402 NO_CREDIT`、`502 SEARCH_PROVIDER_ERROR`（不扣费）。
+
+**兼容**：旧客户端不调用本端点。新客户端连到尚未升级的服务端（404）时，第 1 步退回不联网直出，第 2 步不做定向搜索，其余步骤照常。
 
 #### 2.2.6 日志上报端点
 
@@ -828,6 +870,20 @@ resp = await self._gateway.chat(messages=..., max_tokens=2500)
 
 > **对现有代码的影响**：上述改造同时提交回主分支（`src/services/association_enrichment_providers.py`），让服务端 CLI/UI 入口也受益。改造保持向后兼容：`gateway=None` 时用默认 `llm_gateway`，行为不变。
 
+`web_search()`（2026-12-22 新增）走 `POST /api/client/v1/web-search`：
+
+```python
+async def web_search(self, query, *, association=None, max_results=None,
+                     include_domains=None, search_depth=None) -> dict[str, Any]:
+    """返回 {"results": [{title, url, content, score}], "provider": str}，billing 记入 self.last_billing。
+
+    Raises:
+        NoCreditError: 余额不足（402）
+        UnauthorizedError: 令牌无效（401）
+        WebSearchError: 服务端未升级（404）或搜索 provider 报错（5xx）
+    """
+```
+
 ### 3.4 微信 RPA PowerShell 脚本改造
 
 微信 RPA 脚本（`wechat-souyisou.ps1`）中的 judge 和 OCR 调用必须改造为 HTTP 模式。
@@ -949,6 +1005,8 @@ if __name__ == "__main__":
 > **2026-08-07 更新（基础信息联网化）**：第1步 `search_profile` 改为「文心一言（wenxin.baidu.com）联网采集协会基础信息原文 → DeepSeek 解析成结构化字段」。文心是**网页信息源**（Playwright attach 常开调试浏览器 9222 采集 wenxin 页面，反风控铁律见 memory `wenxin-reuse-session-anti-captcha`：复用单一常开浏览器会话连续提问不触发验证码，频繁新开才会），**不是 LLM provider**——不引入文心 API、无文心计费；只有 DeepSeek 解析那步走 `ProxyLLMGateway` → `/api/client/v1/llm/chat` 计费。官网 URL 从文心原文的"官网网址"提取，不再靠 DeepSeek 训练知识猜，根治官网幻觉。文心失败（浏览器未就绪/验证码/超时）时 fallback 原 DeepSeek 直出。
 
 > **2026-12-21 更新（采集浏览器）**：调试浏览器改用协会客户端专用端口 **9333**（常量在 `src/services/association_browser_endpoint.py`），不再与 BOSS 简历助手的 9222 共用。CLI 启动采集时自己启动浏览器（系统 Chrome → 系统 Edge → Playwright Chromium，含注册表 `App Paths` 登记的路径），启动参数显式禁用 `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`：新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`net::ERR_BLOCKED_BY_CLIENT`），Playwright 的这组默认参数只在它自己 `launch` 时生效，`connect_over_cdp` 接管时不会带上。找不到或起不来浏览器时批次直接失败（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`），不再只打警告后跳过官网继续扣积分。详见[开发计划](../plans/plan-association-contact-reliability.md#phase-7官网步骤打不开2026-12-21)。
+
+> **2026-12-22 更新（联网搜索替代文心，官网采集改为目标导向）**：文心网页采集整体移除，第 1 步与第 4 步的联网能力改走 `POST /api/client/v1/web-search`（§2.2.5，DeepSeek Search，每次固定 0.2 积分）。第 1 步：搜索「{协会名} 官网」，LLM 只从搜索结果里选出该协会自己的官网网址（必须逐字取自结果链接，不得改写或猜测），并从摘要里抽取基础字段；确定不了官网时再搜一次「{协会名} 官方网站」，仍确定不了则 `official_website` 为空，第 2 步跳过。搜索不可用（旧服务端、provider 报错）时退回原来的不联网直出。第 4 步：去掉原来用文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜，不用联网搜索查电话。第 2 步不再按关键词权重广度遍历：打开首页后由 LLM 从导航里选出最可能含「协会概况 / 领导与组织机构 / 秘书处与联系方式」的页面（最多 4 个）；仍没有领导页时定向搜索一次（限定官网域名）并由 LLM 再选最多 3 个。算法、预算与审计事件见[协会官网优先资料补全设计](association-profile-enrichment-design.md)。每家协会的搜索次数上限为 3（常规 1 次），最多 0.6 积分。
 
 **官网 URL 来源**：第1步 `search_profile` 让 DeepSeek 直接返回 `official_website` 字段。`resolve_official_site` 方法（原 Tavily 搜索兜底）已从 `ProjectAssociationProviders` 删除；`AssociationBatchEnricher.official_site_resolver` 注入项改为**可选**（默认 `None`），`enrich_one` 里仅在传入 resolver 且 `search_profile` 未返回官网 URL 时才调用。客户端 CLI 构造 enricher 时**不传** `official_site_resolver`，官网 URL 完全依赖 `search_profile` 的 DeepSeek 输出。
 
@@ -1667,12 +1725,14 @@ MVP 方案：积分查询也通过 CLI 转发（`cli.exe credits`），避免 re
 | GET | `/api/client/v1/credits` | Bearer | 积分查询 |
 | POST | `/api/client/v1/llm/chat` | Bearer | LLM 代理（计费，DeepSeek 普通对话） |
 | POST | `/api/client/v1/ocr/parse` | Bearer | OCR 代理 |
-| ~~POST~~ | ~~`/api/client/v1/websearch`~~ | ~~Bearer~~ | ~~已废弃，合并进 llm/chat~~ |
+| POST | `/api/client/v1/web-search` | Bearer | 联网搜索代理（DeepSeek Search，固定 0.2 积分/次） |
 | POST | `/api/client/v1/logs` | Bearer | 日志上报 |
 | POST | `/api/saas/client-activations` | platform_admin | 生成激活码 |
 | GET | `/api/saas/client-activations/list` | platform_admin | 列出激活码 |
 
 ### 9.3 计费公式
+
+> 联网搜索（`/web-search`）不按 token 计费：每次调用固定 0.2 积分，`raw_credit_cost` 与 `credit_cost` 同值，不乘客户端系数。
 
 ```
 raw_credit_cost = calculate_credit_cost(usage, model)

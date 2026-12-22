@@ -8,6 +8,10 @@
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
 | Phase 7 | 官网步骤打不开：禁用浏览器「HTTPS 优先」、专用调试端口、浏览器探测与明确报错、首页二次跳转与换域名容错 | ✅ 完成（2026-12-21） | 独立测试 358 passed；CR 共 9 处已修（3 条 P1：采纳的域名未用于资料抽取；`wenxin_collect.py` 仓库根路径算错；Chrome 158 的 HTTPS 优先拦截 http 官网）。真机：前 5 家 4/5（石化网站故障），此前失败的 11 家 11/11 不再被拦，Edge 启动路径可用。安装包 `AssociationClient-1.2.2-win-x64.exe`（SHA256 `1294f17e…e464`）。遗留见文末；未合并 master |
+| Phase 8a | 服务端 `POST /api/client/v1/web-search`：DeepSeek Search，每次固定 0.2 积分 | 🔧 进行中 | 开发中 |
+| Phase 8b | 第 1 步改用联网搜索，移除文心网页采集与第 4 步文心电话路径（秘书长电话直接走微信） | 📋 待开发 | |
+| Phase 8c | 第 2 步官网采集由广度遍历改为目标导向（LLM 选页 + 定向搜索一次） | 📋 待开发 | |
+| Phase 8d | 打包 1.3.0、文档、提交推送 | 📋 待开发 | |
 | Phase 4 | 全量真机运行暴露的阻断缺陷：文心取到追问块、停止后搜一搜残留窗口致搜索必败且被吞、详情分区标题误判、列表座机命中在收尾工件丢失 | ✅ 完成（2026-12-16） | 提交 38c45b61c（前三处）、24137b954（第四处）。独立测试：Python 263 passed、回归 85 passed 与 `test_llm_judge` 18 passed，PowerShell 离线三套通过（`test-static` 400→408 断言，新断言在改动前失败）；CR 无 P0/P1。真机全量 50 家（最终 exe，SHA256 `bbb734c0…`）：complete 3、partial 47；150 个角色中姓名找到 107，电话 61（手机 38、座机 23）；`RECOVERY_FAILED`、`SOUYISOU_WINDOW_UNTRUSTED`、`WECHAT_ARTIFACT_READ_FAILED` 均为 0；每家 58~416s。中途键鼠被碰一次致 `FOREGROUND_LOST` 中止，续跑完成。遗留见 Phase 4 节 |
 | Phase 5 | 批次中止后未处理协会丢失、提示误报；诊断日志联系电话打码 | ✅ 完成（2026-12-17） | 提交 346918471。独立测试：相关 13 个测试文件 240 passed、受影响 5 个文件 120 passed，新断言在改动前失败；PowerShell 离线三套通过（`test-static` 411 断言）；CR 无 P0/P1（1 条 P2 已修：`association-enrichment-cli` 汇总改按状态计数）。真机（重建 exe，SHA256 `7c90a0bc…`，包内 6 个脚本与仓库逐字节一致）：3 家批次在「检索手机号」会话被点微信主窗口后退出码 3，提示列出剩余 2 家，`stopped` 事件带未处理名单，结果表 3 行（1 partial、2 aborted），无残留窗口；20 家回归退出码 0、微信 RPA 0 失败；诊断日志中电话已打码 |
 | Phase 6 | 重打 `association-cli.exe` 所在安装包、合并 master | ✅ 完成（2026-12-21） | 随 `b49b6e5a5` 合并 master（`e5e294a74`）。`build.spec` 排除 `fitz`/`pymupdf`（扫描包内 4517 个模块：无顶层引用，仅网页搜索模块在函数内懒加载，协会采集走不到）；CLI 161,124,589 字节（SHA256 `4acd75eb798e2f1bc9c9b48e2fed6f93cbbd48ff917558977c10e34055f25c61`，包内 6 个脚本与仓库逐字节一致，`--help`、`llm-judge`、`collect` 冒烟通过；未用该 exe 重跑采集）。安装包 `AssociationClient-1.2.1-win-x64.exe` 258,948,767 字节（SHA256 `e199b5d07195efb9fba4cbd3928188907decb61aa698737dc392b8019825c438`，2026-12-17 10:45 打包），解包核对包内 CLI 与 `app.asar` 的 CRC、大小同构建产物一致，应用文件版本 1.2.1；未实际安装并启动 GUI。 |
@@ -152,6 +156,30 @@
 - `BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY` 在打包 exe 上的实际触发没有验证，只有单元测试覆盖。
 
 遗留：同事机器的实际原因需要他的 `%LOCALAPPDATA%\AidWorkAgent\association-client\logs\app.log` 才能确认（看开头是否有「文心浏览器未就绪」，每家是「【2/4】跳过官网采集」还是「【2/4】官网采集失败（…）：原因」）。
+
+## Phase 8：联网搜索替代文心，官网采集改为目标导向（2026-12-22）
+
+用户要求（原话要点）：文心一言隔一会儿就要登录、不稳定，第 1 步改成我们自己的 web search 工具，用 DeepSeek 做搜索 provider，搜索一次扣 0.2 积分（固定）；官网获取信息不要穷举，要利用 AI 的能力有目的地找到信息。
+
+设计：
+
+- [客户端设计 §2.2.5、§3.5](../tools/association-client-design.md)：联网搜索端点契约、兼容口径、每家协会搜索次数上限。
+- [官网优先资料补全设计 Phase 8](../tools/association-profile-enrichment-design.md)：第 1、2、4 步的新流程、预算与审计事件。
+
+范围与边界：
+
+- 服务端只新增一个端点，不改既有端点；旧客户端不受影响，新客户端连旧服务端时退回不联网直出。
+- 服务端内部工具（`association_enrichment_ui` 等不经过客户端接口的入口）保持原来的不联网直出，不接入搜索，避免绕过计费。
+- 微信搜一搜两步（第 3、4 步的 RPA 部分）不改。
+- 计费：搜索固定 0.2 积分/次，经 `ClientUsageLogDB.record_llm_usage(credit_cost_override=…)` 同事务落账扣减；provider 报错不扣费；搜索成功但零结果照常扣费。
+
+验证计划：
+
+- 单元测试：端点（鉴权、402、参数校验、固定积分与取整、provider 失败不扣费、include_domains 透传）；客户端网关 `web_search`（402/401/404/5xx 映射）；第 1 步选官网（必须逐字取自结果、二次搜索、退回直出）；第 4 步搜索版电话路径；第 2 步目标导向（LLM 选页、确定性兜底、定向搜索触发条件、预算、审计事件、页面校验不变量）。
+- 独立测试与只读评审按高风险流程（计费、跨模块契约）。
+- 真机：需要部署含新端点的服务端（或本地具备 DeepSeek Search 密钥）才能跑真实搜索；微信步骤不在本阶段重跑。
+
+真机验证：待填。
 
 ## 预存问题处理
 

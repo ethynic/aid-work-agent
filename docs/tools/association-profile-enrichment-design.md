@@ -781,3 +781,24 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
   资料抽取按采纳后的域名校验页面。
 - 真机（Chrome 158、Edge 156）：前 5 家官网 4/5 打开（石化网站故障），此前失败的 11 家 11/11 不再被拦；
   Edge 启动路径可用。已重打 `AssociationClient-1.2.2-win-x64.exe`。未覆盖项见计划文档文末。
+
+**Phase 8（联网搜索替代文心，官网采集改为目标导向，2026-12-22）**：
+- 第 1 步不再用文心网页：调用客户端接口 `POST /api/client/v1/web-search`（DeepSeek Search，每次固定 0.2 积分），
+  LLM 只从搜索结果里选出官网网址（逐字取自结果链接）并从摘要抽取基础字段；确定不了官网时换关键词再搜一次。
+  搜索不可用时退回不联网直出。联系人姓名仍只在有搜索结果时返回，规则与原文心路径相同。
+- 第 4 步去掉文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜，不用联网搜索查电话。
+- 第 2 步由广度遍历改为目标导向（`collect_official_pages_goal_directed_with_browser_driver`）：
+  1. 打开入口，沿用 `resolve_entry_target` 的换域名采纳规则，收录首页。
+  2. 候选 = 首页安全、去重、域内的导航目标（上限 60）。LLM 决策 1：选出最可能含「协会概况 / 领导与组织机构 /
+     秘书处与联系方式」的链接，最多 4 个；LLM 失败或空选时按 `_target_business_priority` 取前 4 个（确定性兜底）。
+  3. 打开所选页面，域内且正文非空的收录。
+  4. 已收录页面没有领导页特征（`looks_like_leadership_page`，或标题含领导词）时：定向搜索一次
+     「{协会名} 秘书长 组织机构 领导」（限定当前可信域名），取域内未访问的命中；再由 LLM 决策 2 从
+     「搜索命中 + 已打开页面的未访问导航」里选最多 3 个。搜索不可用时只有导航候选。
+  5. 返回页面（最多 8 页），每页仍是 `VerifiedOfficialPage(verified_official=True)`，提取与校验链路不变。
+- 预算：决策最多 2 轮，总时长 75s 封顶；每家协会搜索次数上限 4（常规 1 次）。提取仍找不到秘书长时，
+  原有的 `search_leadership_pages_with_playwright` 逐层搜索保留为最后手段，预算不变。
+- 审计（stage「官网采集」）：`web_nav_decision`（轮次、候选数、选中数、来源 llm/fallback）、
+  `web_targeted_search`（限定域名、命中数）、`web_search_unavailable`（原因码）。第 1 步
+  `web_search_collected` / `web_search_fallback`。
+- 状态：开发中，进度见[开发计划](../plans/plan-association-contact-reliability.md#phase-8联网搜索替代文心官网采集改为目标导向2026-12-22)。
