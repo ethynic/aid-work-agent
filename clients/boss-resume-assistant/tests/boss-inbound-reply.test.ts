@@ -73,8 +73,11 @@ function exchangeButton(opts: { text: string; y: number; tip?: boolean; disabled
   const item = node('operate-icon-item', opts.y, [label(opts.disabled ? 'operate-btn disabled' : 'operate-btn', opts.text, opts.y)])
   if (opts.tip && !opts.disabled) {
     const top = opts.y - 100
+    const phone = opts.text === '换电话'
+    // 真机（2026-12-22）：电话浮层文案是「确定与对方交换手机吗？」，嵌在 span.text > span.phone-tip
+    const question = `确定与对方交换${phone ? '手机' : '微信'}吗？`
     const tooltip = node('exchange-tooltip', top, [
-      label('text', `确定与对方交换${opts.text === '换电话' ? '手机号' : '微信'}吗？`, top, 850),
+      phone ? node('text', top, [label('phone-tip', question, top, 850)], 850) : label('text', question, top, 850),
       node('btn-box', top + 30, [
         label('boss-btn-primary boss-btn', '确定', top + 30, 850),
         label('boss-btn-outline boss-btn', '取消', top + 30, 960),

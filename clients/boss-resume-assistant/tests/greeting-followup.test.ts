@@ -17,6 +17,8 @@ const src = 'https://example.invalid/avatar.jpg'
 interface Tooltip {
   owner: '电话' | '微信'
   channel?: string
+  /** 真机电话确认浮层（2026-12-22）：文案不在 span.text 本层，嵌在子节点 span.phone-tip */
+  nested?: boolean
   disabled?: boolean
   duplicate?: boolean
   disabledItem?: boolean
@@ -24,7 +26,9 @@ interface Tooltip {
 }
 function fixture(opts: { badge?: number; disabled?: boolean; reverse?: boolean; duplicate?: boolean; account?: string
   stale?: boolean; requested?: string; overlay?: boolean; otherJob?: boolean; body?: string; tip?: Tooltip
-  transparent?: boolean; interactiveChild?: boolean; covered?: boolean; noPointer?: string } = {}) {
+  transparent?: boolean; interactiveChild?: boolean; covered?: boolean; noPointer?: string
+  /** 真机：同一交换组里常驻一个 display:none 的「求简历」确认浮层（无布局，按钮同样是 取消/确定） */
+  hiddenResumeTip?: boolean } = {}) {
   const node = (cls: string, y: number, children: FixtureNode[] = [], x=700): FixtureNode =>
     ({ tag: 'DIV', cls, bounds: [x,y,90,20], children })
   const label = (cls: string, text: string, y: number, x=700) =>
@@ -44,8 +48,9 @@ function fixture(opts: { badge?: number; disabled?: boolean; reverse?: boolean; 
       const top = tip.offscreen ? -80 : y - 100
       const confirm = label('boss-btn-primary boss-btn','确定',top+30,850)
       if (tip.disabled) confirm.attrs = { disabled:'' }
+      const question = '确定与对方交换'+(tip.channel ?? tip.owner)+'吗？'
       const tooltip = node('exchange-tooltip',top,[
-        label('text','确定与对方交换'+(tip.channel ?? tip.owner)+'吗？',top,850),
+        tip.nested ? node('text',top,[label('phone-tip',question,top,850)],850) : label('text',question,top,850),
         node('btn-box',top+30,[confirm,...(tip.duplicate ? [confirm] : []),
           label('boss-btn-outline boss-btn','取消',top+30,960)],850),
       ],850)
@@ -54,13 +59,23 @@ function fixture(opts: { badge?: number; disabled?: boolean; reverse?: boolean; 
     }
     return item
   }
+  const hiddenResumeItem = (): FixtureNode => ({ tag:'DIV', cls:'operate-icon-item', bounds:[700,600,90,20], children:[
+    label('operate-btn','求简历',600),
+    { tag:'DIV', cls:'exchange-tooltip', children:[
+      { tag:'SPAN', cls:'text', children:[{ tag:'#text', text:'确定向牛人索取简历吗？' }] },
+      { tag:'DIV', cls:'btn-box', children:[
+        { tag:'SPAN', cls:'boss-btn-outline boss-btn', children:[{ tag:'#text', text:'取消' }] },
+        { tag:'SPAN', cls:'boss-btn-primary boss-btn', children:[{ tag:'#text', text:'确定' }] },
+      ] },
+    ] },
+  ] })
   const snap = buildChatSnapshot([
     node('avatar-content',20,[image(opts.account ?? 'user', 'account',1040,20)],1040),
     node('user-list',200,opts.duplicate ? [item,item] : [item],200),
     node('base-info-single-container',135,[label('name-box',name,135),label('position-name',opts.otherJob ? '其他' : job,160)]),
     node('conversation-message',350,[me,them,label('item-system','系统通知',550),
       ...(opts.requested ? [label('item-system',opts.requested,570)] : [])]),
-    node('operate-exchange-left',640,[button('换电话',640),button('换微信',680)]),
+    node('operate-exchange-left',640,[...(opts.hiddenResumeTip ? [hiddenResumeItem()] : []),button('换电话',640),button('换微信',680)]),
     ...(opts.overlay ? [node('dialog',640)] : []),
     ...(opts.covered ? [node('dialog',610,[],850)] : []),
     ...(opts.transparent ? [{tag:'DIV',cls:'screen',bounds:[0,0,1249,1277] as [number,number,number,number],
@@ -169,7 +184,11 @@ test('the single request confirms only the new matching sibling tooltip above th
   assert.equal(result.effect,'applied',result.message)
   assert.deepEqual(s.points,[{x:745,y:690},{x:895,y:620}])
   assert.deepEqual(result.data.confirmed_items,[{exchange:'wechat'}])
-  const phone = session(fixture(),fixture({tip:{owner:'电话',channel:'手机号码'}}),fixture({requested:'请求交换手机已发送'}))
+  // 真机（2026-12-22）：电话确认浮层文案是「确定与对方交换手机吗？」且嵌在 span.phone-tip，
+  // 同组常驻一个隐藏的「求简历」确认浮层；只点电话浮层的确定。
+  const phone = session(fixture({hiddenResumeTip:true}),
+    fixture({hiddenResumeTip:true,tip:{owner:'电话',channel:'手机',nested:true}}),
+    fixture({hiddenResumeTip:true,requested:phoneReceipt}))
   assert.equal((await phone.send.execute({...sendWechat,exchange:'phone'},ctx)).effect,'applied')
   assert.deepEqual(phone.points,[{x:745,y:650},{x:895,y:580}])
 })

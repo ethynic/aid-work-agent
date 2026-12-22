@@ -578,7 +578,9 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
   const questions = nodes('text',prompt)
   if (questions.length !== 1 || ctx.parents?.get(questions[0]!) !== prompt) return observation
   const question = text(questions[0]!)
-  const labels = exchange === 'phone' ? ['电话','手机号','手机号码'] : ['微信']
+  // 真机（2026-12-22）：电话浮层文案是「确定与对方交换手机吗？」，文案嵌在 span.text 下的
+  // span.phone-tip（text 取子树文本，层级不影响）。其余写法是 2026-12-15 未核对的推测，保留。
+  const labels = exchange === 'phone' ? ['手机','电话','手机号','手机号码'] : ['微信']
   if (!labels.some(label=>question === '确定与对方交换'+label+'吗？')) return observation
   const boxes = nodes('btn-box',prompt)
   const primary = nodes('boss-btn-primary',prompt)
