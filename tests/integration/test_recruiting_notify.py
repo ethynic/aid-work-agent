@@ -456,6 +456,36 @@ class TestNotifyResumeLink:
         assert result["success"] is True
         assert push.await_args.kwargs["resume_id"] is None
 
+    async def test_tool_regular_user_resolves_only_own_resume(self, temp_tenant, monkeypatch):
+        """按账号可见：单候选人命中他账号简历 → 普通账号解析 None；管理员仍解析到"""
+        from src.local_tools import proxy_tool
+        from src.services import recruiting_resume_service
+
+        record = recruiting_resume_service.create_resume_record(
+            temp_tenant, "u_owner_b", candidate_name="常晓飞",
+        )
+        push = AsyncMock(return_value={"pushed": True, "log_id": 13})
+        monkeypatch.setattr(proxy_tool.recruiting_notify_service, "push_interview_notify", push)
+
+        # 普通账号 u_a（库中无此用户 → 非管理员）：可见范围内无该姓名 → resume_id=None
+        result = await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_regular_a",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "常晓飞"}],
+        )
+        assert result["success"] is True
+        assert push.await_args.kwargs["resume_id"] is None
+
+        # 管理员（role=tenant_admin）：全租户可见 → 解析到他人简历
+        monkeypatch.setattr(
+            "src.db.models.UserDB.get_by_id",
+            lambda user_id: {"user_id": user_id, "role": "tenant_admin"},
+        )
+        await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_admin",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "常晓飞"}],
+        )
+        assert push.await_args.kwargs["resume_id"] == record["id"]
+
 
 class TestNotifyToolExecute:
     async def test_no_identity(self):
@@ -667,3 +697,123 @@ def _req(payload: dict):
     if "log_id" in payload:
         return NotifyResendRequest(**payload)
     return NotifySettingsRequest(**payload)
+
+
+class TestNotifyExactNameMatch:
+    """单人通知按姓名挂留痕只在可见范围内取精确同名（评审修复 2026-12-20）：
+
+    旧实现模糊包含 + 精确为空回退全部模糊结果，甲只有「张三丰」时对「张三」
+    单人推送会把留痕错挂到「张三丰」的简历上。
+    """
+
+    async def test_tool_similar_name_passes_none(self, temp_tenant, monkeypatch):
+        """乙账号有「张三」、甲只有「张三丰」：甲对「张三」单人推送 → resume_id=None（不挂张三丰）"""
+        from src.local_tools import proxy_tool
+        from src.services import recruiting_resume_service
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(temp_tenant, user_b, candidate_name="张三")
+        own = recruiting_resume_service.create_resume_record(temp_tenant, "u_regular_a", candidate_name="张三丰")
+        push = AsyncMock(return_value={"pushed": True, "log_id": 21})
+        monkeypatch.setattr(proxy_tool.recruiting_notify_service, "push_interview_notify", push)
+
+        result = await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_regular_a",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "张三"}],
+        )
+        assert result["success"] is True
+        assert push.await_args.kwargs["resume_id"] is None
+        # 对照：对精确同名「张三丰」照常关联本人简历
+        await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_regular_a",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "张三丰"}],
+        )
+        assert push.await_args.kwargs["resume_id"] == own["id"]
+
+    async def test_tool_latest_and_admin_cross_account(self, temp_tenant, monkeypatch):
+        """两条「张三丰」取最新；管理员对「张三」精确关联到乙账号简历"""
+        from src.local_tools import proxy_tool
+        from src.services import recruiting_resume_service
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(temp_tenant, user_b, candidate_name="张三")
+        recruiting_resume_service.create_resume_record(temp_tenant, "u_regular_a", candidate_name="张三丰")
+        latest = recruiting_resume_service.create_resume_record(temp_tenant, "u_regular_a", candidate_name="张三丰")
+        push = AsyncMock(return_value={"pushed": True, "log_id": 22})
+        monkeypatch.setattr(proxy_tool.recruiting_notify_service, "push_interview_notify", push)
+
+        await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_regular_a",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "张三丰"}],
+        )
+        assert push.await_args.kwargs["resume_id"] == latest["id"]
+
+        monkeypatch.setattr(
+            "src.db.models.UserDB.get_by_id",
+            lambda user_id: {"user_id": user_id, "role": "tenant_admin"},
+        )
+        await proxy_tool.BossInterviewNotifyTool().execute(
+            _trusted_tenant_id=temp_tenant, _trusted_user_id="u_admin",
+            kind="done", job_name="PHP开发工程师", candidates=[{"name": "张三"}],
+        )
+        assert push.await_args.kwargs["resume_id"] == b_record["id"]
+
+
+class _StubNotifyOwner:
+    """durable 单人通知的最小 owner 桩：notify.binding 恒未存（首跑），
+    触发 notify_result 里按姓名解析简历的分支。"""
+
+    async def saved_domain(self, *, branch, ordinal):
+        return None
+
+
+class TestDurableNotifyExactNameMatch:
+    """durable（domain_flow.notify_result → notify.binding）路径同口径"""
+
+    async def _durable_notify(self, tenant_id, user_id, name):
+        from types import SimpleNamespace
+        from src.local_tools import domain_flow
+
+        operation = SimpleNamespace(owner=_StubNotifyOwner())
+        kwargs = {
+            "_trusted_tenant_id": tenant_id, "_trusted_user_id": user_id,
+            "kind": "done", "job_name": "PHP开发工程师",
+            "candidates": [{"name": name}], "note": None,
+        }
+        return await domain_flow.notify_result(None, operation, kwargs)
+
+    async def test_durable_similar_name_passes_none(self, temp_tenant, monkeypatch):
+        """durable 单人通知：乙账号「张三」、甲只有「张三丰」→ resume_id=None"""
+        from src.services import recruiting_resume_service
+        from src.local_tools import notify_flow
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        recruiting_resume_service.create_resume_record(temp_tenant, user_b, candidate_name="张三")
+        own = recruiting_resume_service.create_resume_record(temp_tenant, "u_regular_a", candidate_name="张三丰")
+        push = AsyncMock(return_value={"pushed": True, "log_id": 31})
+        monkeypatch.setattr(notify_flow, "push_notify", push)
+
+        result = await self._durable_notify(temp_tenant, "u_regular_a", "张三")
+        assert result["success"] is True
+        assert push.await_args.kwargs["resume_id"] is None
+
+        # 对照：durable 对精确同名「张三丰」关联本人简历
+        await self._durable_notify(temp_tenant, "u_regular_a", "张三丰")
+        assert push.await_args.kwargs["resume_id"] == own["id"]
+
+    async def test_durable_admin_cross_account_exact_name(self, temp_tenant, monkeypatch):
+        """管理员 durable 单人通知：对「张三」精确关联乙账号简历"""
+        from src.services import recruiting_resume_service
+        from src.local_tools import notify_flow
+
+        user_b = f"u_b_{uuid_module.uuid4().hex[:8]}"
+        b_record = recruiting_resume_service.create_resume_record(temp_tenant, user_b, candidate_name="张三")
+        push = AsyncMock(return_value={"pushed": True, "log_id": 32})
+        monkeypatch.setattr(notify_flow, "push_notify", push)
+        monkeypatch.setattr(
+            "src.db.models.UserDB.get_by_id",
+            lambda user_id: {"user_id": user_id, "role": "tenant_admin"},
+        )
+        result = await self._durable_notify(temp_tenant, "u_admin", "张三")
+        assert result["success"] is True
+        assert push.await_args.kwargs["resume_id"] == b_record["id"]

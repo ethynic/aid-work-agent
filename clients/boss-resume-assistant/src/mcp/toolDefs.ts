@@ -253,6 +253,57 @@ const TOOL_DEFINITIONS: BossToolDef[] = [
     annotations: { title: '读取会话消息与未读清单', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'boss_inbound_scan',
+    title: '扫描牛人主动打招呼名单',
+    description:
+      '在 BOSS 直聘「沟通」页选定职位并切到「牛人发起」标签，返回主动向我方打招呼的候选人名单' +
+      '（姓名/职位/时间/未读数/candidate_ref 与服务端入库用身份摘要）。' +
+      'job_name 必须与沟通页职位下拉的职位名一致（「 _ 」前文本精确匹配）；匹配 0 或多个会报错并列出可选项。' +
+      '只读：不打开会话、不读简历；选职位与标签借用真实鼠标约 3-6 秒，期间勿动鼠标。' +
+      '返回列表当前窗口的全部条目，由服务端过滤已处理后再截取；引用 30 分钟内有效，' +
+      '对同一会话用 boss_inbound_read 打开。前置：不在沟通页时自动先跳转。',
+    zodShape: {
+      job_name: z.string().min(1).max(100).describe('目标职位名（精确，沟通页职位下拉「 _ 」前文本，与职位库职位名一致）'),
+    },
+    annotations: { title: '扫描牛人主动打招呼名单', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'boss_inbound_read',
+    title: '读取牛人主动会话简历',
+    description:
+      '打开「牛人发起」名单中的一个会话：按 candidate_ref 唯一定位（同名牛人靠引用区分；过期或已不在名单返回 ' +
+      'NO_MATCHING_CANDIDATES，提示重新扫描），核验身份四元组、牛人主动且我方未回复后读取在线简历' +
+      '（滚动分段截图拼接，文本由云端多模态模型识别）。' +
+      '非牛人主动返回 skipped=not_inbound；我方已回复返回 skipped=already_replied；未开放在线简历返回 ' +
+      'skipped=no_online_resume——三种都不读简历、不入库、不扣费。' +
+      '成功返回与 boss_resume_detail 同契约的拼接长图，另带 boss_target 与 inbound 标记（来源=牛人主动）。' +
+      '列表视口外自动逐格滚动（真实滚轮），点击/滚动借用真实鼠标约 30 秒，期间勿动鼠标；读完自动关闭简历浮层。',
+    zodShape: {
+      name: z.string().min(1).max(30).describe('候选人姓名（与 boss_inbound_scan 名单一致）'),
+      candidate_ref: z.string().regex(/^boss-inbound-v1:\d{13}:[a-f0-9]{64}$/).describe('boss_inbound_scan 返回的引用；不可按姓名猜选'),
+      job_name: z.string().min(1).max(100).describe('职位名（与扫描一致；页面选择被改动时自动核对并恢复）'),
+    },
+    annotations: { title: '读取牛人主动会话简历', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'boss_inbound_reply',
+    title: '回复牛人主动会话并申请交换',
+    description:
+      '在 BOSS 直聘「沟通」页对已核验的牛人主动会话原样发送职位管理里配置的「主动应答」话术' +
+      '（正文由服务端按简历关联职位解析后随调用下发），随后按微信→电话顺序' +
+      '申请交换联系方式（真实写动作）。按身份四元组唯一定位会话，发送前再次核验牛人主动且我方' +
+      '未回复；非牛人主动（not_inbound）或我方已回复（already_replied）时不发送任何内容。' +
+      '每份简历至多回复一次；任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复' +
+      '输入或盲发。仅对评分达标、已关联职位且配置了「主动应答」话术的牛人主动简历使用。',
+    zodShape: {
+      // 服务端派发前解析后随调用下发的参数（Runtime 原样交给 MCP tools/call，按本 shape 校验）
+      followup: followupTarget.describe('服务端按简历行 boss_target 组装的简历身份绑定（含 resume_id）'),
+      message: z.string().min(1).max(2000).describe('要原样发送的话术正文（服务端解析的「主动应答」话术原文）'),
+      exchange: z.enum(['both', 'wechat', 'phone']).optional().describe('申请交换的渠道：both=微信+电话 / wechat / phone；缺省 both'),
+    },
+    annotations: { title: '回复牛人主动会话并申请交换', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
     name: 'boss_open_chat',
     title: '打开指定联系人的会话',
     description:

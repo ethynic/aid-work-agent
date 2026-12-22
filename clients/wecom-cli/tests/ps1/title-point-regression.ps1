@@ -131,34 +131,28 @@ try {
     $ok=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir
     Assert-True ($ok.input_y -eq 720) 'log failure must not block verified calibration'
     $script:failLog = $false
-    function Test-WeComLiveSession($Main,$SessionPython,$SessionPid,$SessionScope,$SessionDigest) {
-        $answer=$script:answers.Dequeue()
-        if ($answer -eq 'wrong') { Throw-DriverError 'TARGET_NOT_FOUND' 'wrong id' }
-        return $answer -eq 'match'
-    }
+    # A stale process read can match another chat. Recalibration needs the visible self title.
+    function Test-WeComLiveSession { return $true }
     function Test-WeComTitleWindowUnchanged { return $script:unchanged }
     function Initialize-WeComSearchFocusWin32 {}
     function Initialize-WeComForegroundInput {}
     function Enter-WeComTextComposer { $script:clicked++; return $true }
     function Test-WeComTextComposerFocus { return $script:focused }
-    $cfg=@{SelfName='Self'; ArtifactDir=$dir; ReuseCache=$true; SessionPid=4321; SessionPython='fixture'; SessionScope='scope'; SessionDigest='self'}
-    foreach ($case in 'wrong','changed','focus','layout','match','unavailable') {
-        Set-Content -LiteralPath $point.cache_path -Encoding UTF8 -Value $legacy
+    foreach ($case in 'layout','focus','wrong','match') {
         $script:unchanged=$case -ne 'layout'
         $script:focused=$case -ne 'focus'
-        $script:answers=[Collections.Queue]::new()
-        $script:answers.Enqueue($(if ($case -in 'wrong','unavailable') { $case } else { 'match' }))
-        $script:answers.Enqueue($(if ($case -eq 'changed') { 'wrong' } else { 'match' }))
-        $script:copies=0; $script:clicked=0; $script:modelCalls=0
-        $failure='';try{$result=Invoke-WeComCalibration @cfg}catch{$failure=$_.Exception.Message}
-        if ($case -in 'match','unavailable') {
-            Assert-True (-not $failure -and $result.input_y -eq 720 -and (Get-WeComCachedPoints -Hwnd 101)) "cold config must save validated points: $case $failure"
-            Assert-True ($script:copies -eq [int]($case -eq 'unavailable')) 'only an unavailable read may use title fallback'
-            if ($case -eq 'match') { Assert-True ($script:clicked -eq 1 -and $script:answers.Count -eq 0) 'matched session needs an input focus check and a fresh ID before save' }
+        $script:copied=if ($case -eq 'wrong') { 'Wrong' } else { 'Self' }
+        $script:clicked=0
+        Set-Content -LiteralPath $point.cache_path -Encoding UTF8 -Value $legacy
+        $script:copies=0
+        $failure='';try{$result=Invoke-WeComCalibration -SelfName 'Self' -ArtifactDir $dir -ReuseCache -SessionPid 4321}catch{$failure=$_.Exception.Message}
+        Assert-True ($script:copies -eq [int]($case -in 'wrong','match')) 'only a valid composer permits the required window title check'
+        if ($case -eq 'match') {
+            Assert-True ($script:clicked -eq 1) 'a cold configuration must still prove the new composer point'
+            Assert-True (-not $failure -and $result.input_y -eq 720 -and (Get-WeComCachedPoints -Hwnd 101)) 'store points only after a self title match'
         } else {
-            Assert-True ($failure -like 'WECOMDRIVE|*' -and $script:copies -eq 0 -and
-                (Get-Content -LiteralPath $point.cache_path -Encoding UTF8) -ceq $legacy) "unsafe evidence must not replace cache or downgrade to title: $case"
-            if ($case -eq 'wrong') { Assert-True ($script:modelCalls -eq 0) 'wrong ID must stop before sending a screenshot' }
+            Assert-True ($failure -like 'WECOMDRIVE|UI_CHANGED|*' -and
+                (Get-Content -LiteralPath $point.cache_path -Encoding UTF8) -ceq $legacy) 'preserve cache on an invalid composer point or wrong visible title'
         }
     }
     $layouts = @(

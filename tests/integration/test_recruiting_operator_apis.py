@@ -40,14 +40,17 @@ _TINY_PNG_BASE64 = (
 
 @pytest.fixture(scope="module", autouse=True)
 def _ensure_tables():
-    """模块级幂等建表（测试库可能未跑过服务启动初始化；jobs 先建——resumes.job_id 外键引用 jobs 表）"""
+    """模块级幂等建表（测试库可能未跑过服务启动初始化；jobs 先建——resumes.job_id 外键引用 jobs 表；
+    时间线两表按账号可见用例直接插沟通/邀约记录，须在 resumes 之后建）"""
     from src.db.database import get_db_connection
     from src.services.recruiting_job_service import init_recruiting_job_tables
     from src.api.recruiting_operator import init_recruiting_operator_tables
+    from src.services.recruiting_resume_timeline_service import init_recruiting_timeline_tables
 
     with get_db_connection() as conn:
         init_recruiting_job_tables(conn)
         init_recruiting_operator_tables(conn)
+        init_recruiting_timeline_tables(conn)
         conn.commit()
 
 
@@ -366,7 +369,7 @@ class TestListResumesAPI:
         for i in range(3):
             _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name=f"候选人{i}")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=2, keyword=None, job_name=None, job_id=None,
                 status=None, fetched_at_from=None, fetched_at_to=None,
@@ -390,7 +393,7 @@ class TestListResumesAPI:
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="张小明")
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="李大明")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword="小明", job_name=None, job_id=None,
                 status=None, fetched_at_from=None, fetched_at_to=None,
@@ -409,7 +412,7 @@ class TestListResumesAPI:
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="王%五")
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="张小明")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             # % 是字面字符：只命中名字里真的含 % 的记录
             response_pct = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword="%", job_name=None, job_id=None,
@@ -435,7 +438,7 @@ class TestListResumesAPI:
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="B", job_name="后端", status="shortlisted")
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="C", job_name="前端", status="new")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword=None, job_name="后端", job_id=None,
                 status="shortlisted", fetched_at_from=None, fetched_at_to=None,
@@ -456,7 +459,7 @@ class TestListResumesAPI:
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="中", fetched_at=base)
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="晚", fetched_at=base + timedelta(days=5))
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
                 status=None, fetched_at_from="2026-08-09", fetched_at_to="2026-08-11",
@@ -471,7 +474,7 @@ class TestListResumesAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
                 status=None, fetched_at_from="bad-date", fetched_at_to=None,
@@ -488,7 +491,7 @@ class TestListResumesAPI:
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="B", job_name="后端")
         _insert_resume(ctx["tenant_id"], ctx["user_id"], candidate_name="C", job_name="前端")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resume_jobs(request=None)))
 
         assert response["success"] is True
@@ -511,7 +514,7 @@ class TestResumeDetailPatchDeleteAPI:
             images=[{"file_id": file_id, "name": "简历截图.png"}],
         )
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.get_resume(resume_id, request=None)))
 
         assert response["success"] is True
@@ -526,7 +529,7 @@ class TestResumeDetailPatchDeleteAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.get_resume(99999999, request=None)))
 
         assert response["success"] is False
@@ -542,7 +545,7 @@ class TestResumeDetailPatchDeleteAPI:
 
         for next_status in ("viewed", "shortlisted"):
             req = recruiting_operator.UpdateResumeRequest(status=next_status)
-            with _mock_tenant_ctx(ctx["tenant_id"]):
+            with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
                 response = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
             assert response["success"] is True
             assert response["data"]["status"] == next_status
@@ -566,7 +569,7 @@ class TestResumeDetailPatchDeleteAPI:
         resume_id = _insert_resume(ctx["tenant_id"], ctx["user_id"])
 
         req = recruiting_operator.UpdateResumeRequest(status="hired")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
 
         assert response["success"] is False
@@ -584,7 +587,7 @@ class TestResumeDetailPatchDeleteAPI:
             candidate_name="新名",
             candidate_info={"期望薪资": "30k"},
         )
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
 
         assert response["success"] is True
@@ -600,7 +603,7 @@ class TestResumeDetailPatchDeleteAPI:
 
         ctx = temp_tenant_with_user
         req = recruiting_operator.UpdateResumeRequest(status="viewed")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.update_resume(99999999, req, request=None)))
 
         assert response["success"] is False
@@ -614,7 +617,7 @@ class TestResumeDetailPatchDeleteAPI:
         ctx = temp_tenant_with_user
         resume_id = _insert_resume(ctx["tenant_id"], ctx["user_id"])
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.delete_resume(resume_id, request=None)))
 
         assert response["success"] is True
@@ -631,7 +634,7 @@ class TestResumeDetailPatchDeleteAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.delete_resume(99999999, request=None)))
 
         assert response["success"] is False
@@ -716,7 +719,7 @@ class TestJobIdLinkageAPI:
         recruiting_operator.resume_service.create_resume_record(
             ctx["tenant_id"], ctx["user_id"], candidate_name="未关联丙")
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             hit = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword=None, job_name=None,
                 job_id=job_hit["id"], status=None, fetched_at_from=None, fetched_at_to=None)))
@@ -735,7 +738,7 @@ class TestJobIdLinkageAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.list_resumes(
                 request=None, page=1, page_size=20, keyword=None, job_name=None,
                 job_id="not-a-uuid", status=None, fetched_at_from=None, fetched_at_to=None)))
@@ -753,7 +756,7 @@ class TestJobIdLinkageAPI:
 
         # 1. 非空 → 硬关联并回填 job_name（同时带 job_name 也合法：canonical 名覆盖，不产生同列二次赋值 500）
         req = recruiting_operator.UpdateResumeRequest(job_id=job["id"], job_name="自定义别名")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             linked = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
         assert linked["success"] is True
         assert linked["data"]["job_id"] == job["id"]
@@ -761,7 +764,7 @@ class TestJobIdLinkageAPI:
 
         # 2. 不传 job_id → 不修改（关联保持）
         req = recruiting_operator.UpdateResumeRequest(remark="不改关联")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             untouched = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
         assert untouched["success"] is True
         assert untouched["data"]["job_id"] == job["id"]
@@ -769,7 +772,7 @@ class TestJobIdLinkageAPI:
 
         # 3. 空串 → 清除关联（job_id / job_name 均置 NULL）
         req = recruiting_operator.UpdateResumeRequest(job_id="")
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             cleared = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
         assert cleared["success"] is True
         assert cleared["data"]["job_id"] is None
@@ -784,7 +787,7 @@ class TestJobIdLinkageAPI:
         ctx_a = temp_tenant_with_user
         job_a = recruiting_operator.job_service.create_job(ctx_a["tenant_id"], job_name="A自有职位")
         resume_id = _insert_resume(ctx_a["tenant_id"], ctx_a["user_id"], candidate_name="越权乙")
-        with _mock_tenant_ctx(ctx_a["tenant_id"]):
+        with _mock_tenant_ctx(ctx_a["tenant_id"]), _mock_user(ctx_a["user_id"]):
             linked = _unpack(_call(recruiting_operator.update_resume(
                 resume_id, recruiting_operator.UpdateResumeRequest(job_id=job_a["id"]), request=None)))
         assert linked["success"] is True
@@ -802,7 +805,7 @@ class TestJobIdLinkageAPI:
         try:
             job_b = recruiting_operator.job_service.create_job(tenant_id_b, job_name="B租户职位")
             req = recruiting_operator.UpdateResumeRequest(job_id=job_b["id"])
-            with _mock_tenant_ctx(ctx_a["tenant_id"]):
+            with _mock_tenant_ctx(ctx_a["tenant_id"]), _mock_user(ctx_a["user_id"]):
                 response = _unpack(_call(recruiting_operator.update_resume(resume_id, req, request=None)))
 
             assert response["success"] is False
@@ -857,7 +860,7 @@ class TestTenantIsolation:
 
         try:
             # 列表不可见
-            with _mock_tenant_ctx(tenant_id_b):
+            with _mock_tenant_ctx(tenant_id_b), _mock_user(f"user_b_{uuid.uuid4().hex[:8]}"):
                 list_resp = _unpack(_call(recruiting_operator.list_resumes(
                     request=None, page=1, page_size=20, keyword="A租户候选人", job_name=None, job_id=None,
                     status=None, fetched_at_from=None, fetched_at_to=None,
@@ -944,7 +947,7 @@ class TestReEvaluateResumeAPI:
         from src.api import recruiting_operator
 
         ctx = temp_tenant_with_user
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.re_evaluate_resume(99999999, request=None)))
 
         assert response["success"] is False
@@ -967,7 +970,7 @@ class TestReEvaluateResumeAPI:
 
         monkeypatch.setattr(recruiting_match_service, "llm_gateway", _BoomGateway())
 
-        with _mock_tenant_ctx(ctx["tenant_id"]):
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_user(ctx["user_id"]):
             response = _unpack(_call(recruiting_operator.re_evaluate_resume(resume_id, request=None)))
 
         assert response["success"] is True  # 评分失败不是 HTTP 错误
@@ -976,3 +979,216 @@ class TestReEvaluateResumeAPI:
         # 评分列留 NULL（评分失败不丢简历）
         record = recruiting_resume_service.get_resume(ctx["tenant_id"], resume_id)
         assert record["match_score"] is None
+
+
+# ============== 6. 按账号可见（管理员全租户 / 普通账号仅本人） ==============
+
+def _mock_regular_user(user_id: str):
+    """mock get_current_user 为普通账号（role='user'，与库中存量普通用户值一致）"""
+    return patch(
+        "src.api.recruiting_operator.get_current_user",
+        return_value={"user_id": user_id, "role": "user"},
+    )
+
+
+def _mock_role_user(user_id: str, role: str):
+    """mock get_current_user 并显式指定角色（管理员口径核对用）"""
+    return patch(
+        "src.api.recruiting_operator.get_current_user",
+        return_value={"user_id": user_id, "role": role},
+    )
+
+
+class TestResumeOwnerVisibility:
+    """按账号可见：管理员可见本租户全部，普通账号仅本人简历，user_id 为空仅管理员可见"""
+
+    @pytest.fixture
+    def two_user_tenant(self, temp_tenant_with_user):
+        """同一租户下两个普通账号 user_a / user_b（各自简历库）"""
+        ctx = temp_tenant_with_user
+        ctx["user_a"] = f"user_a_{uuid.uuid4().hex[:8]}"
+        ctx["user_b"] = f"user_b_{uuid.uuid4().hex[:8]}"
+        return ctx
+
+    def test_admin_sees_all_and_platform_admin_too(self, two_user_tenant):
+        """tenant_admin / platform_admin 列表为全租户（含他人与无归属简历），详情可取"""
+        from src.api import recruiting_operator
+
+        ctx = two_user_tenant
+        resume_a = _insert_resume(ctx["tenant_id"], ctx["user_a"], candidate_name="甲的候选人")
+        resume_b = _insert_resume(ctx["tenant_id"], ctx["user_b"], candidate_name="乙的候选人")
+        resume_anon = _insert_resume(ctx["tenant_id"], None, candidate_name="无归属候选人")
+
+        for role in ("tenant_admin", "platform_admin"):
+            with _mock_tenant_ctx(ctx["tenant_id"]), _mock_role_user(ctx["user_id"], role):
+                listing = _unpack(_call(recruiting_operator.list_resumes(
+                    request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
+                    status=None, fetched_at_from=None, fetched_at_to=None,
+                )))
+                assert listing["success"] is True
+                assert listing["data"]["total"] == 3
+                assert {it["candidate_name"] for it in listing["data"]["items"]} == {
+                    "甲的候选人", "乙的候选人", "无归属候选人",
+                }
+                detail = _unpack(_call(recruiting_operator.get_resume(resume_b, request=None)))
+                assert detail["success"] is True
+                assert detail["data"]["id"] == resume_b
+
+    def test_regular_user_list_and_jobs_scoped_to_own(self, two_user_tenant):
+        """普通账号列表只返回自己的、total 只算自己的；keyword 不带出他人；职位下拉只含自己简历的职位"""
+        from src.api import recruiting_operator
+
+        ctx = two_user_tenant
+        _insert_resume(ctx["tenant_id"], ctx["user_a"], candidate_name="王小明", job_name="后端")
+        _insert_resume(ctx["tenant_id"], ctx["user_b"], candidate_name="李小明", job_name="前端")
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(ctx["user_a"]):
+            listing = _unpack(_call(recruiting_operator.list_resumes(
+                request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
+                status=None, fetched_at_from=None, fetched_at_to=None,
+            )))
+            assert listing["success"] is True
+            assert listing["data"]["total"] == 1
+            assert [it["candidate_name"] for it in listing["data"]["items"]] == ["王小明"]
+
+            # keyword 按他人姓名搜索不带出
+            miss = _unpack(_call(recruiting_operator.list_resumes(
+                request=None, page=1, page_size=20, keyword="李小明", job_name=None, job_id=None,
+                status=None, fetched_at_from=None, fetched_at_to=None,
+            )))
+            assert miss["data"]["total"] == 0
+
+            # 职位下拉只返回自己简历里出现的职位名
+            jobs = _unpack(_call(recruiting_operator.list_resume_jobs(request=None)))
+            assert jobs["success"] is True
+            assert jobs["data"]["jobs"] == ["后端"]
+
+    def test_regular_user_others_resume_404_and_untouched(self, two_user_tenant):
+        """普通账号按 ID 访问他人简历：详情/PATCH/DELETE/重新评分均 404，记录未被改动"""
+        from src.api import recruiting_operator
+        from src.db.database import get_db_connection
+
+        ctx = two_user_tenant
+        resume_b = _insert_resume(ctx["tenant_id"], ctx["user_b"], candidate_name="乙的候选人", status="new")
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(ctx["user_a"]):
+            detail = _unpack(_call(recruiting_operator.get_resume(resume_b, request=None)))
+            assert detail["success"] is False
+            assert detail["error"] == "简历不存在"
+
+            patch_req = recruiting_operator.UpdateResumeRequest(status="viewed")
+            patched = _unpack(_call(recruiting_operator.update_resume(resume_b, patch_req, request=None)))
+            assert patched["success"] is False
+            assert patched["error"] == "简历不存在"
+
+            deleted = _unpack(_call(recruiting_operator.delete_resume(resume_b, request=None)))
+            assert deleted["success"] is False
+            assert deleted["error"] == "简历不存在"
+
+            re_eval = _unpack(_call(recruiting_operator.re_evaluate_resume(resume_b, request=None)))
+            assert re_eval["success"] is False
+            assert re_eval["error"] == "简历不存在"
+
+        # 该简历仍然存在且状态未被改
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT status FROM bs_recruiting_operator_resumes WHERE id = %s", (resume_b,)
+            )
+            row = cursor.fetchone()
+            assert row is not None
+            assert row["status"] == "new"
+
+    def test_regular_user_others_subresources_404(self, two_user_tenant):
+        """普通账号访问他人简历的沟通记录/邀约/通知留痕列表与补录均 404"""
+        from src.api import recruiting_operator
+        from src.services import recruiting_resume_timeline_service as timeline_service
+
+        ctx = two_user_tenant
+        resume_b = _insert_resume(ctx["tenant_id"], ctx["user_b"], candidate_name="乙的候选人")
+        timeline_service.create_comm_log(ctx["tenant_id"], resume_b, "out", "boss", "历史沟通")
+        timeline_service.create_invitation(ctx["tenant_id"], resume_b, interviewer="张面试官")
+
+        comm_req = recruiting_operator.CreateCommLogRequest(direction="out", content="新沟通")
+        inv_req = recruiting_operator.CreateInvitationRequest(interviewer="李面试官")
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(ctx["user_a"]):
+            assert _unpack(_call(recruiting_operator.list_comm_logs(resume_b, request=None)))["error"] == "简历不存在"
+            assert _unpack(_call(recruiting_operator.create_comm_log(resume_b, comm_req, request=None)))["error"] == "简历不存在"
+            assert _unpack(_call(recruiting_operator.list_invitations(resume_b, request=None)))["error"] == "简历不存在"
+            assert _unpack(_call(recruiting_operator.create_invitation(resume_b, inv_req, request=None)))["error"] == "简历不存在"
+            assert _unpack(_call(recruiting_operator.list_resume_notify_logs(resume_b, request=None)))["error"] == "简历不存在"
+
+        # 他人简历的既有记录未被改动（沟通/邀约各 1 条）
+        assert len(timeline_service.list_comm_logs(ctx["tenant_id"], resume_b)) == 1
+        assert len(timeline_service.list_invitations(ctx["tenant_id"], resume_b)) == 1
+
+    def test_regular_user_subresource_by_id_scoped(self, two_user_tenant):
+        """普通账号按 ID 删他人沟通记录 / 改删他人邀约均 404 且记录仍在；对自己的记录操作正常"""
+        from src.api import recruiting_operator
+        from src.db.database import get_db_connection
+        from src.services import recruiting_resume_timeline_service as timeline_service
+
+        ctx = two_user_tenant
+        resume_a = _insert_resume(ctx["tenant_id"], ctx["user_a"], candidate_name="甲的候选人")
+        resume_b = _insert_resume(ctx["tenant_id"], ctx["user_b"], candidate_name="乙的候选人")
+        log_a = timeline_service.create_comm_log(
+            ctx["tenant_id"], resume_a, "out", "boss", "甲自己的沟通")["id"]
+        log_b = timeline_service.create_comm_log(
+            ctx["tenant_id"], resume_b, "out", "boss", "乙的沟通")["id"]
+        inv_a = timeline_service.create_invitation(
+            ctx["tenant_id"], resume_a, interviewer="甲的面试官")["id"]
+        inv_b = timeline_service.create_invitation(
+            ctx["tenant_id"], resume_b, interviewer="乙的面试官")["id"]
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(ctx["user_a"]):
+            # 他人子资源一律 404
+            assert _unpack(_call(recruiting_operator.delete_comm_log(log_b, request=None)))["error"] == "沟通记录不存在"
+            patch_req = recruiting_operator.UpdateInvitationRequest(status="confirmed")
+            assert _unpack(_call(recruiting_operator.update_invitation(inv_b, patch_req, request=None)))["error"] == "邀约记录不存在"
+            assert _unpack(_call(recruiting_operator.delete_invitation(inv_b, request=None)))["error"] == "邀约记录不存在"
+
+            # 自己的子资源正常操作
+            own_inv = _unpack(_call(recruiting_operator.update_invitation(
+                inv_a, recruiting_operator.UpdateInvitationRequest(status="confirmed"), request=None)))
+            assert own_inv["success"] is True
+            assert own_inv["data"]["status"] == "confirmed"
+            assert _unpack(_call(recruiting_operator.delete_comm_log(log_a, request=None)))["success"] is True
+            assert _unpack(_call(recruiting_operator.delete_invitation(inv_a, request=None)))["success"] is True
+
+        # 他人的记录仍在且未被改动
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM bs_recruiting_operator_resume_comm_logs WHERE id = %s", (log_b,))
+            assert cursor.fetchone() is not None
+            cursor.execute(
+                "SELECT status FROM bs_recruiting_operator_resume_invitations WHERE id = %s", (inv_b,)
+            )
+            row = cursor.fetchone()
+            assert row is not None
+            assert row["status"] == "pending"
+
+    def test_anonymous_resume_admin_only(self, two_user_tenant):
+        """user_id 为空的简历：普通账号列表看不到、按 ID 取 404；管理员能看到"""
+        from src.api import recruiting_operator
+
+        ctx = two_user_tenant
+        resume_anon = _insert_resume(ctx["tenant_id"], None, candidate_name="无归属候选人")
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_regular_user(ctx["user_a"]):
+            listing = _unpack(_call(recruiting_operator.list_resumes(
+                request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
+                status=None, fetched_at_from=None, fetched_at_to=None,
+            )))
+            assert listing["data"]["total"] == 0
+            detail = _unpack(_call(recruiting_operator.get_resume(resume_anon, request=None)))
+            assert detail["success"] is False
+            assert detail["error"] == "简历不存在"
+
+        with _mock_tenant_ctx(ctx["tenant_id"]), _mock_role_user(ctx["user_id"], "tenant_admin"):
+            listing = _unpack(_call(recruiting_operator.list_resumes(
+                request=None, page=1, page_size=20, keyword=None, job_name=None, job_id=None,
+                status=None, fetched_at_from=None, fetched_at_to=None,
+            )))
+            assert listing["data"]["total"] == 1
+            assert listing["data"]["items"][0]["id"] == resume_anon

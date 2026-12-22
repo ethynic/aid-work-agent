@@ -67,6 +67,7 @@ export default {
       succeeded: 'Done',
       failed: 'Failed',
     },
+    autoCloseHint: 'All done. Closing in {n}s',
     progressWithFile: 'Uploading {current}/{total} - {name}',
     progressCount: 'Uploading ({n} files)...',
     buttonWithCount: 'Upload ({n})',

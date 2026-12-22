@@ -97,6 +97,11 @@
               <BaseBadge :intent="categoryIntent(group.category)">{{ scriptCategoryLabel(group.category) }}</BaseBadge>
               <span class="text-xs text-muted">{{ $t('recruiting.common.countItems', { count: group.scripts.length }) }}</span>
             </div>
+            <p
+              v-if="group.category === '主动应答'"
+              data-test="auto-reply-hint"
+              class="text-xs text-muted mb-3"
+            >{{ $t('recruiting.job.script.autoReplyHint') }}</p>
             <div class="space-y-3">
               <div
                 v-for="script in group.scripts"
@@ -246,6 +251,7 @@ function categoryIntent(category: string): 'info' | 'success' | 'warning' | 'neu
     了解摸底: 'neutral',
     追问细节: 'warning',
     邀约推进: 'success',
+    主动应答: 'success',
   }
   return map[category] || 'neutral'
 }
@@ -256,6 +262,7 @@ const SCRIPT_CATEGORY_KEYS: Record<string, string> = {
   了解摸底: 'recruiting.job.script.category.explore',
   追问细节: 'recruiting.job.script.category.followup',
   邀约推进: 'recruiting.job.script.category.invite',
+  主动应答: 'recruiting.job.script.category.autoReply',
 }
 
 function scriptCategoryLabel(category: string): string {

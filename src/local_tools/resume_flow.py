@@ -23,7 +23,8 @@ def _failure(code, message):
 
 
 async def process_item(owner, *, tenant_id, execution_id, tool_call_id,
-                       invocation_id, device_id, item_ordinal, payload):
+                       invocation_id, device_id, item_ordinal, payload, source='boss',
+                       user_id=None):
     from src.services import resume_vl_service as vl, recruiting_resume_service as resumes
     from src.services import recruiting_match_service as matching
     from .pricing import RESUME_RECOGNITION_TOOL_NAME, resume_recognition_price
@@ -38,6 +39,28 @@ async def process_item(owner, *, tenant_id, execution_id, tool_call_id,
         and images and isinstance(images[0], dict) else None)
     if not isinstance(stitched, str) or not stitched.strip():
         return _failure('RESUME_VL_FAILED', 'payload 缺拼接长图（images[0].base64），云端无法识别')
+    target = None
+    if source == 'boss_inbound':
+        # 牛人主动（设计 §6.3）：身份四元组必须在扣识别费前核验，不过则不入库不扣费。
+        from .boss_followup import valid_target
+        target = payload.get('boss_target')
+        if (not valid_target(target, recommendation=False)
+                or target['name'] != name or target['job'] != payload.get('job_name')):
+            return _failure('RESUME_PAYLOAD_INVALID',
+                '简历结果缺少身份四元组（boss_target）或与候选人姓名/职位不一致，不入库不扣费')
+        # 旧名单查重（评审修复问题 3）：同一四元组此前已入库（另一份名单/另一调用）时直接
+        # 返回既有摘要，不识别、不扣费、不入库。排除本次 invocation——同一调用恢复重入
+        # （如 insert 已提交、match 未提交）不得把自己刚入库的行当成重复提前返回，
+        # 否则已保存的 fee/insert/match 阶段永远不会执行。
+        stored = None
+        if user_id:
+            from .boss_followup import find_stored_inbound
+            stored = await asyncio.to_thread(find_stored_inbound, tenant_id, user_id, target,
+                exclude_invocation=str(invocation_id))
+        if stored is not None:
+            logger.info("后端日志：boss_inbound_read durable 查重命中，跳过识别与计费 "
+                "resume_id={} candidate={}", stored['resume_id'], stored['candidate_name'])
+            return {'success': True, 'data': {**stored, 'source': source, 'already_stored': True}}
     origin = {'invocation_id': invocation_id, 'item_ordinal': item_ordinal,
         'candidate_name': name, 'image_digest': hashlib.sha256(stitched.encode()).hexdigest()}
     policy_origin = {**origin,'resume_policy_version':1}
@@ -99,6 +122,15 @@ async def process_item(owner, *, tenant_id, execution_id, tool_call_id,
         evaluation = evaluated['result']
     if evaluation.get('success') is False:
         return evaluation
+    # 计费前复查（评审修复问题 3）：两个调用并行识别同一牛人时，后到者不再扣费入库。
+    if source == 'boss_inbound' and user_id:
+        from .boss_followup import find_stored_inbound
+        stored = await asyncio.to_thread(find_stored_inbound, tenant_id, user_id, target,
+            exclude_invocation=str(invocation_id))
+        if stored is not None:
+            logger.info("后端日志：boss_inbound_read durable 计费前查重命中，跳过计费与入库 "
+                "resume_id={} candidate={}", stored['resume_id'], stored['candidate_name'])
+            return {'success': True, 'data': {**stored, 'source': source, 'already_stored': True}}
     fee = await owner.commit_domain(branch='resume.fee', ordinal=item_ordinal,
         intent={**origin, 'billing_tool_name': RESUME_RECOGNITION_TOOL_NAME,
             'credit_cost': policy_result['credit_cost'], 'device_id': device_id}, writer=write_domain_fee)
@@ -114,6 +146,12 @@ async def process_item(owner, *, tenant_id, execution_id, tool_call_id,
         try:
             fields = await asyncio.to_thread(resumes.prepare_resume_record_from_tool_result,
                 tenant_id, normalized)
+            if source == 'boss_inbound':
+                # prepare 只在带 card 的完整身份下保留 boss_target；牛人主动是四元组，
+                # 在此回填，并在入库同一事务写处理记录（inbound_at 由 DAL 取库时间补齐）
+                fields['boss_target'] = target
+                fields['source'] = source
+                fields['boss_followup'] = {'inbound_invocation': str(invocation_id)}
             prepared_images = []
             for index, image in enumerate(fields.pop('images_base64')):
                 raw, mime_type, _ = await asyncio.to_thread(
@@ -155,4 +193,6 @@ async def process_item(owner, *, tenant_id, execution_id, tool_call_id,
     summary.update({key: matched.get(key) for key in ('match_score', 'match_status', 'match_summary')})
     if summary['match_score'] is None:
         summary['match_note'] = '未评分'
+    if source != 'boss':
+        summary['source'] = source
     return {'success': True, 'data': summary}

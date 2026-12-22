@@ -171,9 +171,19 @@ class LocalRecoveryProof:
                     current_invocation_id=ref.get('invocation_id'))
             except CheckpointFailure as error:
                 raise RunnerError('LOCAL_RESUME_CONTINUATION_PROOF_INVALID',409) from error
-        from src.local_tools.boss_followup import original_intent
+        from src.local_tools.proxy_tool import BossInboundReadTool, BossInboundScanTool
+        if cls in (BossInboundScanTool, BossInboundReadTool):
+            # 这两个工具的阶段参数由模型入参经 resolve_phase_arguments 转换而来（job_id →
+            # 本租户职位名），恢复时按同一推导把模型入参重导成阶段参数再比对（本分支
+            # Phase 1/2 遗留缺口的修复，评审 2026-12-19）；其余工具的保存参数与模型入参
+            # 同形状，路径不变。职位不存在/非本租户（ValueError）按意图已变化拒绝。
+            try:
+                arguments = cls.resolve_phase_arguments(row['tenant_id'], arguments)
+            except ValueError as error:
+                raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409) from error
+        from src.local_tools.boss_followup import intent_matches
         saved_arguments = (ref.get('request') or {}).get('arguments')
-        if original_intent(cls.name, saved_arguments) != arguments:
+        if not intent_matches(cls.name, saved_arguments, arguments):
             raise RunnerError('LOCAL_PHASE_INTENT_CHANGED',409)
         # Subsequent ownership checks must still match the complete bound device request.
         arguments = saved_arguments

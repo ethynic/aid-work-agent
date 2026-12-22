@@ -347,8 +347,21 @@ const newerSegments = computed(() =>
   })
 )
 
+// 非分段 trace（durable_sleep 未启用，无 :N 段号）：恢复轮与等待快照共用同一
+// trace_id，恢复轮跑完前本行仍是 waiting。runner 实时 attempt 超过快照段号
+// 说明用户已回复、执行已继续。首轮 attempt=1，非分段时 currentAttempt=0，
+// 基准取 max(currentAttempt, 1)：未回复（attempt=1）不误报，恢复后（>=2）才出横幅。
+const resumedAfterSnapshot = computed(() =>
+  trace.value != null &&
+  ['waiting', 'paused'].includes(trace.value.status) &&
+  runnerAttempt.value != null &&
+  runnerAttempt.value > Math.max(currentAttempt.value, 1)
+)
+
 const showRunnerContinuation = computed(() =>
-  runnerStatus.value === 'running' || newerSegments.value.length > 0
+  runnerStatus.value === 'running' ||
+  newerSegments.value.length > 0 ||
+  resumedAfterSnapshot.value
 )
 
 function goSegment(tid: string) {

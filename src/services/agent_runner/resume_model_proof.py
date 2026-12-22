@@ -3,7 +3,8 @@
 import hashlib
 
 from src.core.agent_engine.contracts import CheckpointFailure, Identity
-from src.local_tools.proxy_tool import BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool
+from src.local_tools.proxy_tool import (BossResumeDetailTool, BossResumeBatchTool, BossResumeNextTool,
+    BossInboundReadTool)
 from src.tools.executor import normalize_provided_parameters
 from .contracts import canonical_json
 from .local_invocations import LocalPhase
@@ -12,13 +13,14 @@ from .local_invocations import LocalPhase
 def assert_resume_model(cursor,row,node,call_id,ordinal,origin,provider,model):
     from .local_owner import RunnerLocalLifecycle
     call = ((node.get('tools') or {}).get(call_id) or {}).get('call') or {}
-    cls = next((value for value in (BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool)
+    cls = next((value for value in (BossResumeDetailTool,BossResumeBatchTool,BossResumeNextTool,
+        BossInboundReadTool)
         if value.name==call.get('name')),None)
     if (cls is None or type(ordinal) is not int or ordinal<0
             or not isinstance(provider,str) or not provider or not isinstance(model,str) or not model):
         raise CheckpointFailure('COVERED_USAGE_OWNER_REQUIRED')
     item = ordinal//2
-    if cls is BossResumeDetailTool and item!=0:
+    if cls in (BossResumeDetailTool,BossInboundReadTool) and item!=0:
         raise CheckpointFailure('LOCAL_RESUME_ITEM_OWNER_MISMATCH')
     expected_identity = {key:row[key] for key in ('tenant_id','user_id','session_id','source','session_kind')}
     if node.get('identity')!=expected_identity:
@@ -28,7 +30,18 @@ def assert_resume_model(cursor,row,node,call_id,ordinal,origin,provider,model):
         and ref.get('branch') in {'main','heal.retry'} and ref.get('ordinal')==0
         and ref.get('invocation_id')==origin.get('invocation_id')),None)
     arguments = normalize_provided_parameters(cls,call.get('arguments') or {})
-    if cls is BossResumeNextTool:
+    if cls is BossInboundReadTool:
+        # 牛人主动：绑定的阶段参数恰为 CLI 参数（job_id 已确定性解析为本租户职位名），
+        # 按同一推导把模型入参投影回阶段参数后再与保存的 request 比对。
+        # 职位在调用期间被删除导致无法重导出时，按归属核验失败收敛（约定异常），不外抛 ValueError。
+        from src.services.recruiting_resume_service import _lookup_job_id
+        try:
+            _, job_name = _lookup_job_id(row['tenant_id'], arguments.get('job_id'))
+        except ValueError:
+            raise CheckpointFailure('COVERED_USAGE_OWNER_REQUIRED')
+        arguments = {'name': arguments.get('name'), 'candidate_ref': arguments.get('candidate_ref'),
+            'job_name': job_name}
+    elif cls is BossResumeNextTool:
         from .resume_next_proof import continuation_arguments
         def load_parent(parent_id):
             cursor.execute('SELECT * FROM local_tool_invocations WHERE id=%s AND tenant_id IS NOT DISTINCT FROM %s',

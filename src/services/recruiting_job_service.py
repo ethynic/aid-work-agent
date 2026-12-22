@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import uuid as uuid_module
@@ -27,8 +28,10 @@ from loguru import logger
 
 from src.db.database import get_db_connection
 
-# 话术分类（固定四值，顺序即前端分组展示顺序）
-SCRIPT_CATEGORIES = ("初次开场", "了解摸底", "追问细节", "邀约推进")
+# 话术分类（固定值，顺序即前端分组展示顺序）。「主动应答」固定在末尾：
+# recruiting_match_service._OPENING_CATEGORY 取第一个分类（「初次开场」）不受影响；
+# 牛人自动应答只取「主动应答」分类下按既有加载顺序的第一条（boss-inbound-greeting §7）
+SCRIPT_CATEGORIES = ("初次开场", "了解摸底", "追问细节", "邀约推进", "主动应答")
 
 # 职位状态（active=正常可选/筛选 / paused=暂停存档；仅本库展示控制，不与 BOSS 页面同步）
 JOB_STATUSES = ("active", "paused")
@@ -367,6 +370,40 @@ def _load_job_scripts(conn, tenant_id: str, job_id: str) -> List[Dict[str, Any]]
     return [_row_to_script(row) for row in cursor.fetchall()]
 
 
+def first_inbound_reply_script(tenant_id: str, job_id: str) -> Optional[Dict[str, Any]]:
+    """职位「主动应答」分类下按既有加载顺序（sort_order, created_at）的第一条话术。
+
+    牛人自动应答（boss_inbound_reply）按此取正文原样发送；没有配置返回 None，
+    由调用方拒绝并提示先在职位管理里配置。租户隔离。
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT id, tenant_id, job_id, category, title, content, sort_order, created_at, updated_at
+            FROM bs_recruiting_operator_job_scripts
+            WHERE job_id = %s AND tenant_id = %s AND category = %s
+            ORDER BY sort_order ASC, created_at ASC
+            LIMIT 1
+            """,
+            (job_id, tenant_id, SCRIPT_CATEGORIES[-1]),
+        )
+        row = cursor.fetchone()
+    return _row_to_script(row) if row else None
+
+
+def inbound_reply_script_token(job_id: str, script: Dict[str, Any]) -> str:
+    """扫描返回话术的内容指纹：sha256(规范 job_id + '\n' + strip 后正文)。
+
+    语义是「用户确认的是这个职位 + 这段正文」：boss_inbound_reply 派发前按当前首条话术
+    重算并比对（评审修复问题 1），扫描展示与回复派发之间话术被编辑/换序、或简历改绑职位
+    时指纹失配，拒绝派发。正文取 strip 后的 content，与回复实际下发的口径一致。
+    """
+    normalized_job_id = str(uuid_module.UUID(str(job_id)))
+    content = str((script or {}).get("content") or "").strip()
+    return hashlib.sha256(f"{normalized_job_id}\n{content}".encode("utf-8")).hexdigest()
+
+
 def _attach_script_views(job: Dict[str, Any], scripts: List[Dict[str, Any]]) -> Dict[str, Any]:
     """给职位 dict 挂 scripts / script_count / script_groups（固定分类顺序，未知分类排尾部）"""
     job["scripts"] = scripts
@@ -382,9 +419,11 @@ def _attach_script_views(job: Dict[str, Any], scripts: List[Dict[str, Any]]) -> 
 
 # ============== 职位 CRUD ==============
 
-def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
+def count_job_resumes(tenant_id: str, owner_user_id: Optional[str] = None) -> Dict[str, Dict[str, int]]:
     """统计各职位已入库简历数与已匹配数（按 job_id 关联，租户隔离）。
 
+    owner_user_id 非 None（普通账号）只统计本人简历，与简历列表口径一致
+    （职位卡「简历 N · 匹配 M」按可见范围展示）。
     未关联职位（job_id 为 NULL）的简历不计入任何职位；matched = match_status='matched'。
     调用方：list_jobs（前端列表「简历 N · 匹配 M」统计）与 boss_jobs_list 工具
     （设计 §5.1 选择交互数据层）。2026-08-17 Phase 5：从 src/local_tools/proxy_tool.py
@@ -392,16 +431,21 @@ def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
     """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        conditions = ["tenant_id = %s", "job_id IS NOT NULL"]
+        params: list = [tenant_id]
+        if owner_user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(owner_user_id)
         cursor.execute(
-            """
+            f"""
             SELECT job_id,
                    COUNT(*) AS resume_count,
                    COUNT(*) FILTER (WHERE match_status = 'matched') AS matched_count
             FROM bs_recruiting_operator_resumes
-            WHERE tenant_id = %s AND job_id IS NOT NULL
+            WHERE {" AND ".join(conditions)}
             GROUP BY job_id
             """,
-            (tenant_id,),
+            params,
         )
         return {
             str(row["job_id"]): {
@@ -412,8 +456,11 @@ def count_job_resumes(tenant_id: str) -> Dict[str, Dict[str, int]]:
         }
 
 
-def list_jobs(tenant_id: str) -> List[Dict[str, Any]]:
-    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数）；空职位库返回空列表"""
+def list_jobs(tenant_id: str, owner_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """职位列表（按 created_at DESC，含话术数与已用分类、简历数与匹配数）；空职位库返回空列表。
+
+    owner_user_id 非 None（普通账号）简历/匹配统计只按本人可见范围计算（透传 count_job_resumes）。
+    """
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
@@ -442,8 +489,8 @@ def list_jobs(tenant_id: str) -> List[Dict[str, Any]]:
         for row in cursor.fetchall():
             stats.setdefault(str(row["job_id"]), {})[row["category"]] = row["cnt"]
 
-    # 简历统计（Phase 5：列表带「简历 N · 匹配 M」）
-    resume_stats = count_job_resumes(tenant_id)
+    # 简历统计（Phase 5：列表带「简历 N · 匹配 M」；按账号可见范围计算）
+    resume_stats = count_job_resumes(tenant_id, owner_user_id=owner_user_id)
 
     for job in jobs:
         per_cat = stats.get(job["id"], {})

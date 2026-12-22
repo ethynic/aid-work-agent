@@ -38,7 +38,7 @@ export function createMcpSendDriver() {
     const params: Record<string, string | boolean> = {}
     for (let i = 0; i < args.length; i++) {
       const name = args[i]!.slice(1)
-      params[name] = ['SelfConversation', 'AllowPlainWechatTitle', 'RequireSessionId'].includes(name) ? true : args[++i]!
+      params[name] = ['SelfConversation', 'AllowPlainWechatTitle', 'StableGroup'].includes(name) ? true : args[++i]!
     }
     busy = true
     const deadline = AbortSignal.timeout(timeoutMs)

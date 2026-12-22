@@ -4,10 +4,7 @@ param(
     [string]$Subtitle = '',
     [string]$Section = '',
     [switch]$AllowPlainWechatTitle,
-    [string]$SessionPython,
-    [int]$SessionPid,
-    [string]$SessionScope,
-    [string]$SessionDigest,
+    [Parameter(Mandatory)][int]$SessionPid,
     [Parameter(Mandatory)][string]$FilePath,
     [Parameter(Mandatory)][string]$SelfName,
     [Parameter(Mandatory)][string]$ArtifactDir
@@ -42,11 +39,9 @@ Invoke-DriverMain -MutexName 'Local\AidWorkAgent.WecomCli.MessageSend' -Body {
     if ($null -eq $currentPoint) {
         Throw-DriverError 'UI_CHANGED' '进入目标后窗口尺寸或 DPI 变化，未输入或发送消息'
     }
-    $sessionMatched = Test-WeComLiveSession $main $SessionPython $SessionPid $SessionScope $SessionDigest
-    $title = if ($sessionMatched) { $TargetName } else {
-        Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint
-    }
-    if (-not $sessionMatched -and -not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
+    if ($main.Pid -ne $SessionPid) { Throw-DriverError 'UI_CHANGED' '企业微信主进程已变化，未发送' }
+    $title = Get-WeComCopiedTitle -Hwnd $mainHwnd -Section $Section -Point $currentPoint -ForSend
+    if (-not (Test-WeComSendTitleMatch -Title $title -Expected $TargetName -Section $Section -Subtitle $Subtitle -AllowPlainWechatTitle:$AllowPlainWechatTitle)) {
         if ($Section -eq 'contact' -and $title -ceq $query) {
             Throw-DriverError 'TARGET_AMBIGUOUS' '纯姓名标题无法确认对应的微信会话，未输入或发送消息'
         }

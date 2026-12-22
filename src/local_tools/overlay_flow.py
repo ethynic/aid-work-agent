@@ -43,8 +43,8 @@ async def poll_operation(proxy, operation, arguments, *, tenant_id, user_id, ses
     original = await operation.owner.saved_phase(branch=operation.branch,ordinal=operation.ordinal)
     if original is not None:
         request, invocation = original['request'],original['invocation']
-        from .boss_followup import original_intent
-        if (original_intent(proxy.name, request['arguments']) != arguments or request['tool_name']!=proxy.name
+        from .boss_followup import intent_matches
+        if (not intent_matches(proxy.name, request['arguments'], arguments) or request['tool_name']!=proxy.name
                 or expected_device_id is not None and request['device_id']!=expected_device_id):
             raise LocalContinuationRequired('LOCAL_PHASE_INTENT_CHANGED',str(invocation['id']))
         proxy._push_progress(progress_queue,{'type':'started','invocation_id':str(invocation['id']),
