@@ -256,7 +256,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
-| 20261210-weixin-decode-prep | 微信 CLI 内部命令：解码准备与本地库聊天记录导出 | ✅ 已完成开发，均不公开；Windows 与 Linux 容器真机比对通过，待合并 master。 | [设计](design/weixin/weixin-cli-decode-prep.md) | [计划](plans/plan-weixin-cli-decode-prep.md) |
+| 20261210-weixin-decode-prep | 微信 CLI 内部命令：解码准备与本地库聊天记录导出 | ✅ 已完成开发，均不公开；Windows 与 Linux 容器真机比对通过。 | [设计](design/weixin/weixin-cli-decode-prep.md) | [计划](plans/plan-weixin-cli-decode-prep.md) |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
 | 20261218-1000 | 企微原生语音转文字 | ✅ 已完成开发 | 复用桌面端转写结果，增量读取为迟到的文字保留原消息位置。 | [设计](design/wecom/wecom-cli-design.md#p62-企微原生语音转文字) | [计划](plans/plan-wecom-proxy-event-driven.md#p62-企微原生语音转文字) |
