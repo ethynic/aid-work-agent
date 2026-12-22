@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import src.services.official_site_browser_collector as browser_collector_module
+from src.services import association_billing_stage as billing_stage
 from src.services.association_profile_extractor import VerifiedOfficialPage
 from src.services.official_site_browser_collector import (
     MAX_GOAL_DIRECTED_CANDIDATES,
@@ -1207,9 +1208,11 @@ async def test_llm_pick_swallows_garbage_and_errors():
 
     messages = [{"role": "user", "content": "候选"}]
     assert await browser_collector_module._llm_pick(
-        _Gateway('{"click":[1,0]}'), messages, 5
+        _Gateway('{"click":[1,0]}'), messages, 5,
+        stage=billing_stage.OFFICIAL_NAV_PICK,
     ) == [1, 0]
-    # 聊天参数固定：temperature=0、max_tokens=4000、关闭思考
+    # 聊天参数固定：temperature=0、max_tokens=4000、关闭思考；
+    # stage 是必填关键字参数（计费段名称）
     captured = {}
 
     class _RecordingGateway:
@@ -1217,15 +1220,23 @@ async def test_llm_pick_swallows_garbage_and_errors():
             captured.update(kwargs)
             return {"content": '{"click":[]}'}
 
-    await browser_collector_module._llm_pick(_RecordingGateway(), messages, 5)
+    await browser_collector_module._llm_pick(
+        _RecordingGateway(), messages, 5,
+        stage=billing_stage.OFFICIAL_TARGETED_PICK,
+    )
     assert captured["temperature"] == 0
     assert captured["max_tokens"] == 4000
     assert captured["enable_thinking"] is False
     assert await browser_collector_module._llm_pick(
-        _Gateway("不是JSON"), messages, 5
+        _Gateway("不是JSON"), messages, 5,
+        stage=billing_stage.OFFICIAL_NAV_PICK,
     ) == []
-    assert await browser_collector_module._llm_pick(_Boom(), messages, 5) == []
-    assert await browser_collector_module._llm_pick(None, messages, 5) == []
+    assert await browser_collector_module._llm_pick(
+        _Boom(), messages, 5, stage=billing_stage.OFFICIAL_NAV_PICK,
+    ) == []
+    assert await browser_collector_module._llm_pick(
+        None, messages, 5, stage=billing_stage.OFFICIAL_NAV_PICK,
+    ) == []
 
 
 # ============ D：候选构造 ============

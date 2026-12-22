@@ -21,6 +21,11 @@ from urllib.parse import urlparse
 import httpx
 
 from src.services.association_browser_endpoint import CDP_URL
+from src.services.association_billing_stage import (
+    OFFICIAL_NAV_PICK,
+    OFFICIAL_TARGETED_PICK,
+    billing_chat_kwargs,
+)
 from src.services.association_profile_extractor import (
     MAX_PAGE_COUNT,
     MAX_TOTAL_CONTENT_CHARS,
@@ -258,10 +263,11 @@ def _parse_pick_indices(content: str, limit: int) -> list[int]:
     return valid[:limit]
 
 
-async def _llm_pick(gateway, messages, limit: int) -> list[int]:
+async def _llm_pick(gateway, messages, limit: int, *, stage: str) -> list[int]:
     """一次 LLM 调用从候选列表里挑下标；gateway 缺失或任何异常返回 []。
 
     limit 为候选数量（下标合法性上界）；调用方按轮次截断选中个数。
+    stage 是这段调用的计费名称（src/services/association_billing_stage）。
     """
     if gateway is None:
         return []
@@ -274,6 +280,7 @@ async def _llm_pick(gateway, messages, limit: int) -> list[int]:
             temperature=0,
             max_tokens=4000,
             enable_thinking=False,  # 选航小任务关思考（真机 95s→1.2s，防烧穿 max_tokens）
+            **billing_chat_kwargs(gateway, stage),
         )
         content = response.get("content") if isinstance(response, dict) else None
         if not isinstance(content, str):
@@ -641,6 +648,7 @@ async def collect_official_pages_goal_directed_with_browser_driver(
                     },
                 ],
                 len(candidates),
+                stage=OFFICIAL_NAV_PICK,
             )
             source = "llm" if picks else "fallback"
             topped_up = 0
@@ -865,6 +873,7 @@ async def collect_official_pages_goal_directed_with_browser_driver(
                     },
                 ],
                 len(round2),
+                stage=OFFICIAL_TARGETED_PICK,
             )
             source = "llm" if picks2 else "fallback"
             topped_up = 0

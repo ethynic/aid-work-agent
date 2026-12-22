@@ -21,6 +21,9 @@ from time import monotonic
 from typing import Callable
 
 from src.services.association_browser_endpoint import CDP_URL
+from src.services.association_billing_stage import (
+    OFFICIAL_LEADERSHIP_SEARCH,
+)
 from src.services.association_profile_extractor import (
     VerifiedOfficialPage,
 )
@@ -146,7 +149,12 @@ async def _llm_pick_navigation(
     ]
     # LLM 调用与 {"click":[...]} 解析复用官网采集的 _llm_pick（异常返回 []）；
     # 这里按可能性截断到 3 个
-    return (await _llm_pick(gateway, messages, len(targets)))[:3]
+    return (
+        await _llm_pick(
+            gateway, messages, len(targets),
+            stage=OFFICIAL_LEADERSHIP_SEARCH,
+        )
+    )[:3]
 
 
 async def search_leadership_pages_with_driver(

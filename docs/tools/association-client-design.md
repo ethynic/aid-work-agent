@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS client_usage_logs (
     session_id TEXT,                                 -- 客户端会话ID（一次协会收集任务）
     association_name TEXT,                           -- 协会名
     role TEXT,                                       -- 角色（秘书长/会员部主任/办公室主任，微信RPA用）
-    stage TEXT,                                      -- 流水线阶段（search_profile/official_site/official_profile/wechat_search_leader/wechat_mobile/judge/ocr）
+    stage TEXT,                                      -- 流水线阶段（search_profile/official_site/official_profile/wechat_search_leader/wechat_mobile/judge/ocr；协会信息收集客户端 2026-12-22 起写 §3.3 计费段名称表的可读名称，旧代码名在读取端对照）
     status TEXT,                                     -- 结果状态（success/failed/not_found/inconclusive/aborted）
     model TEXT,                                      -- 使用的模型
     provider TEXT,                                   -- 提供商
@@ -382,7 +382,7 @@ Content-Type: multipart/form-data
 1. `_require_binding` 校验令牌，得到 binding 与 tenant
 2. 余额检查：`credit_balance <= 0` 返回 `402 NO_CREDIT`
 3. `create_provider(settings.client.web_search_provider, settings)` 创建 provider，调用一次 `search()`；不自动切换 provider
-4. 成功：`ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, stage="web_search", model="web_search")`，台账写入与余额扣减同事务
+4. 成功：`ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, stage=…, model="web_search")`，台账写入与余额扣减同事务；stage 按是否带 `include_domains` 记「协会信息收集·联网搜索协会官网」/「协会信息收集·官网内搜索领导页」（见 §3.3 计费段名称表）
 
 **响应（200）**：
 
@@ -840,9 +840,12 @@ class ProjectAssociationProviders:
 async def _strict_json_chat(messages, *, max_tokens) -> dict:
     response = await llm_gateway.chat(...)  # 硬编码
 
-# 改造后（实例方法，用注入的 gateway）
-async def _strict_json_chat(self, messages, *, max_tokens) -> dict:
-    response = await self._gateway.chat(messages=..., temperature=0, max_tokens=max_tokens)
+# 改造后（实例方法，用注入的 gateway；stage 是这段调用的计费名称，见 §3.3）
+async def _strict_json_chat(self, messages, *, max_tokens, stage: str) -> dict:
+    response = await self._gateway.chat(
+        messages=..., temperature=0, max_tokens=max_tokens,
+        **billing_chat_kwargs(self._gateway, stage),
+    )
 ```
 
 > ⚠️ `_strict_json_chat` 改为实例方法后，调用处需加 `self.`。当前调用点：`collect_official_profile`、`wechat_search_leader_name`、`fallback_profile`（原 `_validate_fallback_evidence` 重试路径）。检查是否有 `ProjectAssociationProviders._strict_json_chat(...)` 静态调用形式，全部改为 `self._strict_json_chat(...)`。
@@ -883,6 +886,25 @@ async def web_search(self, query, *, association=None, max_results=None,
         WebSearchError: 服务端未升级（404）或搜索 provider 报错（5xx）
     """
 ```
+
+**计费段名称**（2026-12-22 起）：每一段计费在台账 `client_usage_logs.stage` 里都有独立、一眼能懂的中文名称，名称唯一来源是 `src/services/association_billing_stage.py`，由调用点经 `billing_chat_kwargs(gateway, <名称常量>)` 在发起模型调用时显式传入（不再由进度文案推断 stage）。客户端「积分明细」弹窗、CLI credits-detail、管理后台「客户端运行日志」原样显示该名称。
+
+| 名称 | 触发步骤 | 计费方式 |
+|------|---------|---------|
+| 协会信息收集·联网搜索协会官网 | 第 1 步 `POST /web-search`，不带 include_domains | 每次固定 0.2 积分，不乘系数 |
+| 协会信息收集·官网内搜索领导页 | 第 2 步定向搜索：已采页面都没有领导信息时，限定官网域名搜一次 | 每次固定 0.2 积分，不乘系数 |
+| 协会信息收集·提取协会基础信息 | 第 1 步模型调用（从搜索结果抽取，或搜索不可用时的不联网直出） | 按 token ×10 |
+| 协会信息收集·官网首页导航选页 | 第 2 步第 1 轮：从首页导航选页 | 按 token ×10 |
+| 协会信息收集·官网定向搜索后选页 | 第 2 步定向搜索之后的第 2 轮选页 | 按 token ×10 |
+| 协会信息收集·提取官网页面信息 | 第 2 步 `extract_association_profile` | 按 token ×10 |
+| 协会信息收集·提取官网领导名单 | 第 2 步 `_extract_leadership` | 按 token ×10 |
+| 协会信息收集·官网逐层搜索领导页 | 第 2 步最后手段的逐层选页 | 按 token ×10 |
+| 协会信息收集·微信搜一搜提取负责人姓名 | 第 3 步：从搜一搜结果解析姓名 | 按 token ×10 |
+| 协会信息收集·微信搜一搜判断联系电话 | 第 4 步 judge（首次与重试） | 按 token ×10 |
+
+2026-12-22 之前的记录是四个代码名（`search_profile`/`official_profile`/`wechat_search_leader`/`wechat_mobile`），当时一步里的多次模型调用合并记在一个名下、无法拆分（`search_profile` 是文心网页采集时代的结果解析）；读取端（`GET /credits/detail`、管理后台列表）经 `display_stage` 把旧代码名对照成带「旧版」字样的可读名称，库里的值不改，按旧代码名的筛选仍有效。
+
+第 4 步 judge 由 PowerShell 另起 `association-cli.exe llm-judge` 进程调用，1.3.1 起该进程把协会名随请求带上（此前这类流水没有协会名，积分明细里看不出是哪家协会）。
 
 ### 3.4 微信 RPA PowerShell 脚本改造
 
@@ -1511,28 +1533,29 @@ nsis:
 3. CLI 启动 AssociationBatchEnricher.enrich_one("中国黄金协会")
 4. 步骤1：search_profile（联网搜索 → DeepSeek 解析；2026-12-22 起替代文心网页采集）
    - ProxyLLMGateway.web_search("{协会名} 官网") → POST /api/client/v1/web-search
-     → 服务端 DeepSeek Search 返回结果列表 → 每次固定扣 0.2 积分（provider 报错不扣费）
+     → 服务端 DeepSeek Search 返回结果列表 → 每次固定扣 0.2 积分（provider 报错不扣费；计费段「联网搜索协会官网」）
    - ProxyLLMGateway.chat() → POST /api/client/v1/llm/chat
-     → 服务端 llm_gateway(DeepSeek) 只从搜索结果里选官网网址、从摘要解析成结构化字段 → 扣积分（×10）→ 返回
+     → 服务端 llm_gateway(DeepSeek) 只从搜索结果里选官网网址、从摘要解析成结构化字段 → 扣积分（×10；计费段「提取协会基础信息」）→ 返回
    - 确定不了官网时再搜一次「{协会名} 官方网站」；搜索不可用（旧服务端、provider 报错）→ fallback 原 DeepSeek 直出，不至于整步空
    - 获取地址/邮箱/官网URL/主管单位等基础字段（不含手机号）
    - stdout: {"event":"progress","step":"search_profile","status":"success"}
 5. 步骤2：collect_official_profile（官网采集）
    - 用第1步 search_profile 返回的 official_website
-   - 复用常开调试浏览器(9333) → 目标导向采集：LLM 从首页导航选页，仍没有领导页时定向搜索一次
-     （override=true 覆盖搜索结果）
-   - extract_association_profile → ProxyLLMGateway.chat(抽取14字段)
-     → POST /api/client/v1/llm/chat → 扣积分 → 返回
+   - 复用常开调试浏览器(9333) → 目标导向采集：LLM 从首页导航选页（计费段「官网首页导航选页」），
+     仍没有领导页时定向搜索一次（计费段「官网内搜索领导页」）再选页（计费段「官网定向搜索后选页」）；
+     官网侧没拿到秘书长姓名时逐层搜索兜底（计费段「官网逐层搜索领导页」）
+   - extract_association_profile（计费段「提取官网页面信息」）与领导名单提取
+     （计费段「提取官网领导名单」）→ ProxyLLMGateway.chat → POST /api/client/v1/llm/chat → 扣积分（×10）→ 返回
    - stdout: {"event":"progress","step":"official_profile","status":"success"}
 6. 步骤3：wechat_search_leader_name（微信搜联系人姓名，若秘书长/会员服务/办公室负责人仍空）
    - spawn powershell.exe wechat-souyisou.ps1 -Command search ...
    - PowerShell 操作微信搜一搜 → 复制列表文本 → read-artifact.ps1 读取
-   - ProxyLLMGateway.chat(解析姓名) → POST /api/client/v1/llm/chat → 扣积分 → 返回
+   - ProxyLLMGateway.chat(解析姓名) → POST /api/client/v1/llm/chat → 扣积分（×10；计费段「微信搜一搜提取负责人姓名」）→ 返回
    - stdout: {"event":"progress","step":"wechat_search_leader","status":"success"}
 7. 步骤4：wechat_mobile（微信RPA取证手机号，若有联系人姓名）
    - spawn powershell.exe wechat-souyisou.ps1 -Command collect -UseProjectLlm ...
    - PowerShell 操作微信 → judge 调 llm_judge.py → ProxyLLMGateway.chat
-     → POST /api/client/v1/llm/chat → 扣积分 → 返回
+     → POST /api/client/v1/llm/chat → 扣积分（×10；计费段「微信搜一搜判断联系电话」）→ 返回
    - OCR 调 ocr_adapter.py → POST /api/client/v1/ocr/parse
    - stdout: {"event":"progress","step":"wechat_mobile","status":"success"}
 8. CLI 写入本地 SQLite + result.xlsx

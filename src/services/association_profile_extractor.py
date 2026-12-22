@@ -18,6 +18,11 @@ from pydantic import (
     model_validator,
 )
 
+from src.services.association_billing_stage import (
+    OFFICIAL_PROFILE_EXTRACT,
+    billing_chat_kwargs,
+)
+
 PROFILE_FIELDS = (
     "supervising_unit",
     "organization_level",
@@ -433,6 +438,7 @@ async def extract_association_profile(
             temperature=0,
             max_tokens=4000,
             enable_thinking=False,  # 官网事实提取小任务关思考（真机教训：思考烧穿 max_tokens）
+            **billing_chat_kwargs(gateway, OFFICIAL_PROFILE_EXTRACT),
         )
         if not isinstance(response, dict) or not isinstance(response.get("content"), str):
             raise ValueError("invalid gateway response")

@@ -51,6 +51,10 @@ class ProxyLLMGateway:
         providers = ProjectAssociationProviders(repository_root=ROOT, gateway=gateway)
     """
 
+    # 标记本网关的 chat 接受 purpose（即台账里的 stage）；
+    # src/services/association_billing_stage.billing_chat_kwargs 据此决定是否传。
+    accepts_billing_purpose = True
+
     def __init__(
         self,
         server_url: str,
@@ -95,7 +99,8 @@ class ProxyLLMGateway:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            # purpose 默认 "unknown" 无意义：退回到 reporter 同步过来的当前 stage；
+            # purpose 默认 "unknown" 无意义：调用点未显式给 purpose 时退回
+            # current_stage，再退回 "llm"（协会流程的调用点现在都显式传）；
             # 同时带上 current_association，让后台「积分明细/任务摘要」能显示协会名
             "purpose": purpose if purpose and purpose != "unknown" else (self.current_stage or "llm"),
             "association": self.current_association or "",

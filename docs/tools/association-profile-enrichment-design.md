@@ -812,6 +812,7 @@ Python Provider 对单次正式微信 RPA 提供 600 秒外层预算。PowerShel
     - 绑定模式新增名册行「秘书长（以姓氏笔画为序） 郭枭」「秘书长（兼）张三」，姓名后不能再接汉字（排除「秘书长（以下简称秘书处）负责…」）。
 - 预算：决策最多 2 轮，总时长 75s 封顶；每家协会搜索次数上限 3（第 1 步最多 2 次，第 2 步最多 1 次；常规 1 次，最多 0.6 积分）。提取仍找不到秘书长时，
   原有的 `search_leadership_pages_with_playwright` 逐层搜索保留为最后手段，预算不变。
+- 计费段名称：每段计费的显示名称见 `src/services/association_billing_stage.py`，名称表（名称、触发步骤、计费方式）见[客户端设计 §3.3 计费段名称](association-client-design.md#33-代理-llm-gateway-实现)。
 - 审计（stage「官网采集」）：`web_nav_decision`（轮次、候选数、选中数、来源 llm/fallback、补足数 `topped_up`、保底项 `guaranteed`）、
   `web_targeted_search`（限定域名、命中数）、`web_search_unavailable`（原因码）。第 1 步
   `web_search_collected` / `web_search_fallback`。

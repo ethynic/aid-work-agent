@@ -14,6 +14,12 @@ from urllib.parse import urldefrag, urlparse, urlunparse
 import httpx
 
 from src.llm.gateway import llm_gateway
+from src.services.association_billing_stage import (
+    BASIC_INFO_EXTRACT,
+    LEADERSHIP_EXTRACT,
+    WECHAT_LEADER_NAME,
+    billing_chat_kwargs,
+)
 from src.services.association_profile_extractor import (
     MOBILE_FIELDS,
     PROFILE_FIELDS,
@@ -214,8 +220,14 @@ class ProjectAssociationProviders:
             raise ValueError("WECHAT_ARTIFACT_REF_INVALID")
         return candidate
 
-    async def _strict_json_chat(self, messages: list[dict], *, max_tokens: int) -> dict:
-        """Retry once when a provider returns non-JSON or a non-object."""
+    async def _strict_json_chat(
+        self, messages: list[dict], *, max_tokens: int, stage: str
+    ) -> dict:
+        """Retry once when a provider returns non-JSON or a non-object.
+
+        stage 是这段模型调用的计费名称（src/services/association_billing_stage），
+        经 billing_chat_kwargs 只传给认识 purpose 的客户端网关。
+        """
         retry_messages = list(messages)
         for attempt in range(2):
             response = await self._gateway.chat(
@@ -223,6 +235,7 @@ class ProjectAssociationProviders:
                 temperature=0,
                 max_tokens=max_tokens,
                 enable_thinking=False,  # 严格JSON抽取小任务关思考（提速+防思考烧穿max_tokens）
+                **billing_chat_kwargs(self._gateway, stage),
             )
             try:
                 content = response["content"]
@@ -581,6 +594,7 @@ class ProjectAssociationProviders:
                 },
             ],
             max_tokens=4000,
+            stage=LEADERSHIP_EXTRACT,
         )
         if set(parsed) != {
             "secretary_general_name",
@@ -747,6 +761,7 @@ class ProjectAssociationProviders:
                 {"role": "user", "content": listing},
             ],
             max_tokens=4000,
+            stage=BASIC_INFO_EXTRACT,
         )
         values: dict[str, str | None] = {}
         for name in PROFILE_FIELDS:
@@ -838,6 +853,7 @@ class ProjectAssociationProviders:
                     {"role": "user", "content": user_content},
                 ],
                 max_tokens=4000,
+                stage=BASIC_INFO_EXTRACT,
             )
             values: dict[str, str | None] = {}
             for name in PROFILE_FIELDS:
@@ -1281,6 +1297,7 @@ class ProjectAssociationProviders:
                 },
             ],
             max_tokens=2000,
+            stage=WECHAT_LEADER_NAME,
         )
         name = parsed.get("name")
         if isinstance(name, str) and name.strip():

@@ -7,7 +7,8 @@
                           用管理端签发的 static 长期 token 直连，见 /api/saas/client-bindings/static）
 - GET  /credits           积分余额查询
 - POST /llm/chat          LLM 代理（计费 ×10；可选 model 白名单路由，如 kimi-k3 视觉模型）
-- POST /web-search        联网搜索代理（DeepSeek Search，每次固定 0.2 积分，provider 报错不扣费）
+- POST /web-search        联网搜索代理（DeepSeek Search，每次固定 0.2 积分，provider 报错不扣费；
+                          台账 stage 按 include_domains 记「联网搜索协会官网」/「官网内搜索领导页」）
 - POST /ocr/parse         OCR 代理（不扣费，记录调用）
 - POST /session-history   会话聊天记录解析（M10a：GLM-5.3-Flash 多模态并行分页，计费 成本×100 积分）
 - POST /logs              日志上报
@@ -46,6 +47,11 @@ from src.db.client_binding_db import (
     ClientUsageLogDB,
 )
 from src.llm.gateway import LLMGateway, llm_gateway
+from src.services.association_billing_stage import (
+    WEB_SEARCH,
+    WEB_SEARCH_IN_SITE,
+    display_stage,
+)
 from src.services.boss_visual_service import BossVisualRequestBody, diagnose_visual
 from src.services.web_search.domains import normalize_domains
 from src.services.web_search.models import SearchRequest
@@ -317,7 +323,7 @@ async def get_credits_detail(
                 "credit_cost": float(r.get("credit_cost") or 0),
                 "raw_credit_cost": float(r.get("raw_credit_cost") or 0),
                 "association": r.get("association_name") or "",
-                "stage": r.get("stage") or "",
+                "stage": display_stage(r.get("stage") or ""),
                 "status": r.get("status") or "",
                 "model": r.get("model") or "",
                 "tokens": int(r.get("total_tokens") or 0),
@@ -432,6 +438,8 @@ async def web_search(
     - 计费：每次调用固定扣 settings.client.web_search_credit_cost 积分
       （credit_cost_override 路径，raw/credit 同值，不走 calculate_credit_cost、
       不吃客户端 ×10 系数）；搜索成功（含零结果）固定扣费，provider 报错不扣费；
+      台账 stage 按是否带 include_domains（限定官网域名）记两个名称：
+      「联网搜索协会官网」/「官网内搜索领导页」（src/services/association_billing_stage）；
     - 只调用一次 provider，不重试、不自动换源。
     """
     query = req.query.strip()
@@ -490,7 +498,7 @@ async def web_search(
         provider=response.get("provider") or settings.client.web_search_provider,
         usage={},
         association_name=req.association,
-        stage="web_search",
+        stage=WEB_SEARCH_IN_SITE if include_domains else WEB_SEARCH,
         credit_cost_override=settings.client.web_search_credit_cost,
         detail={
             "query": query,

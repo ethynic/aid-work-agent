@@ -24,6 +24,7 @@ from loguru import logger
 from src.db.client_binding_db import ClientUsageLogDB
 from src.saas.api.tenant_auth import require_admin, sanitize_error_info
 from src.saas.db.tenant_db import TenantDB
+from src.services.association_billing_stage import display_stage
 
 
 router = APIRouter(prefix="/api/saas/client-usage-logs", tags=["SaaS 客户端运行日志"])
@@ -64,11 +65,16 @@ def _attach_tenant_names(items: list[dict]) -> None:
 
 
 def _serialize(item: dict) -> dict:
-    """行清洗：解析 detail、created_at 转 ISO 字符串。"""
+    """行清洗：解析 detail、created_at 转 ISO 字符串。
+
+    stage 读取时把协会客户端的旧代码名对照成可读名称（不改库里的值，
+    按旧代码名的筛选仍走 SQL 原值）。
+    """
     item = dict(item)
     item["detail"] = _parse_detail(item.get("detail"))
     created_at = item.get("created_at")
     item["created_at"] = created_at.isoformat() if hasattr(created_at, "isoformat") else created_at
+    item["stage"] = display_stage(item.get("stage") or "")
     return item
 
 

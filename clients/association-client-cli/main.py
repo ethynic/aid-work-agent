@@ -509,6 +509,9 @@ async def cmd_llm_judge(args: argparse.Namespace) -> int:
         return 2
 
     gateway = ProxyLLMGateway(server_url, access_token)
+    # 本进程由 wechat-souyisou.ps1 的 New-ExternalJudge 另起（无 progress_reporter），
+    # 需显式把协会名同步到网关，这类计费流水才带得上协会名。
+    gateway.current_association = str(payload.get("association_name") or "").strip()
     try:
         from runtime.llm_judge import run_judge
 

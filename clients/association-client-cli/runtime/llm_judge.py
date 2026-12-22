@@ -142,6 +142,14 @@ async def run_judge(payload: dict[str, Any], gateway: Any = None) -> dict[str, A
         from src.llm.gateway import llm_gateway
 
         gateway = llm_gateway
+    # src.* 只能在函数内导入：开发期包装入口（scripts/llm_judge.py）spawn 时
+    # 只把 clients/association-client-cli 加进 sys.path，仓库根是上面
+    # gateway is None 分支此刻才加的；放模块顶部会让开发模式第 4 步模块
+    # 加载即 ModuleNotFoundError。PyInstaller 扫描函数内导入，打包照常收集。
+    from src.services.association_billing_stage import (
+        WECHAT_MOBILE_JUDGE,
+        billing_chat_kwargs,
+    )
     prompt = (
         JUDGE_INSTRUCTIONS
         + f"\n目标协会：{association}\n目标姓名：{person}\n证据：\n{text}"
@@ -154,6 +162,7 @@ async def run_judge(payload: dict[str, Any], gateway: Any = None) -> dict[str, A
         messages=messages,
         temperature=0,
         max_tokens=JUDGE_MAX_TOKENS,
+        **billing_chat_kwargs(gateway, WECHAT_MOBILE_JUDGE),
     )
     total_usage = {"prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "call_count": 0}
     _add_usage(total_usage, _usage(response))
@@ -182,6 +191,7 @@ async def run_judge(payload: dict[str, Any], gateway: Any = None) -> dict[str, A
                 messages=retry_messages,
                 temperature=0,
                 max_tokens=JUDGE_MAX_TOKENS,
+                **billing_chat_kwargs(gateway, WECHAT_MOBILE_JUDGE),
             )
         except Exception as exc:
             if any(total_usage.values()):

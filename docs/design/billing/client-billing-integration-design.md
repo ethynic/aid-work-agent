@@ -111,7 +111,7 @@ DB 层 `client_usage_logs.tenant_id` 近 14 天 **无一行 NULL**（写入侧 `
 | B 动作模式 | 客户端执行服务端下发的动作 | boss cli（local tool invocation） | 服务端按价目表对 succeeded 终态计费（P1 迁移后） |
 | C 上报模式 | 客户端本地自主执行、不经服务端下发（当前无实例，预留标准口子） | — | 客户端上报事实，服务端按价目计费 |
 
-> 2026-12-22：A 代理模式新增按次计费端点 `POST /api/client/v1/web-search`（协会信息收集联网搜索，provider 为 DeepSeek 独立 Search API，不调用模型）。与 `/llm/chat` 的区别是不按 token 计费：每次成功调用固定扣 `settings.client.web_search_credit_cost` 积分（默认 0.2），经 `credit_cost_override` 落账，`raw_credit_cost` 与 `credit_cost` 同值、不乘客户端系数；provider 报错返回 502 不扣费。端点契约见[协会信息收集客户端设计](../../tools/association-client-design.md)。
+> 2026-12-22：A 代理模式新增按次计费端点 `POST /api/client/v1/web-search`（协会信息收集联网搜索，provider 为 DeepSeek 独立 Search API，不调用模型）。与 `/llm/chat` 的区别是不按 token 计费：每次成功调用固定扣 `settings.client.web_search_credit_cost` 积分（默认 0.2），经 `credit_cost_override` 落账，`raw_credit_cost` 与 `credit_cost` 同值、不乘客户端系数；provider 报错返回 502 不扣费。端点契约见[协会信息收集客户端设计](../../tools/association-client-design.md)。同日起该客户端每段计费的 `stage` 记准确的中文名称（唯一来源 `src/services/association_billing_stage.py`，由调用点显式传入；web-search 行按是否带 `include_domains` 记「联网搜索协会官网」/「官网内搜索领导页」两个名称），历史行里的旧代码名在读取端经 `display_stage` 对照成可读名称。
 
 **C 模式标准端点**：`POST /api/client/v1/usage/report`（Bearer access_token，租户从 binding 解析，与现有 `/api/client/v1/*` 同认证）：
 

@@ -241,7 +241,7 @@ async def test_leadership_prompt_prefers_newer_roster_over_history_record(monkey
     （真机：焊接协会名单页第九届秘书长郭枭，发展历程停在 2021 年「秘书长为李连胜」）。"""
     captured = {}
 
-    async def fake_strict_json_chat(messages, max_tokens):
+    async def fake_strict_json_chat(messages, max_tokens, stage):
         captured["system"] = messages[0]["content"]
         return {
             name: {"value": None, "evidence_quote": None, "source_url": None}

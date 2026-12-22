@@ -8,7 +8,8 @@
 - 余额预检：余额 0 → 402 且不调 provider
 - provider 失败 → 502 SEARCH_PROVIDER_ERROR 不计费
 - provider 成功 → 固定扣费 credit_cost_override=settings.client.web_search_credit_cost，
-  stage/model=web_search，results 透传五个字段（title/url/content/score/source，
+  model=web_search、stage 为可读名称（无/有 include_domains 两个名称，
+  见 src/services/association_billing_stage.py），results 透传五个字段（title/url/content/score/source，
   source 缺省空串），billing 原样返回台账结果
 - 零结果同样扣费；计费落库异常不吞
 - SearchRequest 参数透传（keyword 去空白 / max_results / include_domains 规范化 /
@@ -303,8 +304,10 @@ class TestWebSearchSuccessBilling:
         assert body["billing"] == {"raw_credit_cost": 0.2, "credit_cost": 0.2, "balance_after": 99.8}
 
         kwargs = run.usage_db.record_llm_usage.call_args.kwargs
+        from src.services.association_billing_stage import WEB_SEARCH
+
         assert kwargs["credit_cost_override"] == 0.2
-        assert kwargs["stage"] == "web_search"
+        assert kwargs["stage"] == WEB_SEARCH  # 无 include_domains：联网搜索协会官网
         assert kwargs["model"] == "web_search"
         assert kwargs["association_name"] == "中国钢铁工业协会"
         assert kwargs["usage"] == {}
@@ -313,6 +316,21 @@ class TestWebSearchSuccessBilling:
         assert kwargs["detail"]["result_count"] == 2
         assert kwargs["detail"]["search_depth"] == "basic"
         assert run.usage_db.record_llm_usage.call_count == 1
+
+    def test_include_domains_billed_as_in_site_search_stage(self, api, monkeypatch):
+        """带 include_domains（限定官网域名）→ stage 为「官网内搜索领导页」"""
+        from src.services.association_billing_stage import WEB_SEARCH_IN_SITE
+
+        run = _run(api, monkeypatch, [SUCCESS_PAYLOAD])
+        resp = _post(api, {
+            "query": "测试协会 秘书长 组织机构 领导",
+            "include_domains": ["example.org"],
+        })
+        assert resp.status_code == 200
+        kwargs = run.usage_db.record_llm_usage.call_args.kwargs
+        assert kwargs["stage"] == WEB_SEARCH_IN_SITE
+        assert kwargs["model"] == "web_search"
+        assert kwargs["detail"]["include_domains"] == ["example.org"]
 
     def test_source_missing_defaults_to_empty_string(self, api, monkeypatch):
         """source（provider 的 site_name 信号）缺省输出空串；五个字段之外仍丢弃"""

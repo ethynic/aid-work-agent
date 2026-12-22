@@ -318,11 +318,12 @@ if result and result.get("code") == 200:
 
 | 调用点 | 场景 | 裁决 | 状态 |
 |--------|------|------|------|
-| `web_search`（`src/api/client_routes.py`，`POST /api/client/v1/web-search`） | 协会信息收集客户端的联网搜索代理：服务端经 `web_search.registry.create_provider` 调 DeepSeek 独立 Search API（不调用模型），供客户端定位协会官网、抽取基础信息与定向搜索领导页 | ✅ 条件 D：专用计费函数 `ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, model="web_search", stage="web_search")`，`client_usage_logs` 写入与 `tenants.credit_balance` 扣减同事务。固定 0.2 积分/次，与结果条数无关，零结果同样扣费，不乘客户端系数；provider 失败（含未配置密钥、超时）返回 502 不扣费；余额 ≤0 时 402 前置拦截 | ✅ 已核实正确计费（2026-12-22） |
+| `web_search`（`src/api/client_routes.py`，`POST /api/client/v1/web-search`） | 协会信息收集客户端的联网搜索代理：服务端经 `web_search.registry.create_provider` 调 DeepSeek 独立 Search API（不调用模型），供客户端定位协会官网、抽取基础信息与定向搜索领导页 | ✅ 条件 D：专用计费函数 `ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, model="web_search", stage=…)`，`client_usage_logs` 写入与 `tenants.credit_balance` 扣减同事务。固定 0.2 积分/次，与结果条数无关，零结果同样扣费，不乘客户端系数；provider 失败（含未配置密钥、超时）返回 502 不扣费；余额 ≤0 时 402 前置拦截。stage 按是否带 `include_domains`（限定官网域名）记两个名称：`WEB_SEARCH`＝「协会信息收集·联网搜索协会官网」/ `WEB_SEARCH_IN_SITE`＝「协会信息收集·官网内搜索领导页」（2026-12-22 起，此前为代码名 `web_search`） | ✅ 已核实正确计费（2026-12-22） |
 
 登记说明：
 - 该调用点不产生模型 token，不走 `calculate_credit_cost`；后续巡检 diff 将其按基线处理，不重复列为「新增调用点」。
 - 租户按固定单价扣费，服务端对搜索 provider 的实际调用成本不进入租户台账。
+- 协会信息收集客户端每段计费的名称只在 `src/services/association_billing_stage.py` 定义（名称直接进 `client_usage_logs.stage`，客户端「积分明细」、CLI credits-detail、管理后台「客户端运行日志」原样显示）。模型调用必须经 `billing_chat_kwargs` 显式传名称，不得靠进度文案推断；历史行里的旧代码名（`search_profile`/`official_profile`/`wechat_search_leader`/`wechat_mobile`）只在读取时经 `display_stage` 对照成可读名称，库里的值不改，按旧代码名筛选仍有效。新增计费段先在这里登记名称。
 
 ---
 
