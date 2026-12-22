@@ -568,6 +568,35 @@ async def test_new_reply_instructions_override_platform_bias_without_changing_ol
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('reply_mode', [None, 'prepare'])
+async def test_repeated_questions_are_answered_again_only_for_new_submissions(monkeypatch, reply_mode):
+    monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', Mock())
+    batch = {'tenant_id': 'tenant', 'id': 1, 'task_id': 2, 'session': 'group', 'batch_end_msg_id': 102,
+             'agent_id': 'assistant', 'web_session_id': 'web', 'device_id': 'device', 'reply_mode': reply_mode,
+             'instruction_snapshot': '', 'input_snapshot': {'messages': [{'msg_id': 102}]}}
+    text = await proxy_dispatcher._resolve_submit_text(batch)
+    old = {**batch, 'submit_text': text,
+           'input_snapshot': {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral'}}
+    before = proxy_dispatcher.build_submit_body(old, text)['prompt_augmentations'][1]
+    prompts = proxy_dispatcher.build_submit_body(batch, text)['prompt_augmentations'][1]
+    # A snapshot frozen before the rule keeps the old template, so an orphan resubmit keeps its Runner digest.
+    if reply_mode == 'prepare':
+        assert before.startswith(proxy_prepared.prompt(old))
+    else:
+        assert '（如重复问题、礼貌收尾）' in before
+    assert '再次耐心答复' not in before
+    assert 'repeat_policy' not in old['input_snapshot'] and batch['input_snapshot']['repeat_policy'] == 'answer_again'
+    assert '重复问题' not in prompts
+    for expected in ('像首次提问一样再次耐心答复', '不以"已答复过""重复"为由', '历史批次同类 unanswered 不作为先例',
+                     '微信原名', '按可能在 @ 当前账号处理', '可以回答就照常答复', '群成员之间互相 @ 的闲聊不回复'):
+        assert expected in prompts
+    assert '必须回复' not in prompts
+    restored = (prompts.replace('\n' + proxy_dispatcher._REPEAT_RULE, '')
+                .replace('（如礼貌收尾、群成员之间的闲聊）', '（如重复问题、礼貌收尾）'))
+    assert restored == before, 'only the no-reply example and the new rule may differ'
+
+
+@pytest.mark.asyncio
 async def test_combined_answer_guidance_is_frozen_only_for_new_multi_message_preparations(monkeypatch):
     store = Mock()
     monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', store)

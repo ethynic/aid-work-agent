@@ -987,8 +987,17 @@ def render_batch_text(batch, recent_messages=None):
     return '\n'.join(lines)
 
 
-# Freeze the audience rule with the first submit so retries keep the same Runner digest.
-_NEW_REPLY_POLICY = {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral'}
+# Freeze reply rules with the first submit so retries keep the same Runner digest.
+_NEW_REPLY_POLICY = {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral',
+                     'repeat_policy': 'answer_again'}
+
+# P77：原第 5 条把"重复问题"列为免回复示例，模型据此拒答客户再次提出的问题；
+# 微信侧 @ 显示微信原名，与群昵称不一致时按可能在 @ 当前账号处理。
+_REPEAT_RULE = ('客户再次问到之前答复过的问题（含换个说法再问）时，像首次提问一样再次耐心答复，'
+                '不以"已答复过""重复"为由列入 unanswered，历史批次同类 unanswered 不作为先例。'
+                '微信用户 @ 人显示的是对方微信原名，可能与群内昵称不一致：'
+                '被 @ 的名字对不上往来中的群成员昵称时，按可能在 @ 当前账号处理，可以回答就照常答复。'
+                '群成员之间互相 @ 的闲聊不回复。')
 
 
 def reply_discipline_augmentation(batch):
@@ -1008,6 +1017,10 @@ def reply_discipline_augmentation(batch):
     )
     group_reply = ('3. 群内多个成员的问题可分别回复或合并回复；' if ai_decides else
                    '3. 群内多个成员的问题可分别回复或合并回复，无实质内容则不发送；')
+    no_reply = ('（如礼貌收尾、群成员之间的闲聊），省略 cli_error。'
+                '全批无需回复时 replies 为空数组、needs_reply=false。\n' + _REPEAT_RULE
+                if snapshot.get('repeat_policy') == 'answer_again' else
+                '（如重复问题、礼貌收尾），省略 cli_error。全批无需回复时 replies 为空数组、needs_reply=false。')
     return (
         '本次为企业微信代理任务批次执行，无法向网页用户提问；缺少信息时按任务指令'
         '自主判断，不得请求用户补充。\n'
@@ -1029,7 +1042,7 @@ def reply_discipline_augmentation(batch):
         '5. replies 只列真实发送成功的项，receipt_id/verification/verification_detail '
         '必须引用发送工具回执中的实际字段，不得编造；未成功或未回复的消息列入 '
         'unanswered。发送失败时写真实错误码；无需回复时按消息 ID 写简短业务原因'
-        '（如重复问题、礼貌收尾），省略 cli_error。全批无需回复时 replies 为空数组、needs_reply=false。'
+        + no_reply
     )
 
 
@@ -1042,6 +1055,8 @@ def build_submit_body(batch, submit_text=None):
     snapshot = batch.get('input_snapshot') or {}
     image_id = snapshot.get('image_read_message_id')
     discipline = proxy_prepared.prompt(batch) if batch.get('reply_mode') == 'prepare' else reply_discipline_augmentation(batch)
+    if batch.get('reply_mode') == 'prepare' and snapshot.get('repeat_policy') == 'answer_again':
+        discipline += '\n' + _REPEAT_RULE
     if snapshot.get('audience_policy') == 'platform_neutral':
         discipline += (
             '\n本批逐条判断服务对象，以下规则优先于默认平台偏好。sender_platform 中 wechat 表示微信，wecom 表示企业微信。\n'
