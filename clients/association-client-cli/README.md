@@ -46,11 +46,14 @@ python main.py activate --code AC-TESTCODE0001 --server-url http://localhost:800
 
 ## 打包
 
+在仓库根目录执行，一条命令产出 CLI 与安装包并带门禁（构建环境要求见部署手册「打包命令」）：
+
 ```bash
-pip install pyinstaller
-pyinstaller build.spec
-# 产出 dist/association-cli.exe
+python clients/association-client-cli/package_win.py            # CLI exe + 安装包
+python clients/association-client-cli/package_win.py --cli-only # 只打 CLI exe
 ```
+
+CLI 产出 `dist/association-cli.exe`。CLI 用不到的服务端模块由 `build_reach.py` 按可达性自动排除，不靠手工维护清单；新增依赖与动态导入的开发约定见 `docs/tools/association-client-design.md` §3.7.1。
 
 ## 依赖
 

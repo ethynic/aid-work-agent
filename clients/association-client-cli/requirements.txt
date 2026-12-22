@@ -1,10 +1,16 @@
 # 协会信息收集客户端 CLI 依赖
 # PyInstaller 打包时用；运行时只需这些 + 项目 src/ 模块
+# 构建环境 = 项目 requirements.txt + 本文件（打包命令见
+# docs/guides/clients/association-client-deployment.md「打包命令」）
 
 httpx>=0.27.0
 playwright>=1.40.0
 openpyxl>=3.1.0
-# 注意：以下依赖来自项目 src/，PyInstaller 打包时通过 pathex 引入
+# package_win.py 要读 PyInstaller 归档校验产物（脚本逐字节、模块集合、
+# 禁入包、体积），并读安装包内嵌 7z 归档核对一致性
+pyinstaller==6.22.3
+py7zr==1.1.4
+# 注意：以下依赖来自项目 src/，PyInstaller 打包时通过 pathex 引入；
+# 能否进包由 build_reach.py 的静态可达性分析自动决定（排除 CLI 用不到的模块）
 # - src.services.association_*（协会收集核心）
 # - src.llm.gateway（ProxyLLMGateway 接口兼容）
-# - src.tools.ocr.ocr_tool（OCR，经服务端代理调用）

@@ -2,7 +2,8 @@
  * Windows 打包脚本。
  *
  * 前置条件：
- *   1. CLI exe 已构建：cd ../association-client-cli && pyinstaller build.spec
+ *   1. CLI exe 已构建：python ../association-client-cli/package_win.py（一条命令
+ *      完成 CLI + 安装包打包并带门禁；本脚本只负责安装包这一步）
  *   2. npm install 已执行
  *
  * 流程：
@@ -24,7 +25,7 @@ console.log('=== 协会信息收集助手 Windows 打包 ===\n')
 // 1. 验证 CLI exe
 if (!existsSync(cliExe)) {
   console.error(`[错误] CLI exe 不存在: ${cliExe}`)
-  console.error('请先构建 CLI: cd ../association-client-cli && pyinstaller build.spec')
+  console.error('请先用打包脚本构建: python ../association-client-cli/package_win.py')
   process.exit(1)
 }
 console.log(`[OK] CLI exe: ${cliExe}`)

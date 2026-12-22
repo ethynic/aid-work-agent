@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import contextlib
 import io
+import importlib
 import json
 import re
 import sys
@@ -542,6 +543,44 @@ async def cmd_llm_judge(args: argparse.Namespace) -> int:
         gateway.close()
 
 
+# ============== self-check 命令（打包门禁用，不对外） ==============
+
+async def run_self_check(module_names: list) -> dict:
+    """逐个导入模块名，并实际启动一次 Playwright 驱动验证包内 node 驱动可用。
+
+    只导入模块、只起驱动进程（不启动浏览器），不读激活配置、不联网。
+    瘦身包的风险在「collect 路径的动态导入」——--help 与 llm-judge 通过
+    不代表 collect 不会在客户机上崩，所以由打包脚本把全部可达模块名喂进来。
+    """
+    failed = []
+    for name in module_names:
+        try:
+            importlib.import_module(name)
+        except Exception as exc:
+            failed.append({"module": name, "error": f"{type(exc).__name__}: {exc}"})
+    try:
+        from playwright.async_api import async_playwright
+
+        driver = await async_playwright().start()
+        await driver.stop()
+        playwright = "ok"
+    except Exception as exc:
+        playwright = f"{type(exc).__name__}: {exc}"
+    return {
+        "ok": not failed and playwright == "ok",
+        "failed": failed,
+        "playwright": playwright,
+    }
+
+
+async def cmd_self_check() -> int:
+    """stdin 读模块名 JSON 数组；stdout 只输出一行 JSON；退出码 0/1。"""
+    module_names = json.loads(sys.stdin.read())
+    result = await run_self_check(module_names)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
 # ============== 命令行解析 ==============
 
 def build_parser() -> argparse.ArgumentParser:
@@ -600,6 +639,10 @@ def _ensure_utf8_stdout() -> None:
 
 def main() -> int:
     _ensure_utf8_stdout()
+    if len(sys.argv) > 1 and sys.argv[1] == "self-check":
+        # 打包门禁专用入口：不登记进子命令列表，--help 完全看不到
+        # （help=argparse.SUPPRESS 在部分 Python 版本仍会把命令列进 choices）
+        return asyncio.run(cmd_self_check())
     parser = build_parser()
     args = parser.parse_args()
 
