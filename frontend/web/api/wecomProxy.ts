@@ -213,6 +213,32 @@ export interface ProxyBatchUnanswered {
   [key: string]: unknown
 }
 
+/** 企微账号掉线推送配置（GET/PUT /{task_id}/account_alert 的 data.account_alert）。 */
+export interface ProxyAccountAlertRuleTarget {
+  target_id: string
+  channel: string
+  provider: string
+  binding_version: number
+  configuration_display?: string
+}
+
+export interface ProxyAccountAlert {
+  device_id: string
+  wecom_account_id: string
+  /** null 表示不推送 */
+  notification_rule_id: string | null
+  /** 规则已删除/停用/类型不符/无生效目标时为 null */
+  rule: {
+    rule_id: string
+    name: string
+    targets: ProxyAccountAlertRuleTarget[]
+  } | null
+  /** ISO 时间，最近一次掉线推送；null = 本轮掉线尚未推送 */
+  alerted_at: string | null
+  /** 原始错误码，如 NOT_LOGGED_IN */
+  alerted_reason: string | null
+}
+
 // --- 错误码 → locale key（沿后端错误码清单；服务端 message 缺省时按码取词） ---
 // 文案在渲染/取词时经 i18n.global.t 翻译，key 清单见 i18n/locales/*/wecom.ts 的 proxy.errors 分区
 
@@ -241,6 +267,7 @@ export const PROXY_ERROR_KEYS: Record<string, string> = {
   PROXY_CURSOR_MISSING: 'wecom.proxy.errors.cursorMissing',
   PROXY_READ_INVALID: 'wecom.proxy.errors.readInvalid',
   PROXY_READ_FAILED: 'wecom.proxy.errors.readFailed',
+  PROXY_ALERT_RULE_UNAVAILABLE: 'wecom.proxy.errors.alertRuleUnavailable',
   VALIDATION_FAILED: 'wecom.proxy.errors.validationFailed',
   UNAUTHORIZED: 'wecom.proxy.errors.unauthorized',
 }
@@ -321,4 +348,14 @@ export function recoverProxyTarget(taskId: number, targetId: number, mode?: Prox
 
 export function stopProxyTask(taskId: number): Promise<{ task: WecomProxyTask }> {
   return request('POST', `/${taskId}/stop`)
+}
+
+/** 读取任务固定企微账号的掉线推送配置（账号维度配置，不属于任务编辑，运行中可改）。 */
+export function getProxyAccountAlert(taskId: number): Promise<{ account_alert: ProxyAccountAlert }> {
+  return request('GET', `/${taskId}/account_alert`)
+}
+
+/** 设置或清除掉线推送配置；notificationRuleId 传 null 即清除。 */
+export function setProxyAccountAlert(taskId: number, notificationRuleId: string | null): Promise<{ account_alert: ProxyAccountAlert }> {
+  return request('PUT', `/${taskId}/account_alert`, { notification_rule_id: notificationRuleId })
 }

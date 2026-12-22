@@ -16,11 +16,16 @@ load_dotenv(project_root / ".env")
 db_url = os.getenv("DATABASE_URL", "")
 
 WECOM_TABLES = ("bs_wecom_scheduled_sends", "bs_wecom_proxy_batches", "bs_wecom_proxy_task_sessions", "bs_wecom_proxy_tasks",
+                "bs_wecom_account_alerts",
                 "bs_wecom_daily_summaries", "bs_wecom_messages", "bs_wecom_conversations")
 
 RECEIPT_TABLES = ("local_tool_invocations", "chat_sessions", "scheduled_tasks",
                   # P6 派发/核定测试直插的 Runner 行与权限行（按 tenant_id 清理）
                   "user_agent_permissions", "subscriptions", "users", "agent_runners", "tenants")
+
+# P77 掉线推送测试写入的通知表（按 tenant_id 清理，防同一轮隔离库残留消息
+# 被后续用例的 notification_repository.expand() 批量取走）
+NOTIFICATION_TABLES = ("notification_messages", "notification_targets", "notification_rules")
 
 
 def _cleanup_tenant(tenant_id: str) -> None:
@@ -31,6 +36,13 @@ def _cleanup_tenant(tenant_id: str) -> None:
     with get_db_connection() as conn:
         cursor = conn.cursor()
         for table in WECOM_TABLES:
+            cursor.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tenant_id,))
+        # notification_deliveries 无 tenant_id 列，先按本租户在途消息级联删
+        cursor.execute(
+            """DELETE FROM notification_deliveries WHERE notification_id IN
+               (SELECT notification_id FROM notification_messages WHERE tenant_id = %s)""",
+            (tenant_id,))
+        for table in NOTIFICATION_TABLES:
             cursor.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tenant_id,))
         for table in RECEIPT_TABLES:
             cursor.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tenant_id,))

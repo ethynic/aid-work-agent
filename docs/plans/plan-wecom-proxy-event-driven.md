@@ -83,7 +83,7 @@
 | P73 | 会话缓存复核与群名首尾空格 | ✅ 完成（2026-12-21） | 客户条件回放 0/11 → 10/11，保留 1 次 ID 冲突拒发，独测、评审和本人实发 50/50 通过。 |
 | P74 | 窗口会话核对 | ✅ 完成（2026-12-21） | 已停用进程判断，独测与复核通过，Runtime 本人连续实发 50/50 并回读一致。 |
 | P75 | 标题复制重采样 | ✅ 完成（2026-12-21） | 模拟恢复 42/42，拒绝 48/48。Runtime 本人连续实发 50/50，第 3 条在一次复制内恢复。 |
-| P77 | 企微账号掉线群推送 | 🔧 进行中 | 设计已评审，开发中 |
+| P77 | 企微账号掉线群推送 | 🔧 进行中（开发完成，待真机验收） | 独立测试与评审通过；浏览器布局与真机推送未验证 |
 
 ### P77 企微账号掉线群推送（2026-12-22）
 
@@ -94,7 +94,7 @@
 1. **数据库**：新表 `bs_wecom_account_alerts` 三处同源——`src/wecom_conversation/tables.py`、`deploy/init-postgres.sql`、`deploy/db_update.yaml` 追加幂等块，`datetime` 取实施时刻。
 2. **通知模块**：规则类型 `wecom.account_alert` 进创建白名单与接收人校验；注册事件 `wecom.account_offline` 与参数模型；`authorization.resource_in_tx`、`events.render_inbox_text`、外发文本与详情链接、`repository._inbox_link` 补新事件；`task-rules` 接口与规则选用校验按 `rule_type` 参数化；后端文案进 `locales/zh-CN.json` 与 `locales/en.json`。
 3. **企微代理模块**：新增 `account_alerts` 子模块，含原因分类 `alert_category`、配置读写、同事务发布（保存点隔离）与标记清除；挂载两处——`proxy_monitor._save_read_failure_in_tx` 的 `halted` 转换处发布，`proxy_tasks._clear_retry_backoff_in_tx` 的非提前重试路径清除；`/api/wecom-proxy-tasks` 增加 `account_alert` 的读取与设置两个路由。
-4. **前端**：任务详情「异常推送」行与配置弹框；Webhook 帮助抽成共享组件；规则页事件选项；文案走 `$t()`，中英 locale 同步；`api/wecomConversation.ts` 与 `api/notifications.ts` 补类型和方法。
+4. **前端**：任务详情「异常推送」行与配置弹框；Webhook 帮助抽成共享组件；规则页事件选项；文案走 `$t()`，中英 locale 同步；`api/wecomProxy.ts` 与 `api/notifications.ts` 补类型和方法。
 5. **文档同步**：自测入口有变化时更新开发环境手册；飞书需求表状态在真机验收后回写。
 
 验证：
@@ -104,6 +104,8 @@
 - 前端：`WecomProxyTasks` 相关用例（详情行、选择、清除、管理员就地新建与非管理员不可见）与 `NotificationRules` 用例；`npm run check:i18n` 与 `npm run build`；浏览器查看桌面与窄屏布局。
 - 回归：既有企微代理监控/派发测试与通知套件不变。
 - 真机：按设计验收重点在指定环境验证实际群消息与站内信，需用户当场授权部署。
+
+**验证结果（2026-12-22）**：开发、独立测试与主控者评审完成，未部署。在 WSL2 Docker 容器内，对与工作区改动逐字节一致的副本执行：`tests/unit/wecom_conversation`（真实 PostgreSQL）617 passed、7 skipped；`tests/unit/notifications` 709 passed、6 skipped（真实库投递用例在纯单测入口跳过，PostgreSQL 入口下 6 passed）；`import src.main` 通过。前端相关 3 个测试文件 52 passed，`check:i18n`、`typecheck`、`build` 通过；全量前端单测由独立测试执行，1537 passed，2 个失败为既有问题（`router/routes.test.ts` 路由快照、`utils/download.test.ts`）。独立测试沿监控真实入口逐原因核对首次与第二次失败的推送口径、并发去重、保存点隔离、清除路径与接口契约，保留 3 个真实入口测试文件，未发现缺陷。评审修复 4 项前端问题（新建入口仅清单为空时可见、接收人文案不一致、登记目标失败残留规则、「最近推送」不随刷新更新）和 2 项测试卫生问题。未验证：真实浏览器桌面与窄屏布局、真机群消息与站内信。
 
 ### P75 标题复制重采样
 

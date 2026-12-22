@@ -6195,6 +6195,22 @@ CREATE TABLE IF NOT EXISTS wecom_scheduled_send_settings (
     unit_price NUMERIC(12,2) CHECK (unit_price >= 0)
 );
 
+-- 企业微信账号掉线推送配置（P77）：主键即「租户＋固定设备＋企微账号」。
+-- user_id 是配置人（站内信接收人）；notification_rule_id 为空表示不推送；
+-- alerted_at/alerted_reason 是「本次掉线已推送」的标记，账号恢复健康时清除。
+CREATE TABLE IF NOT EXISTS bs_wecom_account_alerts (
+    tenant_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    wecom_account_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    notification_rule_id TEXT,
+    alerted_at TIMESTAMPTZ,
+    alerted_reason TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    PRIMARY KEY (tenant_id, device_id, wecom_account_id)
+);
+
 CREATE TABLE IF NOT EXISTS bs_weixin_agent_groups (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id TEXT NOT NULL,

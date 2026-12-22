@@ -27,6 +27,8 @@ export default {
       leadDesc: '客户在微信客服接待会话中留下联系方式（手机号、座机、邮箱）后通知',
       scheduledLabel: '定时任务通知',
       scheduledDesc: '定时任务每次执行后的通知',
+      wecomAccountAlertLabel: '企微客服异常推送',
+      wecomAccountAlertDesc: '企微客服账号掉线时推送到所选群消息配置（在企微自动聊天任务详情中配置）',
       outbound:
         '外发通知（飞书 / 钉钉 / 企微群机器人）需先在群中添加群机器人，再把 Webhook 地址配置到规则的外发目标，操作步骤见编辑规则时的「如何获取 webhook？」。',
     },
@@ -63,8 +65,11 @@ export default {
       taskEventsHint:
         '该规则不会自动对全租户任务生效——需在定时任务编辑的「通知规则」中被任务选用后才生效。',
       tenantLevelHint: '{event} 为租户级事件，无需匹配条件',
+      accountAlertHint: '该规则不会自动对全部企微账号生效——需在企微自动聊天任务详情的「异常推送」中被账号选用后才生效。',
       taskOwnerFixed: '任务属主',
       taskOwnerHint: '站内信固定发送给任务属主，不可更改',
+      alertOwnerFixed: '推送配置人',
+      alertOwnerHint: '站内信固定发送给配置该推送的用户，不可更改',
       enabledLabel: '启用状态',
       enableRule: '启用该规则（停用后不匹配、不通知）',
     },
@@ -147,6 +152,7 @@ export default {
     event: {
       lead: '客户留资',
       scheduled: '定时任务通知',
+      wecomAccountAlert: '企微客服异常推送',
       creditLow: '积分提醒',
       tenantExpiry: '到期提醒',
       abuse: '滥用告警',
@@ -161,6 +167,7 @@ export default {
       kfAssignee: '线索归属员工',
       tenantAdmins: '租户管理员',
       taskOwner: '任务属主',
+      alertOwner: '推送配置人',
     },
     provider: {
       feishuBot: '飞书群机器人',
@@ -171,6 +178,7 @@ export default {
     condition: {
       allTaskEvents: '全部任务事件',
       allTenantLevel: '全部（租户级）',
+      accountAlertSelected: '被企微账号选用后生效',
       kfChannel: '微信客服渠道：{name}',
       kfNames: '客服账号：{names}',
       allKf: '全部客服账号',

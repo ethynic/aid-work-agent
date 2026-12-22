@@ -9,6 +9,7 @@ from loguru import logger
 
 from .contracts import (NotificationError, PreferenceRequest, RegisterTarget, RuleCreate,
                         RuleUpdate, Subject, TenantRegisterTarget, TestRequest)
+from .repository import SCHEDULED_TASK_RULE_TYPE, SELECTABLE_RULE_TYPES
 from .service import notification_repository
 
 
@@ -168,11 +169,15 @@ def create_router(config=None, repository=None, user_loader=None):
         return {'targets': repository.selectable_targets(current)}
 
     @router.get('/task-rules')
-    def task_rules(current: Subject = Depends(subject)):
-        """定时任务可选用通知规则（普通用户只读）：本租户 enabled 的
-        scheduled.task 规则 + 渠道目标脱敏摘要，供任务编辑弹窗选择。"""
+    def task_rules(request: Request, current: Subject = Depends(subject)):
+        """用户可选用通知规则（普通用户只读）：本租户 enabled 的指定类型规则
+        + 渠道目标脱敏摘要，供任务编辑（缺省 scheduled.task）与企微账号推送
+        弹窗（wecom.account_alert）选择。"""
+        rule_type = request.query_params.get('rule_type') or SCHEDULED_TASK_RULE_TYPE
+        if rule_type not in SELECTABLE_RULE_TYPES:
+            raise NotificationError('NOTIFICATION_INVALID_REQUEST', 400)
         enabled()
-        return {'rules': repository.list_task_rules(current)}
+        return {'rules': repository.list_task_rules(current, rule_type=rule_type)}
 
     @router.get('/task-deliveries')
     def task_deliveries(task_id: str, current: Subject = Depends(subject)):

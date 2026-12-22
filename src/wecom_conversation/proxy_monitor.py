@@ -1105,6 +1105,12 @@ def _save_read_failure_in_tx(db, item, reason, scan, *, checked=True):
                   last_checked_at=CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE last_checked_at END
             WHERE tenant_id=%s AND id=%s""",
         (Json(scan), halt, halt, reason[:500], halt, checked, item['tenant_id'], item['target_id']))
+    # 目标由非 halted 变为 halted 时按账号维度推送掉线通知（P77，设计 §9.3）；
+    # 通知失败只记日志，不影响本次异常状态落库。
+    if halt and item['status'] != proxy_tasks.TARGET_HALTED:
+        from . import account_alerts
+
+        account_alerts.on_target_halted_in_tx(db, item, reason)
 
 
 def _finish_read_failure(item, reason=None, scan=None, *, checked=True):

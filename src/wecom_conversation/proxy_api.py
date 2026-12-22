@@ -16,7 +16,7 @@ from fastapi import APIRouter, Query, Request
 from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_error, _ok
 from src.session_tasks.constants import SessionTaskError
 
-from . import proxy_tasks, service
+from . import account_alerts, proxy_tasks, service
 from .operations import (APPLY_SETUP, INSPECT_SETUP, READ_MANY, UPGRADE_MESSAGE, DeviceCall,
                          device_operation_in_tx, enqueue_in_tx, invocation_role, parallel_monitor_in_tx,
                          ready_error)
@@ -456,6 +456,54 @@ async def get_proxy_task_detail(task_id: int, request: Request,
         if task is None:
             return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
         return _ok({'task': task})
+    except SessionTaskError as exc:
+        return _from_service_error(exc)
+
+
+# ==================== 账号异常推送配置（P77，设计 §9.3） ====================
+
+@router.get('/{task_id}/account_alert')
+async def get_proxy_account_alert(task_id: int, request: Request):
+    """任务固定账号的当前推送配置：规则与外发目标脱敏摘要、最近推送时间与
+    原因。任务不存在返回 404。"""
+    try:
+        tenant_id, user_id = await _current_user_and_tenant(request)
+        detail = await asyncio.to_thread(account_alerts.get_config, tenant_id, user_id, task_id)
+        if detail is None:
+            return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
+        return _ok({'account_alert': detail})
+    except service.ConversationServiceError as exc:
+        return _service_error(exc)
+    except SessionTaskError as exc:
+        return _from_service_error(exc)
+
+
+@router.put('/{task_id}/account_alert')
+async def set_proxy_account_alert(task_id: int, request: Request):
+    """设置或清除账号推送配置（请求体严格为
+    {"notification_rule_id": "<规则ID>" | null}，空串按 null 处理）。规则不可用
+    返回 409 PROXY_ALERT_RULE_UNAVAILABLE；任务不存在返回 404。不属于任务
+    编辑，运行中的任务也允许修改。"""
+    try:
+        tenant_id, user_id = await _current_user_and_tenant(request)
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) - {'notification_rule_id'}:
+            return _err(400, '推送配置字段无效', 'VALIDATION_FAILED')
+        rule_id = body.get('notification_rule_id')
+        if rule_id is not None:
+            if not isinstance(rule_id, str):
+                return _err(400, '推送配置字段无效', 'VALIDATION_FAILED')
+            if not rule_id.strip():
+                rule_id = None
+            elif len(rule_id) > 128:
+                return _err(400, '推送配置字段无效', 'VALIDATION_FAILED')
+        detail = await asyncio.to_thread(account_alerts.set_config, tenant_id, user_id,
+                                         task_id, rule_id)
+        if detail is None:
+            return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
+        return _ok({'account_alert': detail})
+    except service.ConversationServiceError as exc:
+        return _service_error(exc)
     except SessionTaskError as exc:
         return _from_service_error(exc)
 

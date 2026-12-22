@@ -46,6 +46,23 @@ def resource_in_tx(cursor, message, *, require_current_wait=False):
         if not cursor.fetchone():
             raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
         return {'type': ref['type'], 'batch_id': ref['id'], 'tenant_id': subject.tenant_id}
+    if ref['type'] == 'wecom_account_alert':
+        # 企微账号掉线推送（设计 §9.3，P77）：资源 id 为「device_id:wecom_account_id」
+        # （第一个冒号拆分，device_id 本身不含冒号）；归属按配置行核对——行属于
+        # 接收人所在租户且接收人即配置人，设备与账号一致。
+        identifier = str(ref.get('id') or '')
+        device_id, _, account_id = identifier.partition(':')
+        if not device_id or not account_id:
+            raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
+        cursor.execute('''SELECT tenant_id,user_id FROM bs_wecom_account_alerts
+            WHERE tenant_id=%s AND device_id=%s AND wecom_account_id=%s''',
+            (subject.tenant_id, device_id, account_id))
+        row = cursor.fetchone()
+        if not row or row['user_id'] != subject.user_id:
+            raise NotificationError('NOTIFICATION_RESOURCE_UNAVAILABLE', 404)
+        return {'type': ref['type'], 'id': identifier,
+                'device_id': device_id, 'wecom_account_id': account_id,
+                'tenant_id': subject.tenant_id}
     if ref['type'] == 'scheduled_task':
         # 定时任务暂停通知（Phase 3，设计 §8.2）：任务行存在且归属接收人即可
         # 解析（通知到达时任务必然 paused，用户恢复后点击历史通知不应 404，

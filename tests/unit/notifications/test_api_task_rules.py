@@ -15,15 +15,17 @@ from src.notifications.contracts import NotificationError
 class _StubRepository:
     def __init__(self):
         self.subjects = []
+        self.rule_types = []
 
     def assert_schema(self):
         pass
 
-    def list_task_rules(self, subject):
+    def list_task_rules(self, subject, rule_type='scheduled.task'):
         # 与真实实现同口径：租户缺失 fail-closed（本租户限定查询的守卫）
         if subject.tenant_id is None:
             raise NotificationError('NOTIFICATION_TENANT_REQUIRED', 400)
         self.subjects.append(subject)
+        self.rule_types.append(rule_type)
         return [{'rule_id': 'rule_1', 'name': '值班通知', 'conditions': {},
                  'targets': []}]
 
@@ -48,6 +50,31 @@ def test_task_rules_delegates_to_repository_with_subject():
     assert len(repository.subjects) == 1
     assert repository.subjects[0].user_id == 'user_1'
     assert repository.subjects[0].tenant_id == 'tenant_1'
+    # 缺省类型仍为 scheduled.task（行为与现状完全一致）
+    assert repository.rule_types == ['scheduled.task']
+
+
+def test_task_rules_rule_type_param_forwarded():
+    """rule_type=wecom.account_alert 时按类型转发仓储查询。"""
+    repository = _StubRepository()
+    user = {'user_id': 'user_1', 'tenant_id': 'tenant_1', 'role': 'user'}
+    resp = _client(repository, user).get(
+        '/api/notifications/task-rules?rule_type=wecom.account_alert',
+        headers={'Authorization': 'Bearer t'})
+    assert resp.status_code == 200
+    assert repository.rule_types == ['wecom.account_alert']
+
+
+def test_task_rules_unknown_rule_type_rejected():
+    """白名单外 rule_type 返回 400，不触达仓储。"""
+    repository = _StubRepository()
+    user = {'user_id': 'user_1', 'tenant_id': 'tenant_1', 'role': 'user'}
+    resp = _client(repository, user).get(
+        '/api/notifications/task-rules?rule_type=billing.credit_low',
+        headers={'Authorization': 'Bearer t'})
+    assert resp.status_code == 400
+    assert resp.json() == {'error': 'NOTIFICATION_INVALID_REQUEST'}
+    assert repository.subjects == []
 
 
 def test_task_rules_missing_tenant_rejected_fail_closed():

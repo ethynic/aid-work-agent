@@ -30,6 +30,7 @@
                   <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.abuseLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.abuseDesc') }}</li>
                   <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.leadLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.leadDesc') }}</li>
                   <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.scheduledLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.scheduledDesc') }}</li>
+                  <li><span class="text-default font-medium">{{ $t('saasTenant.notificationRules.help.wecomAccountAlertLabel') }}</span>：{{ $t('saasTenant.notificationRules.help.wecomAccountAlertDesc') }}</li>
                 </ul>
                 <p class="mt-2">{{ $t('saasTenant.notificationRules.help.outbound') }}</p>
               </HelpExpand>
@@ -51,7 +52,7 @@
               <template #seq="{ index }">{{ seqNumber(index) }}</template>
               <template #event_type="{ row }">{{ eventLabel(row.event_type) }}</template>
               <template #conditions="{ row }">{{ conditionLabel(row as NotificationRule) }}</template>
-              <template #recipient_mode="{ row }">{{ recipientLabel(row.recipient_mode) }}</template>
+              <template #recipient_mode="{ row }">{{ recipientLabel(row as NotificationRule) }}</template>
               <template #active_targets="{ row }">
                 <span v-if="row.active_targets > 0">{{ $t('saasTenant.notificationRules.activeTargets', { count: row.active_targets }) }}</span>
                 <span v-else class="text-muted">{{ $t('saasTenant.notificationRules.inSiteOnly') }}</span>
@@ -174,6 +175,10 @@
             {{ $t('saasTenant.notificationRules.modal.taskEventsHint') }}
           </p>
         </div>
+        <!-- 企微客服异常推送：不参与事件级自动匹配，被企微账号选用后生效 -->
+        <div v-else-if="form.event_type === 'wecom.account_alert'" class="text-xs text-muted">
+          {{ $t('saasTenant.notificationRules.modal.accountAlertHint') }}
+        </div>
         <div v-else-if="form.event_type" class="text-xs text-muted">
           {{ $t('saasTenant.notificationRules.modal.tenantLevelHint', { event: eventLabel(form.event_type) }) }}
         </div>
@@ -181,13 +186,17 @@
         <div class="grid grid-cols-2 gap-4">
           <div>
             <label class="block text-sm text-default mb-1">{{ $t('saasTenant.notificationRules.column.recipient') }}</label>
-            <!-- scheduled.task 站内信恒发任务属主（占位只读，规则只决定外发渠道） -->
-            <BaseSelect v-if="form.event_type !== 'scheduled.task'" v-model="form.recipient_mode">
+            <!-- scheduled.task / wecom.account_alert 站内信接收人固定（占位只读，规则只决定外发渠道） -->
+            <BaseSelect v-if="!fixedRecipient" v-model="form.recipient_mode">
               <option v-for="opt in RECIPIENT_OPTIONS" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
             </BaseSelect>
-            <div v-else class="px-3 py-2 rounded-lg border border-default bg-gray-50 text-sm text-default">
+            <div v-else-if="fixedRecipient === 'task'" class="px-3 py-2 rounded-lg border border-default bg-gray-50 text-sm text-default">
               {{ $t('saasTenant.notificationRules.modal.taskOwnerFixed') }}
               <span class="block text-xs text-muted mt-0.5">{{ $t('saasTenant.notificationRules.modal.taskOwnerHint') }}</span>
+            </div>
+            <div v-else class="px-3 py-2 rounded-lg border border-default bg-gray-50 text-sm text-default">
+              {{ $t('saasTenant.notificationRules.modal.alertOwnerFixed') }}
+              <span class="block text-xs text-muted mt-0.5">{{ $t('saasTenant.notificationRules.modal.alertOwnerHint') }}</span>
             </div>
           </div>
         </div>
@@ -293,41 +302,8 @@
       </template>
     </BaseModal>
 
-    <!-- 帮助弹框 -->
-    <BaseModal v-model="helpOpen" :title="$t('saasTenant.notificationRules.helpModal.title')" size="md">
-      <div class="space-y-3 text-sm text-default leading-relaxed">
-        <template v-if="newTarget.provider === 'feishu_bot'">
-          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step1Bold2') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step2Post') }}</p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.feishu.step3Post') }}</p>
-        </template>
-        <template v-else-if="newTarget.provider === 'dingtalk_bot'">
-          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step1Bold2') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Mid') }}<b>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step2Bold2') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.dingtalk.step3') }}</p>
-        </template>
-        <template v-else-if="newTarget.provider === 'wecom_bot'">
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.introPre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.introBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.introPost') }}</p>
-          <p class="mt-2"><b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step1TitleBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step1TitlePost') }}</p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s11Post') }}</p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s12Post') }}</p>
-          <p class="mt-2"><b>{{ $t('saasTenant.notificationRules.helpModal.wecom.step2TitleBold') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold1') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Mid1') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold2') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Mid2') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s21Bold3') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s22Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s22Bold') }}</b></p>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Pre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Bold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.wecom.s23Post') }}</p>
-        </template>
-        <template v-else-if="newTarget.provider === 'smtp'">
-          <p>{{ $t('saasTenant.notificationRules.helpModal.smtp.introPre') }}<b>{{ $t('saasTenant.notificationRules.helpModal.smtp.introBold') }}</b>{{ $t('saasTenant.notificationRules.helpModal.smtp.introPost') }}</p>
-          <p class="text-xs text-muted">{{ $t('saasTenant.notificationRules.helpModal.smtp.hint') }}</p>
-        </template>
-        <template v-else>
-          <p>{{ $t('saasTenant.notificationRules.helpModal.selectFirst') }}</p>
-        </template>
-      </div>
-      <template #footer>
-        <BaseButton intent="secondary" @click="helpOpen = false">{{ $t('saasTenant.notificationRules.helpModal.ok') }}</BaseButton>
-      </template>
-    </BaseModal>
+    <!-- 帮助弹框（共享组件：规则页与企微掉线推送配置共用） -->
+    <NotificationWebhookHelp v-model="helpOpen" :provider="newTarget.provider" />
   </div>
 </template>
 
@@ -345,6 +321,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import BasePagination from '@/components/ui/BasePagination.vue'
 import HelpExpand from '@/components/ui/HelpExpand.vue'
+import NotificationWebhookHelp from '@/components/saas/NotificationWebhookHelp.vue'
 import {
   notificationsAPI,
   type NotificationRule,
@@ -359,6 +336,7 @@ const { t } = useI18n()
 const EVENT_OPTIONS = computed(() => [
   { value: 'lead.captured', label: t('saasTenant.notificationRules.event.lead') },
   { value: 'scheduled.task', label: t('saasTenant.notificationRules.event.scheduled') },
+  { value: 'wecom.account_alert', label: t('saasTenant.notificationRules.event.wecomAccountAlert') },
   { value: 'billing.credit_low', label: t('saasTenant.notificationRules.event.creditLow') },
   { value: 'billing.tenant_expiry', label: t('saasTenant.notificationRules.event.tenantExpiry') },
   { value: 'abuse.rule_triggered', label: t('saasTenant.notificationRules.event.abuse') },
@@ -517,12 +495,19 @@ watch(() => route.query, () => {
   currentPage.value = 1
 })
 
-// 事件类型切换时联动接收人模式（scheduled.task 固定 task_owner，接收人下拉已隐藏）；
+// 站内信接收人固定的事件：scheduled.task 恒发任务属主；wecom.account_alert 恒发配置该推送的用户（均为 task_owner 占位）
+const fixedRecipient = computed<"task" | "alert" | null>(() => {
+  if (form.event_type === 'scheduled.task') return 'task'
+  if (form.event_type === 'wecom.account_alert') return 'alert'
+  return null
+})
+
+// 事件类型切换时联动接收人模式（接收人固定的事件下拉已隐藏）；
 // 编辑态事件类型锁定不动，跳过以免覆盖存量规则值
 watch(() => form.event_type, (et) => {
   if (editing.value) return
   if (et === 'lead.captured') form.recipient_mode = 'kf_assignee'
-  else if (et === 'scheduled.task') form.recipient_mode = 'task_owner'
+  else if (et === 'scheduled.task' || et === 'wecom.account_alert') form.recipient_mode = 'task_owner'
   else form.recipient_mode = 'tenant_admins'
 })
 
@@ -547,8 +532,10 @@ function toggleTaskEvent(value: string) {
   else form.taskEvents.push(value)
 }
 
-function recipientLabel(mode: string): string {
-  return RECIPIENT_OPTIONS.value.find((r) => r.value === mode)?.label || mode
+function recipientLabel(rule: NotificationRule): string {
+  // wecom.account_alert 站内信恒发配置该推送的用户，与编辑弹框的固定说明同口径
+  if (rule.event_type === 'wecom.account_alert') return t('saasTenant.notificationRules.recipient.alertOwner')
+  return RECIPIENT_OPTIONS.value.find((r) => r.value === rule.recipient_mode)?.label || rule.recipient_mode
 }
 
 function providerLabel(provider: string): string {
@@ -562,6 +549,7 @@ function conditionLabel(rule: NotificationRule): string {
     if (!events.length) return t('saasTenant.notificationRules.condition.allTaskEvents')
     return events.map((e) => TASK_EVENT_OPTIONS.value.find((o) => o.value === e)?.label || e).join('、')
   }
+  if (rule.event_type === 'wecom.account_alert') return t('saasTenant.notificationRules.condition.accountAlertSelected')
   if (rule.event_type !== 'lead.captured') return t('saasTenant.notificationRules.condition.allTenantLevel')
   if (c.scope === 'kf_config' && (c.kf_config_ids || []).length > 0) {
     const names = c.kf_config_ids!.map((id) => {
@@ -690,7 +678,7 @@ function openCreate() {
     form.scope = 'channel'
   }
   if (form.event_type === 'lead.captured') form.recipient_mode = 'kf_assignee'
-  else if (form.event_type === 'scheduled.task') form.recipient_mode = 'task_owner'
+  else if (form.event_type === 'scheduled.task' || form.event_type === 'wecom.account_alert') form.recipient_mode = 'task_owner'
   else form.recipient_mode = 'tenant_admins'
   message.value = ''
   showModal.value = true

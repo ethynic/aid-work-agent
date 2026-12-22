@@ -132,4 +132,37 @@ describe('NotificationRules 新增规则 recipient_mode 联动', () => {
     expect(body.event_type).toBe('billing.credit_low')
     expect(body.recipient_mode).toBe('tenant_admins')
   })
+
+  it('企微客服异常推送事件出现且接收人固定为推送配置人，提交 task_owner', async () => {
+    const wrapper = await openCreateModal()
+
+    const nameInput = wrapper.find('input[placeholder^="如："]')
+    await nameInput.setValue('掉线通知规则')
+
+    const eventSelect = wrapper
+      .findAll('select')
+      .find((s) => s.findAll('option').some((o) => o.element.value === 'wecom.account_alert'))
+    expect(eventSelect).toBeTruthy()
+    expect(eventSelect!.findAll('option').some((o) => o.text() === '企微客服异常推送')).toBe(true)
+    await eventSelect!.setValue('wecom.account_alert')
+    await flushPromises()
+
+    // 接收人位置显示固定说明（不出现可编辑下拉）
+    expect(wrapper.text()).toContain('推送配置人')
+    expect(wrapper.text()).toContain('站内信固定发送给配置该推送的用户')
+    expect(
+      wrapper
+        .findAll('select')
+        .some((s) => s.findAll('option').some((o) => o.element.value === 'kf_assignee')),
+    ).toBe(false)
+
+    const saveBtn = wrapper.findAll('button').find((b) => b.text().trim() === '保存')
+    await saveBtn!.trigger('click')
+    await flushPromises()
+
+    expect(createRuleMock).toHaveBeenCalledTimes(1)
+    const body = createRuleMock.mock.calls[0][0]
+    expect(body.event_type).toBe('wecom.account_alert')
+    expect(body.recipient_mode).toBe('task_owner')
+  })
 })

@@ -2,9 +2,9 @@
 from dataclasses import dataclass
 import json
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, StringConstraints
 
 from src.core.i18n import t
 from .contracts import (PLATFORM_RUNNER_POLICY_KEY, RULE_EVENT_POLICY_KEY,
@@ -190,6 +190,61 @@ class RunnerLongRunningParameters(StrictDTO):
     load_class: str | None = Field(default=None, max_length=8)
 
 
+class WecomAccountOfflineParameters(StrictDTO):
+    """企微账号掉线推送事件参数（wecom-conversation 设计 §9.3，P77）。
+
+    notify_rule_id 为账号配置选用的规则快照（wecom.account_alert 类型），
+    展开阶段按 _expand_task_rule_snapshot 路由到规则下各外发目标；task_title
+    为触发检测的目标所属任务标题；affected_task_titles 列同账号下运行中任务
+    标题（发布方采集，最多 20 项）。
+    """
+    task_id: str = Field(min_length=1, max_length=64)
+    task_title: str = Field(min_length=1, max_length=100)
+    device_name: str = Field(default='', max_length=128)
+    wecom_account_id: str = Field(min_length=1, max_length=64)
+    wecom_account_name: str = Field(default='', max_length=128)
+    reason_code: str = Field(min_length=1, max_length=64)
+    affected_task_titles: list[Annotated[str, StringConstraints(min_length=1, max_length=100)]] = Field(
+        default_factory=list, max_length=20)
+    notify_rule_id: str = Field(min_length=1, max_length=128)
+
+
+# 企微监控读取失败码 → 掉线推送原因文案 key（单一事实源，wecom_conversation
+# account_alerts 复用）；不在映射内的原因（本地库/版本/提交拒绝等）不属于
+# 本期掉线类，渲染回落通用 key，是否推送由 account_alerts.alert_category 决定。
+WECOM_ACCOUNT_OFFLINE_REASONS = {
+    'WECOM_NOT_FOUND': 'wecom_not_running',
+    'NOT_LOGGED_IN': 'not_logged_in',
+    'IDENTITY_UNCONFIRMED': 'account_changed',
+    'DEVICE_OFFLINE': 'device_offline',
+    'LOCAL_DEVICE_OFFLINE': 'device_offline',
+    'DEVICE_UNAVAILABLE': 'device_unavailable',
+    'LOCAL_DEVICE_NOT_READY': 'device_unavailable',
+}
+
+
+def wecom_account_reason_key(reason_code):
+    return WECOM_ACCOUNT_OFFLINE_REASONS.get(reason_code, 'generic')
+
+
+def wecom_account_alert_link(message):
+    """wecom.account_offline 的任务详情绝对链接（外发渠道用，设计 §9.3）。
+
+    仅配置了 app.public_base_url 时生成；未配置返回 None 不附链接，不影响
+    投递（与 scheduled_result_link 同口径，不抛错）。"""
+    if message.get('event_type') != 'wecom.account_offline':
+        return None
+    from src.config.settings import settings
+    base = (getattr(settings.app, 'public_base_url', '') or '').strip().rstrip('/')
+    task_id = (message.get('parameters') or {}).get('task_id')
+    tenant_id = message.get('tenant_id')
+    if not base or not task_id or not tenant_id:
+        return None
+    from urllib.parse import quote
+    return (base + '/t/' + quote(str(tenant_id), safe='')
+            + '/wecom-agent/proxy?task=' + quote(str(task_id), safe=''))
+
+
 @dataclass(frozen=True)
 class EventDefinition:
     template_key: str
@@ -243,6 +298,10 @@ EVENTS.register('leadgen.reply_intent',EventDefinition('leadgen_reply_intent',Le
 EVENTS.register('leadgen.daily_summary',EventDefinition('leadgen_daily_summary',LeadGenDailySummaryParameters,'leadgen_campaign'))
 EVENTS.register('lead.captured',EventDefinition('lead_captured',LeadCapturedParameters,'lead_capture_lead'))
 EVENTS.register('runner.long_running',EventDefinition('runner_long_running',RunnerLongRunningParameters,'runner_alert'))
+# 企微账号掉线推送（wecom-conversation 设计 §9.3，P77）：wecom.account_alert
+# 规则专用类型的唯一事件；规则类型本身不进 EVENTS、不参与事件级自动匹配，
+# 由账号配置经参数快照 notify_rule_id 走 _expand_task_rule_snapshot 路由。
+EVENTS.register('wecom.account_offline',EventDefinition('wecom_account_offline',WecomAccountOfflineParameters,'wecom_account_alert'))
 
 
 def _non_work_time_note(now=None, locale=None):
@@ -394,6 +453,24 @@ def render_inbox_text(event_type, parameters, locale=None):
                       previous_captured_at=parameters['previous_captured_at'])
         body += _non_work_time_note(locale=locale)
         return (t('notifications.lead_captured.title', locale=locale), body)
+    if event_type == 'wecom.account_offline':
+        # 掉线推送（设计 §9.3）：站内信与外发共用同一文本；原因与恢复指引
+        # 与页面 wecom.proxy.recovery.causes 同一套说辞，未知原因码回落通用
+        # key。账号显示名缺失由发布方留空，这里回落账号 ID（设备名发布方
+        # 已兜底设备 ID，不再二次处理）。
+        reason_key = wecom_account_reason_key(parameters['reason_code'])
+        account = (parameters.get('wecom_account_name') or parameters['wecom_account_id'])
+        tasks = parameters.get('affected_task_titles') or [parameters['task_title']]
+        body = t('notifications.wecom_account_offline.body', locale=locale,
+                 device=parameters.get('device_name') or '',
+                 account=account,
+                 reason=t(f'notifications.wecom_account_offline.reason.{reason_key}',
+                          locale=locale),
+                 count=len(tasks),
+                 tasks='、'.join(tasks),
+                 guide=t(f'notifications.wecom_account_offline.guide.{reason_key}',
+                         locale=locale))
+        return (t('notifications.wecom_account_offline.title', locale=locale), body)
     raise ValueError('NOTIFICATION_EVENT_UNSUPPORTED')
 
 
