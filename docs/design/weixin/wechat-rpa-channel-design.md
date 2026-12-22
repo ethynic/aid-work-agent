@@ -1,7 +1,8 @@
 # wechat_rpa 微信渠道接入设计（个人微信 RPA）
 
-> 版本：V1.0 · 2026-12-16 · 状态：📋 待评审
+> 版本：V1.1 · 2026-12-22 · 状态：📋 待评审
 > 来源实验：[微信 AI 客服群自动回复测试复盘（2026-12-15）](../../../../my_wechat/wechat-selkies-AI客服群测试复盘-20261215.md)（仓库外，my_wechat 项目）
+> 关键输入（V1.1）：[微信 Linux 聊天库解密直读生产化交接 v2（2026-12-22）](../../../../my_wechat/docs/wechat-selkies-解密直读生产化交接-20261222-v2.md)（仓库外，my_wechat 项目）——读路径落定为 WCDB 解密直读，本版同步修订读路径、规模化调度与入站轻量收口
 > 关联设计：[微信营销自动化](weixin-marketing-automation-design.md)（出站定时任务先例）· [微信 CLI](weixin-cli-design.md)（替代传输层候选）· [企微客服 wecom_kf](../channel/wecom_kf/wecom_kf_design.md)（接口形态对齐对象）· [系统表说明](../../system/database_system_table.md)（渠道表分离规则）
 
 ---
@@ -32,7 +33,7 @@
 
 - 主动发消息（含定时推送、批量群发）——架构预留出站队列，产品分档灰度（§8.2）
 - 添加好友、朋友圈、拉群
-- 图片/文件收发（Phase 1 纯文本；媒体消息收到时记录占位并回复「暂不支持」，不解析）
+- 图片/文件收发（Phase 1 纯文本；媒体消息收到时记录占位并回复「暂不支持」，不解析。解密直读后库内 XML 的 per-message aeskey 已可读，下载解密链路留 Phase 2；媒体未就绪期间按占位落库，不阻塞群内后续文本消息的读取与判定）
 
 ---
 
@@ -56,13 +57,20 @@
 ```
 个人微信用户（群/单聊）
   ↕（微信协议，人不可感知）
-wechat-selkies 容器（微信客户端 + pelorus desktop API :3101 + /config SQLite 聊天库）
-  ↕（本机 HTTP / SQLite 直读）
+wechat-selkies 容器（微信 Linux 4.1.13.29 + WCDB 加密聊天库 + desktop API :3101——仅出站发送与登录态探测用）
+  ├─ 密钥提取 sidecar（--pid=container: --cap-add=SYS_PTRACE）
+  │     被动扫描（首选：零写入、不触发反调试、微信运行中随时可跑）· keytrap（兜底）
+  │     ↓ 库↔密钥映射 JSON（密钥与库文件绑定，跨重启/重登录稳定）
+  ├─ 解密监控器 wx_monitor_v2（无 ptrace，纯文件读取，常驻）
+  │     主库整库解密建基线 → WAL 当前代叶子页直读 → sort_seq 水位去重
+  │     ↓ 结构化消息（群/发送者/时间/正文，全链路延迟 3-4s 实测）
+  ↕（本机 HTTP：监控器与连接器互不 import，只走 HTTP 边界）
 wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
   ↕ HTTPS（bind token 鉴权，见 §5）
 平台端 aid-work-agent
+  → 入站轻量收口（鉴权 + Redis 幂等预检 + 队列投递，§5.4）→ 消费 worker 判定/落库
   → WechatRpaChannel（src/channels/wechat_rpa/adapter.py）
-  → 触发判定 → 会话/消息落库 → 委托数字员工（既有渠道调用链）
+  → 委托数字员工（既有渠道调用链）
   → 回复出站队列 → 连接器轮询取回 → RPA 敲入 → 回读核实 → ACK
 ```
 
@@ -70,9 +78,11 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
 
 | 组件 | 职责 | 明确不做 |
 |---|---|---|
-| 连接器 | 读聊天库增量、上报入站消息、取出站回复、RPA 敲入、发送核实、登录态/健康心跳 | 业务判定、租户概念、LLM、计费、会话管理 |
-| 渠道适配器 | 触发判定、租户/绑定校验、会话绑定、委托数字员工、计费落库、置信度分级、出站队列 | RPA 操作 |
-| selkies 容器 | 微信客户端运行环境与 desktop API | 业务逻辑（保持原样，不改其代码） |
+| 密钥提取 sidecar | 被动扫描提取库↔密钥映射（首选，失败安全：页 1 判据不过即返回失败，绝不给出错误密钥）；keytrap 兜底（登录时捕获，覆盖库未打开场景） | 读消息、业务逻辑 |
+| 解密监控器 | 主库基线 + WAL 当前代直读、sort_seq 水位去重、输出结构化消息；水位只在成功输出后推进 | 编排、上报、业务判定 |
+| 连接器 | 加载密钥映射并调度监控器（HTTP）、读消息增量、上报入站消息、取出站回复、RPA 敲入、发送核实、登录态/健康心跳 | 业务判定、租户概念、LLM、计费、会话管理 |
+| 渠道适配器 | 入站轻量收口后的消费处理：触发判定、租户/绑定校验、会话绑定、委托数字员工、计费落库、置信度分级、出站队列 | RPA 操作 |
+| selkies 容器 | 微信客户端运行环境与 desktop API（出站发送/登录探测） | 业务逻辑（保持原样，不改其代码） |
 
 ### 3.2 连接器独立性约束（硬边界）
 
@@ -80,10 +90,50 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
 - 独立入口 + 独立 Dockerfile/compose 服务；与 wechat-selkies 同主机部署，同 docker 网络访问 desktop API 与聊天库
 - 依赖面：stdlib + HTTP 客户端（httpx/requests），无 DB 连接、无 Redis、无 LLM
 - 状态自持：last_seen 游标、发送去重、出站暂存落本地 SQLite（`connector_data/` 目录），崩溃重启不丢消息、不重复发送
+- 密钥与监控器组件同边界：监控器与连接器互不 import，只走 HTTP/消息接口（my_wechat 交接文档既定纪律）；密钥 JSON 属敏感凭据，生产环境加密存储、受控分发到连接器主机，禁止入库/入代码/进日志
+- 密钥提取实现直接复用 aid-work-agent `e2dafbf` linuxmem.ts（被动扫描方案出处，掩码候选 151 组与 my_wechat PoC 双实例实测一致）或 `passive_scan_poc.py`，两条实现互验
 
 ### 3.3 传输层抽象
 
-连接器内部定义 transport 接口（读消息/发送文本/读窗口状态/截图核实），Phase 1 实现 `selkies` driver（已实验验证）。预留 `weixin-cli`（Windows 桌面 CLI）driver 可能性，但 Phase 1 不实现——传输层更换是连接器内部事务，不影响平台端任何接口。
+连接器内部定义 transport 接口（读消息/发送文本/读窗口状态/截图核实）。Phase 1 读路径实现 `decrypt_monitor` driver（wx_monitor_v2 解密直读，已双实例实测：连续 8 条 8/8 捕获、延迟 3-4s、8K 溢出链通过），写路径实现 `selkies` driver（RPA 敲入，已实验验证）——读写分离后发送卡顿不影响收消息。预留 `weixin-cli`（Windows 桌面 CLI）driver 可能性，但 Phase 1 不实现——传输层更换是连接器内部事务，不影响平台端任何接口。
+
+### 3.4 连接器进程形态（headless 常驻守护，无 UI）
+
+连接器是**无 UI 的常驻守护进程**，以容器形态与 wechat-selkies 同 compose 项目部署：
+
+```
+wechat_rpa_connector 容器（主机级单例，常驻）
+  ├─ 绑定实例管理器（N 个绑定 × 各自资源）
+  │     ├─ 监控器子进程 ×1（wx_monitor_v2，崩溃隔离，独立重启）
+  │     ├─ 出站发送消费者 ×1（RPA 敲入 + 回读核实，串行拟人节奏）
+  │     └─ 本地 SQLite（水位缓冲/发送去重/出站暂存，connector_data/）
+  ├─ 心跳/上报 HTTP 客户端（出站 HTTPS，连接池复用）
+  └─ doctor CLI 子命令（诊断用，非 UI）
+```
+
+- **不做 UI 客户端**：扫码登录发生在 selkies 浏览器页面（用户手机扫码），配置在平台绑定页维护，运行状态在平台绑定详情/健康页可见——连接器自身没有需要 UI 承载的交互；部署目标为无头 Linux 服务器，UI 反而增加打包与升级成本
+- **监控器保持子进程形态**：解密/解析 bug 崩溃不拖垮连接器主进程，水位状态留在监控器、上报缓冲留在连接器，与 my_wechat 交付物（wx_monitor_v2.py 现役）形态一致
+- **`connector doctor` 自检命令**：desktop API 探活、密钥 HMAC 验证、监控器水位与 WAL 代际、磁盘水位（参照 wecom-cli doctor/probe 传统），无 UI 也可远程排查
+- 一个连接器进程管理多绑定（一台主机多个 selkies 实例，lan-72 已有实例1/实例2 先例），不搞一绑定一进程
+
+### 3.5 绑定与连接器实例映射及自举
+
+映射关系：**`tenant_channel_configs` 一行（bind_id）≠ 一个连接器实例；一个连接器进程 = 一台主机 = N 个绑定实例**。每个绑定实例对应一个 selkies 容器（一个微信号）+ 一份密钥 JSON + 一个监控器子进程 + 一个出站消费者。
+
+自举流程（连接器零业务配置持久化，重建即恢复）：
+
+```
+平台创建绑定（草稿）→ token 明文仅显示一次 → 运营录入连接器本地引导文件
+  引导文件只存最小凭据：[{bind_id, connector_token}]（connector_data/，权限 0600）
+连接器启动 → 逐绑定首拉绑定详情（selkies_endpoint/监控对象/trigger_mode/rate_profile/poll 间隔）
+  → 首次心跳上报 account_name 核对 → 待连接 → 启用
+运行期变更 → 心跳响应下发（targets_updated/停用标记/poll_interval_sec）
+```
+
+- selkies_endpoint 虽属主机拓扑信息，仍放平台配置——平台是唯一事实源，换主机迁移只改平台不改连接器
+- 鉴权沿用逐绑定 token（接口路径已含 bind_id，连接器对每个绑定各带各的 token）；Phase 1 不引入主机级设备凭据，未来单主机挂几十个绑定时再评估对齐 Runtime 设备 token 模式
+- 绑定停用：心跳响应下发停用标记，连接器停对应监控器子进程、保留本地凭据待运营清理（避免自动删除凭据掩盖误操作）；绑定删除（心跳 404）同上
+- 配置漂移核对见 §4.2
 
 ---
 
@@ -107,7 +157,7 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
   "connector_token_hash": "sha256:...",      // 连接器鉴权 token 哈希，创建绑定时生成，明文只显示一次
   "selkies_endpoint": "http://192.168.200.72:3101",
   "monitored_targets": [                      // 监控对象列表（群或单聊）
-    {"target_type": "group", "chat_name": "客户交流群1", "chat_id": null}
+    {"target_type": "group", "chat_name": "客户交流群1", "chat_id": "12345678@chatroom"}
   ],
   "trigger_mode": "mention_or_business",      // mention_only | mention_or_business | all
   "reply_style": "default",                   // 预留，回复风格
@@ -117,7 +167,7 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
 
 要点：
 
-- `chat_id` 初期为空（RPA 侧按会话名定位，聊天库增量后回填稳定 id），回填后以 id 为准、名字仅作展示
+- `chat_id` = 微信会话 username（`xxx@chatroom` / 单聊 wxid），由 contact 库确定性查询（`vals[1]=username`，`vals[11]=nick_name`），创建绑定时即可回填，跨重登录稳定；群名仅作展示
 - 监控对象列表在**平台端维护**（管理后台配置页），连接器启动时拉取、变更经心跳响应下发——连接器不持久业务配置，重建即恢复
 - token 鉴权口径对齐 wecom_kf callback（`_TICKET_DOWNLOAD_PATHS` 白名单思路不适用，这里是常驻 token 不是短期票据）；token 轮换走绑定编辑流程
 
@@ -131,6 +181,7 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
 - 一个绑定 = 一个微信账号（selkies 实例）× 一个数字员工 × N 个监控对象；同租户可建多个绑定（不同账号/不同员工）
 - 同一微信群不可同时出现在两个启用态绑定中（唯一性在创建/启用时校验）
 - 账号/实例核对：连接器心跳上报当前登录账号昵称，与绑定配置不符则绑定进入「配置漂移」告警态，不自动回复
+- 绑定与连接器实例为多对一映射（一台主机一个连接器进程管 N 个绑定），自举与凭据录入见 §3.5
 
 ---
 
@@ -147,10 +198,10 @@ Body:
   "batch_id": "conn-{uuid}",                  // 连接器生成，平台按此幂等
   "messages": [
     {
-      "client_msg_id": "{chat_id}_{msg_rowid}",  // 幂等键：聊天库 rowid，连接器保证稳定
-      "target_id": "group:客户交流群1",           // target_type:id，对应 monitored_targets
+      "client_msg_id": "{chat_id}_{local_id}",   // 幂等键：分表 rowid（local_id），连接器保证稳定；水位去重用 sort_seq
+      "target_id": "group:12345678@chatroom",    // target_type:chat_id，对应 monitored_targets
       "chat_type": "group",                      // group | direct
-      "sender_name": "陆伟",                     // 聊天库 sender；群聊取发言人，单聊取对端
+      "sender_name": "陆伟",                     // 确定性解析：real_sender_id → Name2Id → contact 昵称
       "text": "@小团长 这个多少钱",
       "msg_ts": 1734312000,                      // 聊天库时间戳（秒）
       "at_self": true                            // 连接器解析 @本人（U+2005 特殊空格）结果
@@ -162,6 +213,8 @@ Resp: 202 {"accepted": 3, "duplicates": 0}     // 只 ack，不阻塞等待回�
 
 - 平台侧复用 `channel_message_dedup` + `idempotency.py`：`client_msg_id` 唯一约束，重复批次返回 duplicates
 - 连接器失败重试整批重发，靠幂等键去重；batch 原始报文落 `log/temp/`（tlog 主题 `wechat_rpa入站`）供排查
+- 攒批策略（100+ 群规模）：普通消息攒批 2-5s 或 50 条先到先发；`at_self=true` 消息即时单发不攒批（时延优先）；单批硬上限 100 条、单条 text 截断上限（策略明确写入连接器配置）
+- 水位纪律（借鉴 wecom-cli watch 语义）：监控/上报失败轮保留水位不推进、下轮重试，明确区分「无新消息」与「读不了」（`db_unavailable`）；游标推进与待处理内容保存同事务，禁止「取到 cursor 就视为已处理」
 
 ### 5.2 出站轮询与 ACK
 
@@ -173,7 +226,7 @@ Resp:
   "items": [
     {
       "outbound_id": 42,
-      "target_id": "group:客户交流群1",
+      "target_id": "group:12345678@chatroom",
       "chat_type": "group",
       "kind": "reply",                           // reply（Phase 1 只有此档）
       "reply_to_client_msg_id": "..._107",       // 关联入站消息；主动消息时为 null
@@ -206,6 +259,23 @@ Resp: {"ok": true, "targets_updated": [...], "poll_interval_sec": 60}   // 监�
 ```
 
 心跳间隔 60s，连续 3 次超时 → 绑定进入「连接器离线」告警态（进健康页告警合并，复用 Runner 告警租户级阈值设施）。`wechat_online: false` 持续 → 「账号掉线」告警 + 短信/通知触达租户管理员（复用通知规则双闸门）。
+
+### 5.4 入站轻量收口（100+ 群规模，请求路径目标 <50ms）
+
+inbound POST 的请求路径收窄为 O(批) 操作，**零 DB 写、零 LLM**：
+
+```
+POST /api/channels/wechat_rpa/inbound/{bind_id}
+  → token 鉴权（哈希比对，绑定配置进程内短缓存）
+  → 批量幂等预检（Redis SETNX client_msg_id，TTL 兜底；DB 唯一约束作最终防线）
+  → 整批投递队列（Redis Stream/List，符合多 worker 内存隔离规范）
+  → 202 {"accepted": n}
+```
+
+- 会话/消息/去重落库（`channel_sessions` / `channel_messages` / `channel_message_dedup`）、session 组装、触发判定全部移入队列消费 worker；落库按批 multi-row `INSERT ... ON CONFLICT DO NOTHING`（`channel_dedup` 已有 ON CONFLICT 先例）
+- 背压：队列深度与消费延迟进健康页指标；积压超阈值降级——audit-only 消息延后落库，`at_self=true` 消息永不丢
+- 高频上报日志按 INFO 纪律落 DEBUG（主日志 INFO 保持用户活动信号），批次原始报文走 tlog
+- 不新造渠道专用接单/投递管线：队列仅做入站收口与削峰，消费 worker 走 §6 既有渠道调用链，判定/回答/计费语义不变
 
 ---
 
@@ -259,6 +329,22 @@ session_id 格式：`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`�
 - 草稿确认页面进租户后台（渠道绑定详情页内，Phase 1 可用最简实现：列表 + 确认发送/丢弃）
 - 敏感域关键词表可配置，初版内置：退款、投诉、发票、合同、报价单
 
+### 6.4 规模化调度（100+ 群，每分钟几十条入站）
+
+入站量与出站能力严重不对称（单账号 RPA 串行 3-10s/条，上限约 10-20 条/分钟），调度核心是「少答、准答、不积压」：
+
+| 问题 | 对策 |
+|---|---|
+| 判定调用量（成本中心） | 三级过滤：连接器零成本粗筛（自己发的/纯表情/目标外群）→ 平台 worker 规则粗筛 → LLM 合并判定。同群 30s 合并窗口内多条消息**合并为一次判定调用**（更省且语境更准），预期进 LLM 的量压到 10-20% |
+| 出站串行瓶颈 | 按群收敛：每群只保留「当前待答问题」（新消息覆盖旧草稿），队列深度 = O(群数) 而非 O(消息数)；答的是群的最新状态，不逐条排队 |
+| 过期回答 | 优先级队列（@ 直通 > 业务判定）+ `expire_at` 主动丢弃，过期落库标注 `suppressed_stale`（审计「为什么没回」） |
+| 公平性 | 多群同时待答轮转出队，防热群刷屏挤占发送预算 |
+| 频控计数跨请求 | 单群/账号/突发计数器全部存 Redis（Gunicorn 多 worker 内存隔离规范） |
+| 单热群批量挤压 | 借鉴 wecom-cli P29：多群合并上报/判定时按群上界分配批量预算，防单群吃光批次 |
+| 媒体占位阻塞 | Phase 1 媒体按占位落库，不阻塞该群后续文本消息；Phase 2 实现下载解密后改为「该群从此条起暂缓、保留读点限时重读」模式（借鉴 wecom-cli P62 语音暂缓语义） |
+
+采集侧无 per-group 调度问题：监控器读整库 WAL，一次读出全部群的新页，群数量不改变轮询成本，只影响单轮解析行数；积压时自适应连续读，追平后回到 3s 低频轮询。
+
 ---
 
 ## 7. 会话、消息与计费落库
@@ -291,6 +377,8 @@ session_id 格式：`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`�
 
 熔断状态进心跳上报与绑定详情页；熔断期间入站消息**照常落库**、只暂停回复（恢复后不对积压消息补发，标注 `suppressed_rate_limit`，复用 StatusDeliveryResult 语义）。
 
+频控计数器（单群/账号/突发）跨请求共享存 Redis，键前缀按 cache_usage.md 规范登记并定义主动失效入口；多 worker 部署下禁止进程内计数。
+
 ### 8.2 主动发消息分档（Phase 2/3，架构已预留）
 
 | 档 | 场景 | 风险 | 开放条件 |
@@ -319,6 +407,18 @@ session_id 格式：`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`�
 | 连接器自身 | systemd/compose 自动重启；本地状态 SQLite 保证游标/去重不丢 |
 | selkies 容器异常 | 连接器探测 desktop API 失败 → 心跳上报异常 → 告警；不自动重启 selkies（避免误伤登录态），人工处置 |
 | 恢复后续传 | 掉线期间出站队列 pending 消息过期放弃（expire_at）；入站无从补拉，如实标注离线时段 |
+
+### 9.3 解密链路运维（V1.1 新增）
+
+| 项 | 措施 |
+|---|---|
+| 密钥提取 | 被动扫描首选（零写入、不触发反调试、微信运行中随时可跑、失败安全）；keytrap 兜底（覆盖库未打开场景、微信升级致被动扫描失效时应急）。实现复用 `e2dafbf` linuxmem.ts 或 `passive_scan_poc.py`，两实现互验 |
+| 密钥保管 | 生产环境加密存储 + 受控分发到连接器主机（交接文档 `/tmp/wxbin/` 为验证环境做法，生产禁用）；严禁入库/入代码/进日志；密钥与库文件绑定，跨重启/重登录稳定，仅新库文件需新密钥 |
+| 微信版本 | 判据与偏移钉在 4.1.13.29（此前文档写「4.1.29」为缩写口径）；升级流程 = 被动扫描页 1 判据先试、失败再重定位 keytrap 偏移（`find_tracerpid.py`），纳入升级 SOP |
+| WCDB checkpoint | 时机未摸清；长运行下主库基线可能追不上新分配页，监控器已用 overlay 内页传递归属缓解——50 群规模长跑验证为启用前置（§12 专项） |
+| 重登录分表漂移 | 分表集合会变（实测 25 张 → 5 张），监控器每轮重读 master，群→表映射按轮刷新 |
+| codec_ctx 空闲清除 | Linux 长期行为未观察（Windows 实测分钟级清除）；「解不出」时重试或触发一次 DB 活动，监控器按 `db_unavailable` 语义上报且不推进水位 |
+| 消息渲染 | `local_type` 低 32 位为消息类型、高 32 位为应用消息子类型；引用/链接/文件/卡片/红包/转账取 `title`；系统消息 `<template>` 的 `$名字$` 占位符用 link_list 成员昵称替换；CDATA 剥离；跨消息库按 `sort_seq` 合并、同值按 `local_id` 升序 |
 
 ---
 
@@ -368,6 +468,10 @@ CREATE INDEX IF NOT EXISTS idx_wechat_rpa_outbound_poll
 - [ ] 会话/消息落库（channel_sessions/channel_messages，渠道分离规则）+ 计费（含触发判定落账）
 - [ ] 风控参数表全部生效 + 熔断恢复流程演练
 - [ ] 掉线告警链路（心跳超时 → 健康页告警 → 通知触达）
+- [ ] 密钥链路生产化：被动扫描首选 + keytrap 兜底、密钥加密保管与受控分发、泄漏面核查（不入库/入代码/进日志）
+- [ ] 50 群规模 checkpoint 长跑验证（≥7 天：WAL 代际切换 + 重登录分表漂移 + 水位不回退）
+- [ ] 入站轻量收口：队列削峰/背压演练（积压降级、at_self 永不丢）+ Redis 幂等预检
+- [ ] 合并判定 + 按群收敛出队 + 过期丢弃（`suppressed_stale` 落库）验证
 - [ ] 低置信草稿人工确认闭环（后台确认 → 发送）
 - [ ] wx2 实例收发验证（复盘遗留项）
 - [ ] 容器守护脚本 + 一次真实掉线恢复演练
@@ -378,7 +482,33 @@ CREATE INDEX IF NOT EXISTS idx_wechat_rpa_outbound_poll
 
 ## 13. 开放问题
 
-1. 群聊发言人识别依赖聊天库 sender 字段质量——selkies 聊天库 schema 需在开发首日实测确认（实验阶段截图对照仅做兜底）
-2. `chat_id` 稳定化：聊天库中群会话的稳定主键形态待实测；定位降级链「id → 名字」的粒度
+V1.1 已关闭（解密直读落地）：
+
+1. ~~群聊发言人识别~~ → `real_sender_id` → `Name2Id` → contact 昵称全链路确定性查询，无需截图对照兜底
+2. ~~`chat_id` 稳定化~~ → chatroom username 即稳定主键（分表名 = md5(username)，contact 库可反查），创建绑定时即可回填
+
+现行开放问题：
+
+1. WAL 回放判据互验：my_wechat 实测头部 salt 是下一代预留、跨代帧 HMAC 全过；aid-work-agent chat-export 用「salt 与头部一致 + 最后提交帧前」口径——两边统一后再定监控器与 chat-export 是否共享实现
+2. Linux codec_ctx 长期空闲存活行为未观察（双方都未测），影响被动扫描重跑时机与监控器 `db_unavailable` 告警阈值
 3. 连接器多实例部署形态：单机单容器跑多绑定（多 selkies 实例）还是一绑定一容器——倾向单容器多绑定（配置驱动），开发时定
-4. 桌面 CLI（weixin-cli/Windows）作为传输层 driver 的可能性与 selkies 路线并行评估时机
+4. 桌面 CLI（weixin-cli/Windows）作为传输层 driver 的可能性与 selkies 路线并行评估时机（Linux 解密直读落地后，selkies 路线权重上调）
+
+## 14. 部署形态
+
+| 形态 | 组件位置 | 适用 | 边界 |
+|---|---|---|---|
+| A. 我方主机边缘（默认） | selkies + 连接器在我方服务器，平台 SaaS | 起步/验证 | 现有部署纪律（更新脚本、备份、监控）全适用 |
+| B. 客户主机边缘 | selkies + 连接器在客户自购 Linux 服务器，平台 SaaS | 客户要求微信与解密在自有机器上 | 见下方交付前提 |
+| C. 全私有云 | 平台也下沉客户机房 | 数据完全不出内网需求 | 走既有私有云交付路径（诺度/聊易先例），不在本设计范围 |
+
+B 形态交付前提：
+
+- 宿主机 Linux（微信 Linux 客户端容器）；Windows 宿主需 Linux VM，Phase 1 不支持
+- 网络：单向出站 HTTPS 可达平台域名（代理/白名单），无入站端口——与已交付 Runtime/CLI 设备同一连接模型
+- 密钥与明文解密不出客户主机：密钥提取、消息解密全在客户机器完成，平台只收结构化消息，数据主权口径清晰
+- 资源：每 selkies 实例 ≥2C4G + 磁盘余量（聊天库持续增长）；连接器自身轻量
+- 运维责任写入服务协议（与 §10 决策项 1 合并）：微信升级致解密失效的修复窗口、掉线本人扫码（账号所有者）、密钥文件保护责任、日志留存位置
+- 升级机制：compose pull + 更新脚本，按既有交付脚本纪律（禁 export 环境变量、差异写客户机 .env）
+
+**要说破的点**：部署位置解决的是「谁的主机跑微信和解密」，不改变「消息内容进 SaaS 平台被 LLM 处理」的事实。客户若要求群消息完全不出内网，那是 C 形态（私有云/本地化推理）需求，与连接器部署位置是两个问题——销售口径分清，避免误承诺。
