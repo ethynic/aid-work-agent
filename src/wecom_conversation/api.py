@@ -110,6 +110,9 @@ async def list_local_directory(request: Request, query: str = Query('', max_leng
         conversations = data.get('conversations')
         if not isinstance(conversations, list):
             return _err(409, '本地会话目录结果不完整，请升级企业微信插件', 'DIRECTORY_SCHEMA_INVALID')
+        # 无名会话（对方不在通讯录的单聊、无名群）用户无法辨认，不进选择目录。
+        # 新插件已在本地过滤；这里让已交付的旧插件也不再把「未命名会话」交给页面。
+        conversations = data['conversations'] = [row for row in conversations if row.get('name')]
         known = await asyncio.to_thread(service.conversations_for_locators, tenant_id, user_id,
                                         [row['session'] for row in conversations])
         by_locator = {row['session_locator']: row for row in known}

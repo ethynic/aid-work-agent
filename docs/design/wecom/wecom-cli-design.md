@@ -511,6 +511,8 @@ sequenceDiagram
 
 W30 真机验收修订此前“三工具”范围：新版无 OCR 插件的读→发→读链路在售前客服群连续两次成功，但 Agent 查询错名「孙程」时 `wecom_read_session` 只返回 `TARGET_NOT_FOUND`，拿不到应提示的「孙晨」；查询「沟通」时用 `wecom_read_sessions` 遍历 36 个会话、累计 10 次分页才列出两个不同名称的群。已有 `wecom_session_directory` 的本地 `search` 模式可一次返回精确/包含匹配及错名候选，且不操作 UI。因而把这一既有只读工具加入新任务的模型可见清单，成为第四项；旧任务和旧客户端沿能力协商继续原调用，缺少目录能力只影响名称检索，不阻断原读发工具。页面使用的 `list`、`preview`、`resolve` 保持原语义。
 
+2026-12-22 页面目录 `list` 不再返回取不到名称的会话：驱动在截取页长之前跳过 `name` 为空的行（单聊对方不在 `user_table`、群在 `conversation_table` 无名称），分页按有名行补齐，`next_after` 仍为页尾会话标识；`search`、`preview`、`resolve` 的参数与结果不变。服务端 `/directory` 同时丢弃无名行以覆盖已交付的旧插件。产品行为见[会话运营设计](wecom-conversation-operations-design.md#目录不列出未命名会话2026-12-22)。
+
 Agent 处理用户给出的非稳定名称时先调用目录 `search`：唯一匹配才把返回的完整名称交给读或发送工具；零匹配只提示实际返回的候选并请用户确认；多个不同名称则列出完整名称让用户选，完全同名且无法区分才建议备注或重命名。目录结果不构成发送授权，不能据相似候选自动改目标；目标最终由读/发送工具按当前账号和稳定会话核实。`wecom_chat_search`、`wecom_chat_select` 仍是 Provider 内部入口，不投影给 Agent。目录只读，不触发 Ctrl+F、Enter、OCR 或会话 UI 导航。
 
 旧 0.2.9 插件虽然提供页面目录，但 MCP 参数定义尚不接受 `search`；Runtime 原有 `wecom_session_directory` 能力只证明页面目录可用。新增独立 `wecom_session_directory_search` 能力，由 Runtime 检查插件 MCP schema 确实接受 `search` 和 `type` 后上报；服务端在正常能力查询时仅凭新能力投影第四项。原目录能力、页面路径、旧客户端三项 Agent 工具及既有恢复路径不变。能力查询异常时沿既有可见性回退，旧插件也会在 Runtime 派发前拒绝不支持的 `search`，不会执行 UI 或发送。新 MCP schema、Runtime 和服务端须配套发行验证。

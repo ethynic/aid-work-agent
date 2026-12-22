@@ -3166,6 +3166,10 @@ def cmd_directory(workdir, account, request):
                 named = names.get(cid)
                 name = named.get('name') if isinstance(named, dict) else named
                 matches = named.get('match_names', []) if isinstance(named, dict) else [name]
+                # 无名会话（对方不在 user_table 的单聊、无名群）无法辨认，不进页面目录；
+                # 在截取页长之前跳过，分页仍按有名行补齐。
+                if not name:
+                    continue
                 if cid <= after or query and not any(query.casefold() in value.casefold()
                                                      for value in matches if isinstance(value, str)):
                     continue

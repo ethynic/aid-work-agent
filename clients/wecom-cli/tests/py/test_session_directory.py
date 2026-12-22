@@ -36,6 +36,31 @@ class SessionDirectoryTest(unittest.TestCase):
         self.assertEqual(len([row for row in rows if row['name'] == 'Alex' and row['same_name']]), 2)
         self.assertEqual(len([row for row in rows if row['name'] == 'Team' and row['same_name']]), 2)
 
+    def test_unnamed_targets_are_not_listed_and_pages_stay_full(self):
+        """对方不在 user_table 的单聊与无名群无法辨认，不进目录；分页按有名行补齐。"""
+        conn = sqlite3.connect(os.path.join(self.fx.dir, 'session.db.dec.db'))
+        try:
+            conn.executemany('INSERT INTO conversation_table(conversation_id,name) VALUES (?,?)',
+                             [(f'S:{SELF}_{900 + i}', 'old title') for i in range(5)]
+                             + [('R:nameless', ''), ('R:nameless-null', None)])
+            conn.commit()
+        finally:
+            conn.close()
+        pages = []
+        after = ''
+        while True:
+            page = self.directory(mode='list', query='', after=after, limit=3)
+            self.assertTrue(page['ok'], page)
+            pages.append(page['conversations'])
+            if not page['next_after']:
+                break
+            after = page['next_after']
+        rows = [row for page in pages for row in page]
+        self.assertEqual([row['conversation_id'] for row in rows if not row['name']], [])
+        self.assertEqual([len(page) for page in pages], [3, 1])
+        self.assertEqual({row['conversation_id'] for row in rows},
+                         {CONV_S, CONV_R1, self.empty_person, self.empty_group})
+
     def test_search_resolves_user_without_conversation_before_any_ui_navigation(self):
         person = self.directory(mode='search', query='Alex', type='contact', limit=20)
         self.assertTrue(person['ok'], person)

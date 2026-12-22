@@ -296,7 +296,7 @@
           </div>
           <div v-if="formSessions.size" class="flex flex-wrap gap-2">
             <span v-for="session in [...formSessions]" :key="session" class="inline-flex items-center gap-1 rounded-lg border border-default px-2 py-1 text-xs text-default">
-              {{ directoryName(session) || shortSession(session) }}
+              {{ formSessionName(session) }}
             </span>
           </div>
           <p v-else class="text-xs text-muted m-0">{{ $t('wecom.proxy.form.noSessions') }}</p>
@@ -1043,6 +1043,11 @@ function directoryName(session: string): string {
 }
 function targetName(item: Pick<WecomProxyTarget, 'session' | 'conversation_name'>): string {
   return item.conversation_name || directoryName(item.session) || t('wecom.common.unnamedSession')
+}
+/** 表单已选会话标签：编辑时先用任务详情保存的会话名，其次目录名，都没有才显示稳定标识。 */
+function formSessionName(session: string): string {
+  const saved = editingTask.value?.targets?.find(item => item.session === session)?.conversation_name
+  return saved || directoryName(session) || shortSession(session)
 }
 function openPicker() {
   pickerOpen.value = true

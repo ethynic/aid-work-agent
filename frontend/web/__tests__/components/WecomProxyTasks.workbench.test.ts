@@ -556,7 +556,7 @@ describe('企微代理任务页', () => {
     await flushPromises()
     const dialog = dialogs()[0]!
     expect((dialog.querySelector('input[aria-label="任务标题"]') as HTMLInputElement).value).toBe('售前群代理')
-    // 已选会话以稳定标识展示（目录名需在目录加载后回填）
+    // 未保存名称的会话仍以稳定标识展示
     expect(dialog.textContent).toContain('ws1.acc.')
     expect(dialog.textContent).toContain('读取当前最新消息水位')
 
@@ -570,6 +570,23 @@ describe('企微代理任务页', () => {
     expect('add_sessions' in call).toBe(false)
     expect('remove_sessions' in call).toBe(false)
     expect((dialog.querySelector('select[aria-label="选择智能体"]') as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('停止后编辑的已选会话显示任务保存的会话名，未保存名称时才退回稳定标识', async () => {
+    proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [
+      { id: 1, task_id: 7, session: 'ws1.eyJhIjp7ImNvbnZlcnNhdGlvbl9pZCI6IlI6YSJ9fQ', conversation_name: '售后一群',
+        status: 'active', wb1_cursor: 'wb1.x', baseline_origin: 'initial', processed_position: 1,
+        latest_seen_msg_id: 1, halted_reason: null },
+      { id: 2, task_id: 7, session: 'ws1.eyJhIjp7ImNvbnZlcnNhdGlvbl9pZCI6IlI6YiJ9fQ', conversation_name: null,
+        status: 'halted', wb1_cursor: 'wb1.x', baseline_origin: 'initial', processed_position: 1,
+        latest_seen_msg_id: 1, halted_reason: null },
+    ], batches: [] } })
+    await mountPage()
+    await wrapper!.findAll('tbody tr')[0]!.findAll('button').find(button => button.text() === '编辑')!.trigger('click')
+    await flushPromises()
+    const tags = [...dialogs()[0]!.querySelectorAll('span.rounded-lg.border')].map(tag => tag.textContent!.trim())
+    expect(tags).toEqual(['售后一群', 'ws1.eyJh…YiJ9fQ'])
+    expect(conversationApi.listDirectory).not.toHaveBeenCalled()
   })
 
   it('列表保留最近检查和回答积分，智能体只显示所选实例的名称', async () => {

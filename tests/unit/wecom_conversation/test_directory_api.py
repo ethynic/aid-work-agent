@@ -35,6 +35,32 @@ async def test_old_selected_device_without_directory_capability_does_not_enqueue
 
 
 @pytest.mark.asyncio
+async def test_directory_list_hides_unnamed_rows_and_keeps_device_cursor():
+    """旧插件仍会返回无名行；服务端不把「未命名会话」交给页面，游标仍沿设备原值续页。"""
+    calls = []
+
+    async def directory(tool, tenant, user, device, arguments):
+        calls.append(arguments)
+        return {'schema_version': 1, 'self_user_id': 'account-1', 'source_generation': 'generation-1',
+                'conversations': [{'session': 'ws1.named', 'name': '售后群', 'kind': 'group',
+                                   'peer_platform': 'unknown'},
+                                  {'session': 'ws1.unnamed', 'name': None, 'kind': 'private',
+                                   'peer_platform': 'unknown'}],
+                'next_cursor': 'wdir1.next'}, None
+
+    with patch.object(api, '_current_user_and_tenant', return_value=('tenant-1', 'user-1')), \
+         patch.object(api, '_directory_device', return_value=(object(), {'id': 'device-1'}, None)), \
+         patch.object(api, '_directory_call', directory), \
+         patch.object(api.service, 'conversations_for_locators', return_value=[]) as known, \
+         patch.object(api, '_ok', lambda value: value):
+        result = await api.list_local_directory(Request(), query='', cursor=None, limit=30)
+    assert calls == [{'mode': 'list', 'query': '', 'limit': 30}]
+    assert result['conversations'] == [{'session': 'ws1.named', 'name': '售后群', 'kind': 'group',
+                                        'peer_platform': 'unknown', 'added': False}]
+    assert result['next_cursor'] == 'wdir1.next' and result['device_id'] == 'device-1'
+
+
+@pytest.mark.asyncio
 async def test_add_many_uses_bounded_resolution_but_one_atomic_write():
     calls = []
     writes = []
