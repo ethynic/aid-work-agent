@@ -176,12 +176,20 @@ async def test_run_reports_session_abort_as_business_failure(monkeypatch, tmp_pa
             pass
 
         async def enrich_many(self, names):
+            # 与真实 enrich_many 一致：会话错误中止时当前协会是 partial 行，
+            # 其后未开始的协会都是 aborted 占位行
             return AssociationBatchResult([
                 AssociationEnrichmentRow(
                     association_name=names[0],
                     processing_status="partial",
-                )
-            ], aborted=True, abort_error_code="PLUGIN_CLOSE_TIMEOUT")
+                ),
+                AssociationEnrichmentRow(
+                    association_name=names[1],
+                    processing_status="aborted",
+                    errors=["aborted:PLUGIN_CLOSE_TIMEOUT"],
+                ),
+            ], aborted=True, abort_error_code="PLUGIN_CLOSE_TIMEOUT",
+                abort_reason="session_error")
 
     monkeypatch.setattr(providers, "ProjectAssociationProviders", FakeProviders)
     monkeypatch.setattr(cli, "AssociationBatchEnricher", AbortedEnricher)
@@ -200,8 +208,9 @@ async def test_run_reports_session_abort_as_business_failure(monkeypatch, tmp_pa
     assert result["ok"] is False
     assert result["business_status"] == "failed"
     assert result["association_count"] == 2
+    # 实际尝试过的只有协会一；协会二是未开始的 aborted 占位行
     assert result["processed_count"] == 1
-    assert result["aborted_count"] == 2
+    assert result["aborted_count"] == 1
     assert result["abort_error_code"] == "PLUGIN_CLOSE_TIMEOUT"
 
 
@@ -235,6 +244,8 @@ async def test_run_reports_explicit_abort_even_when_no_rows_are_missing(
 
         async def enrich_many(self, requested_names):
             assert requested_names == names
+            # 中止发生在最后一家：所有协会都被尝试过（当前行 partial），
+            # 没有未开始的 aborted 占位行，与真实 enrich_many 一致
             return AssociationBatchResult(
                 [
                     AssociationEnrichmentRow(
@@ -245,6 +256,7 @@ async def test_run_reports_explicit_abort_even_when_no_rows_are_missing(
                 ],
                 aborted=True,
                 abort_error_code="SESSION_CLEANUP_FAILED",
+                abort_reason="session_error",
             )
 
     monkeypatch.setattr(providers, "ProjectAssociationProviders", FakeProviders)
@@ -257,5 +269,64 @@ async def test_run_reports_explicit_abort_even_when_no_rows_are_missing(
     assert result["ok"] is False
     assert result["business_status"] == "failed"
     assert result["processed_count"] == row_count
-    assert result["aborted_count"] == 1
+    assert result["aborted_count"] == 0
     assert result["abort_error_code"] == "SESSION_CLEANUP_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_run_reports_credit_guard_abort_with_placeholder_rows(
+    monkeypatch, tmp_path
+):
+    """余额不足中止：当前及其后协会都是 aborted 占位行（与真实 enrich_many
+    一致），实际尝试过的协会数为 0。"""
+    cli = _load_cli()
+    import src.services.association_enrichment_providers as providers
+    from src.services.association_batch_enrichment import (
+        AssociationBatchResult,
+        AssociationEnrichmentRow,
+    )
+
+    class FakeProviders:
+        def __init__(self, **_kwargs):
+            self.resolve_official_site = None
+            self.collect_official_profile = None
+            self.fallback_profile = None
+            self.wechat_mobile = None
+            self.wechat_search_leader_name = None
+            self.search_profile = None
+
+    class CreditGuardAbortedEnricher:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def enrich_many(self, requested_names):
+            return AssociationBatchResult(
+                [
+                    AssociationEnrichmentRow(
+                        association_name=name,
+                        processing_status="aborted",
+                        errors=[
+                            "credit_guard:NO_CREDIT" if index == 0
+                            else "aborted:NO_CREDIT"
+                        ],
+                    )
+                    for index, name in enumerate(requested_names)
+                ],
+                aborted=True,
+                abort_error_code="NO_CREDIT",
+                abort_reason="credit_guard",
+            )
+
+    monkeypatch.setattr(providers, "ProjectAssociationProviders", FakeProviders)
+    monkeypatch.setattr(cli, "AssociationBatchEnricher", CreditGuardAbortedEnricher)
+    result = await cli.run(argparse.Namespace(
+        association=["协会一\n协会二"], input=None,
+        output=str(tmp_path / "credit-aborted.xlsx"), dry_run=False,
+    ))
+
+    assert result["ok"] is False
+    assert result["business_status"] == "failed"
+    assert result["association_count"] == 2
+    assert result["processed_count"] == 0
+    assert result["aborted_count"] == 2
+    assert result["abort_error_code"] == "NO_CREDIT"

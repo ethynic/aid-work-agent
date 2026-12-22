@@ -961,7 +961,7 @@ class ClientUsageLogDB:
         """平台管理员视角的消耗/日志列表（按 created_at DESC）。
 
         同表覆盖两类行：LLM 计费行（stage=llm/purpose, credit_cost>0）+
-        客户端遥测/日志行（stage=run_*/wenxin_browser/..., credit_cost=0）。
+        客户端遥测/日志行（stage=run_* 等遥测 stage, credit_cost=0）。
         """
         where_clauses: list[str] = []
         params: list[Any] = []

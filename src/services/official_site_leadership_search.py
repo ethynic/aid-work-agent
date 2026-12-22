@@ -6,41 +6,43 @@
 内容出现领导标记（秘书长/秘书处/领导班子/理事长…）即收录为领导页，
 交给上层 _extract_leadership 提取姓名。
 
-与确定性采集的分工：collect_official_pages_with_playwright（词表驱动）
-先跑；只有官网侧没拿到秘书长姓名时才启动本搜索（纠正文心的错值）。
+与官网采集的分工：collect_official_pages_with_playwright（目标导向，
+LLM 选页 + 必要时定向搜索一次）先跑；只有官网侧没拿到秘书长姓名时才
+启动本搜索（纠正第 1 步联网搜索的错值）。领导页判定函数
+（looks_like_leadership_page 等）定义在 official_site_browser_collector，
+本模块导入同名绑定共用。
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from time import monotonic
 from typing import Callable
 
+from src.services.association_browser_endpoint import CDP_URL
+from src.services.association_billing_stage import (
+    OFFICIAL_LEADERSHIP_SEARCH,
+)
 from src.services.association_profile_extractor import (
     VerifiedOfficialPage,
-    _parse_json_object,
 )
 from src.services.official_site_browser_collector import (
     BrowserNavigationDriver,
     BrowserPageState,
+    LEADERSHIP_STRONG_MARKERS,
+    LEADERSHIP_WEAK_MARKERS,
+    MIN_LEADERSHIP_CONTENT_CHARS,
     UNSAFE_NAVIGATION_ACTION_TERMS,
     _guard_main_frame_navigation,
+    _llm_pick,
+    _secretary_binding_count,
+    _target_business_priority,
+    looks_like_leadership_page,
+    resolve_entry_target,
 )
 from src.services.official_site_page_collector import _normalized_same_domain_url
 
-
-# 判定「这一页是领导页」的强标记。会长/负责人/理事/理事长/秘书处单独出现
-# 太常见（首页新闻标题「理事长出席…」、页脚「秘书处联系方式」都曾把普通页
-# 误判成领导页并占满收录名额，真机教训），只作为弱标记。
-LEADERSHIP_STRONG_MARKERS = (
-    "秘书长",
-    "领导班子",
-    "驻会",
-    "现任领导",
-)
-LEADERSHIP_WEAK_MARKERS = ("会长", "负责人", "理事", "理事长", "秘书处")
 
 MAX_DEPTH = 4                # 最多点 4 层（入口→关于→概况→现任领导）
 # 全程最多点击次数。真机教训（焊接协会）：「关于协会」悬浮菜单里 发展历程
@@ -61,55 +63,6 @@ def _strong_marker_count(content: str) -> int:
     if not content:
         return 0
     return sum(marker in content for marker in LEADERSHIP_STRONG_MARKERS)
-
-
-# 秘书长-姓名绑定模式：名单页的标志性表述（「秘书长为李连胜」「秘书长：王建琪」，
-# 以及职务行+姓名行分离的「秘书长\n孙建林（兼）」，真机：冶金教育学会）。
-# 新闻标题只出现「秘书长工作会议」这类无绑定用法（真机：焊接协会首页新闻
-# 秘书长×3 把真名单页挤到榜尾），绑定计数是比裸词计数锐利得多的排序信号。
-_SECRETARY_BINDING_PATTERNS = (
-    re.compile(r"秘书长[为：:]\s*[一-龥·]{2,4}"),
-    re.compile(r"秘书长[ \t]*\n+[ \t]*[一-龥·（(][一-龥·()（）]{1,7}"),
-)
-
-
-def _secretary_binding_count(content: str) -> int:
-    if not content:
-        return 0
-    return sum(len(pattern.findall(content)) for pattern in _SECRETARY_BINDING_PATTERNS)
-
-
-# 名单页内容长度门槛：侧栏/导航文字本身就含「现任领导」等强标记，纯导航壳
-# 页面（真机：人口学会关于页壳 235 字）会误判；真实名单页正文都较长。
-MIN_LEADERSHIP_CONTENT_CHARS = 300
-
-
-def looks_like_leadership_page(content: str) -> bool:
-    """内容含强领导标记（秘书长/秘书处/领导班子/驻会/现任领导）即视为领导页。
-
-    弱标记需 ≥2 个不同标记同时出现；子串重叠的标记去重计数（「理事」是
-    「理事长」的子串，理事长单独出现不能算 2 个弱命中——真机教训：首页
-    新闻标题「理事长出席…」曾把首页误判成领导页）。
-    导航壳页面（正文 < 300 字，标记只来自侧栏菜单文字）不算。
-    """
-    if not content or len(content.strip()) < MIN_LEADERSHIP_CONTENT_CHARS:
-        return False
-    if any(marker in content for marker in LEADERSHIP_STRONG_MARKERS):
-        return True
-    matched_weak = [
-        marker
-        for marker in LEADERSHIP_WEAK_MARKERS
-        if marker in content
-    ]
-    # 剔除作为其他已命中标记子串的标记
-    distinct = [
-        marker
-        for marker in matched_weak
-        if not any(
-            marker != other and marker in other for other in matched_weak
-        )
-    ]
-    return len(distinct) >= 2
 
 
 def _is_safe_target(text: str) -> bool:
@@ -194,36 +147,14 @@ async def _llm_pick_navigation(
             ),
         },
     ]
-    try:
-        # max_tokens 必须给足：deepseek-v4-pro 带思考链，300 上限会被思考
-        # 烧穿导致 content 为空（真机：60 目标列表时 300/800 都打满、空输出），
-        # 逐层导航静默退化到词表兜底。按实际生成量计费，上限只是保险丝。
-        response = await gateway.chat(
-            messages=messages,
-            temperature=0,
-            max_tokens=4000,
-            enable_thinking=False,  # 导航选航小任务关思考（真机 95s→1.2s，防烧穿 max_tokens）
+    # LLM 调用与 {"click":[...]} 解析复用官网采集的 _llm_pick（异常返回 []）；
+    # 这里按可能性截断到 3 个
+    return (
+        await _llm_pick(
+            gateway, messages, len(targets),
+            stage=OFFICIAL_LEADERSHIP_SEARCH,
         )
-        content = response.get("content") if isinstance(response, dict) else None
-        if not isinstance(content, str):
-            return []
-        parsed = _parse_json_object(content)
-        picks = parsed.get("click") if isinstance(parsed, dict) else None
-        if not isinstance(picks, list):
-            return []
-        valid = []
-        for pick in picks:
-            if isinstance(pick, bool):
-                continue
-            try:
-                index = int(pick)
-            except (TypeError, ValueError):
-                continue
-            if 0 <= index < len(targets) and index not in valid:
-                valid.append(index)
-        return valid[:3]
-    except Exception:
-        return []
+    )[:3]
 
 
 async def search_leadership_pages_with_driver(
@@ -237,6 +168,7 @@ async def search_leadership_pages_with_driver(
     max_total_clicks: int = MAX_TOTAL_CLICKS,
     deadline_seconds: float = SEARCH_DEADLINE_SECONDS,
     audit_callback: Callable[..., None] | None = None,
+    entry_adopted_callback: Callable[[str, str], None] | None = None,
 ) -> list[VerifiedOfficialPage]:
     """从官网入口逐层点击寻找领导页，返回内容含领导标记的页面列表。"""
     if max_depth < 1 or max_total_clicks < 1 or deadline_seconds < 1:
@@ -254,6 +186,30 @@ async def search_leadership_pages_with_driver(
     entry_state = await asyncio.wait_for(
         driver.open(entry_url), timeout=max(0.001, deadline - monotonic())
     )
+    # 官网旧域名整站 302 到新域名时采纳新域名继续搜索（与官网采集同规则，
+    # 见 resolve_entry_target）；不可采纳时保持原行为（try_include 自然
+    # 返回 False），不新增抛错。
+    resolved_target = resolve_entry_target(
+        entry_url,
+        verified_domain,
+        entry_state.url,
+        entry_state.title,
+        entry_state.content,
+        association_name,
+    )
+    if resolved_target is not None:
+        adopted_entry, adopted_domain = resolved_target
+        if adopted_domain != verified_domain:
+            audit(
+                stage="领导页搜索",
+                kind="web_redirect",
+                summary="官网入口跳转到新域名",
+                detail={"from": entry_url, "url": adopted_entry},
+            )
+            if entry_adopted_callback is not None:
+                entry_adopted_callback(adopted_entry, adopted_domain)
+        entry_url = adopted_entry
+        verified_domain = adopted_domain
     # 入口页本身就是领导页（小型官网首页直接挂领导班子）
     found: list[VerifiedOfficialPage] = []
     visited = {entry_state.fingerprint}
@@ -391,10 +347,6 @@ async def search_leadership_pages_with_driver(
             # LLM 空选（长尾词表外/输出异常）时，用确定性词表权重兜底：
             # 取优先级最高的前 2 个导航目标，保证「关于我们→学会概况→现任领导」
             # 这类词表可命中的路径不因 LLM 抖动而中断。
-            from src.services.official_site_browser_collector import (
-                _target_business_priority,
-            )
-
             ranked = sorted(
                 range(len(targets)),
                 key=lambda i: _target_business_priority(targets[i]),
@@ -504,21 +456,29 @@ async def search_leadership_pages_with_playwright(
     navigation_timeout_ms: int = 10_000,
     audit_callback: Callable[..., None] | None = None,
 ) -> list[VerifiedOfficialPage]:
-    """Playwright 实现：复用常驻 CDP 浏览器(9222)，跨域导航由 route guard 拦截。"""
+    """Playwright 实现：复用常驻 CDP 浏览器(9333)，跨域导航由 route guard 拦截。"""
     from playwright.async_api import async_playwright
 
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.connect_over_cdp("http://localhost:9222")
+        browser = await playwright.chromium.connect_over_cdp(CDP_URL)
         try:
             page = await browser.new_page()
+
+            # guard 的信任域可更新：官网入口整站 302 到新域名被采纳后，放行
+            # 新域名上的导航（第三个域名的跨域导航仍然拦截）。
+            trusted = {"entry_url": entry_url, "verified_domain": verified_domain}
 
             async def guard_navigation(route):
                 await _guard_main_frame_navigation(
                     route,
                     route.request,
-                    entry_url=entry_url,
-                    verified_domain=verified_domain,
+                    entry_url=trusted["entry_url"],
+                    verified_domain=trusted["verified_domain"],
                 )
+
+            def adopt_entry(adopted_url: str, adopted_domain: str) -> None:
+                trusted["entry_url"] = adopted_url
+                trusted["verified_domain"] = adopted_domain
 
             await page.context.route("**/*", guard_navigation)
             from src.services.official_site_browser_collector import (
@@ -535,6 +495,7 @@ async def search_leadership_pages_with_playwright(
                 gateway,
                 association_name=association_name,
                 audit_callback=audit_callback,
+                entry_adopted_callback=adopt_entry,
             )
         finally:
             await browser.close()

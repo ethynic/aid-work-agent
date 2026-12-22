@@ -2,6 +2,7 @@
 ProxyLLMGateway —— 客户端 CLI 的 LLM 网关适配器。
 
 将 llm_gateway.chat() 调用代理到服务端 /api/client/v1/llm/chat，
+web_search() 代理到服务端 /api/client/v1/web-search，
 服务端集中计费（×10 系数扣减租户余额）。
 
 设计文档：docs/tools/association-client-design.md §3.3
@@ -28,6 +29,18 @@ class UnauthorizedError(Exception):
     """access_token 无效或绑定已禁用。"""
 
 
+class WebSearchError(Exception):
+    """联网搜索不可用（服务端未升级/搜索 provider 报错/连接失败），调用方可降级。"""
+
+    def __init__(
+        self,
+        message: str = "联网搜索不可用",
+        code: str = "WEB_SEARCH_UNAVAILABLE",
+    ):
+        super().__init__(message)
+        self.code = code
+
+
 class ProxyLLMGateway:
     """
     LLM Gateway 适配器：接口与 src.llm.gateway.LLMGateway 一致（chat/get_model_name/get_provider_name），
@@ -37,6 +50,10 @@ class ProxyLLMGateway:
         gateway = ProxyLLMGateway(server_url, access_token)
         providers = ProjectAssociationProviders(repository_root=ROOT, gateway=gateway)
     """
+
+    # 标记本网关的 chat 接受 purpose（即台账里的 stage）；
+    # src/services/association_billing_stage.billing_chat_kwargs 据此决定是否传。
+    accepts_billing_purpose = True
 
     def __init__(
         self,
@@ -82,7 +99,8 @@ class ProxyLLMGateway:
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            # purpose 默认 "unknown" 无意义：退回到 reporter 同步过来的当前 stage；
+            # purpose 默认 "unknown" 无意义：调用点未显式给 purpose 时退回
+            # current_stage，再退回 "llm"（协会流程的调用点现在都显式传）；
             # 同时带上 current_association，让后台「积分明细/任务摘要」能显示协会名
             "purpose": purpose if purpose and purpose != "unknown" else (self.current_stage or "llm"),
             "association": self.current_association or "",
@@ -125,6 +143,83 @@ class ProxyLLMGateway:
             "usage": data.get("usage", {}),
             "model": data.get("model"),
             "provider": data.get("provider"),
+        }
+
+    async def web_search(
+        self,
+        query: str,
+        *,
+        association: Optional[str] = None,
+        max_results: Optional[int] = None,
+        include_domains: Optional[list[str]] = None,
+        search_depth: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """联网搜索（服务端 POST /api/client/v1/web-search，每次固定计费）。
+
+        payload 只带非 None 的可选字段；association 不传时用 current_association。
+
+        Returns:
+            {"results": [{title, url, content, score, source}], "provider": str, "count": int}，
+            billing 记入 self.last_billing。
+        Raises:
+            NoCreditError: 余额不足（402）
+            UnauthorizedError: 令牌无效（401）
+            WebSearchError: 服务端未升级（404）、搜索 provider 报错（5xx）
+                或连接失败/超时（code=WEB_SEARCH_UNAVAILABLE）
+        """
+        resolved_association = (
+            association if association is not None else self.current_association
+        )
+        payload: dict[str, Any] = {"query": query}
+        if resolved_association:
+            payload["association"] = resolved_association
+        if max_results is not None:
+            payload["max_results"] = max_results
+        if include_domains is not None:
+            payload["include_domains"] = include_domains
+        if search_depth is not None:
+            payload["search_depth"] = search_depth
+
+        try:
+            resp = self._client.post(
+                f"{self.server_url}/api/client/v1/web-search",
+                json=payload,
+                headers=self._headers(),
+            )
+        except httpx.HTTPError as exc:
+            raise WebSearchError(
+                f"联网搜索请求失败（{self.server_url}）: {exc}",
+                code="WEB_SEARCH_UNAVAILABLE",
+            ) from exc
+
+        if resp.status_code == 402:
+            data = {}
+            try:
+                data = resp.json()
+            except Exception:
+                pass
+            raise NoCreditError(
+                data.get("detail", "积分余额不足，请充值"),
+                balance_after=None,
+            )
+        if resp.status_code == 401:
+            raise UnauthorizedError("access_token 无效或客户端绑定已禁用")
+        if not (200 <= resp.status_code < 300):
+            # 旧服务端没有该路由 → 404；搜索 provider 报错 → 502
+            raise WebSearchError(
+                f"联网搜索失败（HTTP {resp.status_code}）",
+                code=f"WEB_SEARCH_HTTP_{resp.status_code}",
+            )
+
+        data = resp.json()
+
+        # 记录 billing 信息（供进度上报读取，过程中不输出到 stdout）
+        self.last_billing = data.get("billing")
+
+        return {
+            "results": data.get("results", []),
+            "provider": data.get("provider"),
+            "count": data.get("count"),
         }
 
     def get_model_name(self) -> str:

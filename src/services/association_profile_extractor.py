@@ -18,6 +18,11 @@ from pydantic import (
     model_validator,
 )
 
+from src.services.association_billing_stage import (
+    OFFICIAL_PROFILE_EXTRACT,
+    billing_chat_kwargs,
+)
+
 PROFILE_FIELDS = (
     "supervising_unit",
     "organization_level",
@@ -381,6 +386,12 @@ def _build_prompt(pages: list[VerifiedOfficialPage]) -> str:
         "或包含该负责人的联系人组的带区号固定电话（如 010-12345678，可带分机），"
         "照抄网页原文写法。不要填写传真号码、400/800 等热线、没有区号的号码，"
         "也不要把未指明归属的协会总机或协会电话填给负责人；都不符合时填 null。"
+        "三个负责人姓名字段（secretary_general_name、member_director_name、"
+        "office_director_name）只填现任：理事会/组织机构/现任领导等名单页列出的"
+        "任职就是现任（职务与姓名之间夹「（以姓氏笔画为序）」等说明也算同一处任职；"
+        "「历届理事会/历任领导」这类名单页展示的是届次最高的一届，同样算现任）；"
+        "「发展历程/大事记」里的换届记录，只有名单页没有给出同一届或更新一届的任职时，"
+        "才把最新一条当作现任；两边的人不同又无法比较届次或时间时，以名单页为准。"
         f"\n字段：{fields}\n\nUNTRUSTED_PAGE_DATA_JSON:\n{page_data}"
     )
 
@@ -427,6 +438,7 @@ async def extract_association_profile(
             temperature=0,
             max_tokens=4000,
             enable_thinking=False,  # 官网事实提取小任务关思考（真机教训：思考烧穿 max_tokens）
+            **billing_chat_kwargs(gateway, OFFICIAL_PROFILE_EXTRACT),
         )
         if not isinstance(response, dict) or not isinstance(response.get("content"), str):
             raise ValueError("invalid gateway response")

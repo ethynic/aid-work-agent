@@ -10,7 +10,7 @@
 
 将现有的「协会信息收集」能力从服务端内部工具，改造成一个 **可交付给客户电脑独立运行的产品**：
 - **Electron 客户端**：用户输入协会名、查看进度/日志/结果/积分消耗的 GUI 入口
-- **本地命令行工具（PyInstaller exe）**：承载完整 5 步业务逻辑（文心联网采集基础信息→采集官网→微信搜一搜搜领导姓名→微信RPA取证手机号），LLM/OCR 能力通过 HTTP 调用服务端代理（服务端计费）
+- **本地命令行工具（PyInstaller exe）**：承载完整 5 步业务逻辑（联网搜索基础信息与官网→按目标采集官网→微信搜一搜搜领导姓名→微信RPA取证手机号），LLM/OCR 能力通过 HTTP 调用服务端代理（服务端计费）
 - **服务端（aid-work-agent）**：LLM 代理网关 + 积分计费 + 激活鉴权 + 日志接收
 
 客户端与客户租户绑定，消耗的积分按 **10 倍系数** 计入该租户的通用积分池。
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS client_usage_logs (
     session_id TEXT,                                 -- 客户端会话ID（一次协会收集任务）
     association_name TEXT,                           -- 协会名
     role TEXT,                                       -- 角色（秘书长/会员部主任/办公室主任，微信RPA用）
-    stage TEXT,                                      -- 流水线阶段（search_profile/official_site/official_profile/wechat_search_leader/wechat_mobile/judge/ocr）
+    stage TEXT,                                      -- 流水线阶段（search_profile/official_site/official_profile/wechat_search_leader/wechat_mobile/judge/ocr；协会信息收集客户端 2026-12-22 起写 §3.3 计费段名称表的可读名称，旧代码名在读取端对照）
     status TEXT,                                     -- 结果状态（success/failed/not_found/inconclusive/aborted）
     model TEXT,                                      -- 使用的模型
     provider TEXT,                                   -- 提供商
@@ -352,11 +352,53 @@ Content-Type: multipart/form-data
 
 > **注意**：OCR 走 PaddleOCR 云端 API，成本由服务端承担，不对客户端收费（credit_cost=0）。但调用次数记录在 `client_usage_logs` 供统计。
 
-#### 2.2.5 WebSearch 代理端点（⚠️ 已废弃，见 §3.5）
+#### 2.2.5 联网搜索端点 `POST /api/client/v1/web-search`（2026-12-22 新增）
 
-> **2026-08-06**：Qwen `enable_search` 实验失败、Tavily 已移除。协会收集不再依赖任何独立搜索服务——所有信息获取走 DeepSeek 普通对话。此端点**无需实现**。
+替代原先的文心一言网页采集（文心网页隔一段时间要求登录，采集不稳定）。搜索由服务端 `src/services/web_search/` 完成，provider 固定为 DeepSeek 独立 Search API，不调用模型。**每次调用固定扣 0.2 积分**，与结果条数无关；provider 报错（超时、鉴权失败、未配置密钥）不扣费。
 
-~~POST /api/client/v1/websearch~~ — 已废弃。
+> 2026-08-06 曾废弃过同名设想（`/websearch`，当时 Tavily 已移除）；本端点是基于 DeepSeek Search 的新实现，与那次废弃无关。
+
+**请求**：
+
+```json
+{
+  "query": "中国钢铁工业协会 官网",
+  "association": "中国钢铁工业协会",
+  "max_results": 8,
+  "include_domains": ["chinaisa.org.cn"],
+  "search_depth": "basic"
+}
+```
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `query` | 是 | 1–100 字符；DeepSeek 连同域名条件合计不超过 128 字符 |
+| `association` | 否 | 写入消耗明细的协会名 |
+| `max_results` | 否 | 1–10，默认 8 |
+| `include_domains` | 否 | 最多 3 个域名（不含协议、端口、路径），只返回这些域名及其子域名下的结果 |
+| `search_depth` | 否 | `basic`（默认，标题与摘要）/ `advanced`（带正文） |
+
+**处理逻辑**：
+1. `_require_binding` 校验令牌，得到 binding 与 tenant
+2. 余额检查：`credit_balance <= 0` 返回 `402 NO_CREDIT`
+3. `create_provider(settings.client.web_search_provider, settings)` 创建 provider，调用一次 `search()`；不自动切换 provider
+4. 成功：`ClientUsageLogDB.record_llm_usage(credit_cost_override=settings.client.web_search_credit_cost, stage=…, model="web_search")`，台账写入与余额扣减同事务；stage 按是否带 `include_domains` 记「协会信息收集·联网搜索协会官网」/「协会信息收集·官网内搜索领导页」（见 §3.3 计费段名称表）
+
+**响应（200）**：
+
+```json
+{
+  "query": "中国钢铁工业协会 官网",
+  "provider": "deepseek",
+  "results": [{"title": "…", "url": "https://…", "content": "…", "score": 2.5, "source": "站点名"}],
+  "count": 8,
+  "billing": {"raw_credit_cost": 0.2, "credit_cost": 0.2, "balance_after": 99.8}
+}
+```
+
+`results` 每项固定五个字段：`title`、`url`、`content`、`score`、`source`（站点名，是判断“哪条才是协会自己的官网”的主要依据；provider 未给出时为空串）。搜索成功但没有结果（`results` 为空）同样扣费。错误码：`400 SEARCH_REQUEST_INVALID`、`401 UNAUTHORIZED`、`402 NO_CREDIT`、`502 SEARCH_PROVIDER_ERROR`（不扣费）。
+
+**兼容**：旧客户端不调用本端点。新客户端连到尚未升级的服务端（404）时，第 1 步退回不联网直出，第 2 步不做定向搜索，其余步骤照常。
 
 #### 2.2.6 日志上报端点
 
@@ -798,9 +840,12 @@ class ProjectAssociationProviders:
 async def _strict_json_chat(messages, *, max_tokens) -> dict:
     response = await llm_gateway.chat(...)  # 硬编码
 
-# 改造后（实例方法，用注入的 gateway）
-async def _strict_json_chat(self, messages, *, max_tokens) -> dict:
-    response = await self._gateway.chat(messages=..., temperature=0, max_tokens=max_tokens)
+# 改造后（实例方法，用注入的 gateway；stage 是这段调用的计费名称，见 §3.3）
+async def _strict_json_chat(self, messages, *, max_tokens, stage: str) -> dict:
+    response = await self._gateway.chat(
+        messages=..., temperature=0, max_tokens=max_tokens,
+        **billing_chat_kwargs(self._gateway, stage),
+    )
 ```
 
 > ⚠️ `_strict_json_chat` 改为实例方法后，调用处需加 `self.`。当前调用点：`collect_official_profile`、`wechat_search_leader_name`、`fallback_profile`（原 `_validate_fallback_evidence` 重试路径）。检查是否有 `ProjectAssociationProviders._strict_json_chat(...)` 静态调用形式，全部改为 `self._strict_json_chat(...)`。
@@ -827,6 +872,39 @@ resp = await self._gateway.chat(messages=..., max_tokens=2500)
 > **这是整个客户端计费架构成立的前提**。开发时必须用单元测试验证：CLI 运行收集任务后，服务端 `client_usage_logs` 表的记录数应等于所有 LLM 调用次数（用 mock 模型统计）。
 
 > **对现有代码的影响**：上述改造同时提交回主分支（`src/services/association_enrichment_providers.py`），让服务端 CLI/UI 入口也受益。改造保持向后兼容：`gateway=None` 时用默认 `llm_gateway`，行为不变。
+
+`web_search()`（2026-12-22 新增）走 `POST /api/client/v1/web-search`：
+
+```python
+async def web_search(self, query, *, association=None, max_results=None,
+                     include_domains=None, search_depth=None) -> dict[str, Any]:
+    """返回 {"results": [{title, url, content, score, source}], "provider": str}，billing 记入 self.last_billing。
+
+    Raises:
+        NoCreditError: 余额不足（402）
+        UnauthorizedError: 令牌无效（401）
+        WebSearchError: 服务端未升级（404）或搜索 provider 报错（5xx）
+    """
+```
+
+**计费段名称**（2026-12-22 起）：每一段计费在台账 `client_usage_logs.stage` 里都有独立、一眼能懂的中文名称，名称唯一来源是 `src/services/association_billing_stage.py`，由调用点经 `billing_chat_kwargs(gateway, <名称常量>)` 在发起模型调用时显式传入（不再由进度文案推断 stage）。客户端「积分明细」弹窗、CLI credits-detail、管理后台「客户端运行日志」原样显示该名称。
+
+| 名称 | 触发步骤 | 计费方式 |
+|------|---------|---------|
+| 协会信息收集·联网搜索协会官网 | 第 1 步 `POST /web-search`，不带 include_domains | 每次固定 0.2 积分，不乘系数 |
+| 协会信息收集·官网内搜索领导页 | 第 2 步定向搜索：已采页面都没有领导信息时，限定官网域名搜一次 | 每次固定 0.2 积分，不乘系数 |
+| 协会信息收集·提取协会基础信息 | 第 1 步模型调用（从搜索结果抽取，或搜索不可用时的不联网直出） | 按 token ×10 |
+| 协会信息收集·官网首页导航选页 | 第 2 步第 1 轮：从首页导航选页 | 按 token ×10 |
+| 协会信息收集·官网定向搜索后选页 | 第 2 步定向搜索之后的第 2 轮选页 | 按 token ×10 |
+| 协会信息收集·提取官网页面信息 | 第 2 步 `extract_association_profile` | 按 token ×10 |
+| 协会信息收集·提取官网领导名单 | 第 2 步 `_extract_leadership` | 按 token ×10 |
+| 协会信息收集·官网逐层搜索领导页 | 第 2 步最后手段的逐层选页 | 按 token ×10 |
+| 协会信息收集·微信搜一搜提取负责人姓名 | 第 3 步：从搜一搜结果解析姓名 | 按 token ×10 |
+| 协会信息收集·微信搜一搜判断联系电话 | 第 4 步 judge（首次与重试） | 按 token ×10 |
+
+2026-12-22 之前的记录是四个代码名（`search_profile`/`official_profile`/`wechat_search_leader`/`wechat_mobile`），当时一步里的多次模型调用合并记在一个名下、无法拆分（`search_profile` 是文心网页采集时代的结果解析）；读取端（`GET /credits/detail`、管理后台列表）经 `display_stage` 把旧代码名对照成带「旧版」字样的可读名称，库里的值不改，按旧代码名的筛选仍有效。
+
+第 4 步 judge 由 PowerShell 另起 `association-cli.exe llm-judge` 进程调用，1.3.1 起该进程把协会名随请求带上（此前这类流水没有协会名，积分明细里看不出是哪家协会）。
 
 ### 3.4 微信 RPA PowerShell 脚本改造
 
@@ -947,6 +1025,10 @@ if __name__ == "__main__":
 > **2026-08-06 现状**：Qwen `enable_search` 实验失败已废弃，Tavily 也已移除。当前所有信息获取都靠 **DeepSeek 普通对话**（`llm_gateway.chat()`），DeepSeek 接口无联网搜索能力，依赖模型自身知识。
 
 > **2026-08-07 更新（基础信息联网化）**：第1步 `search_profile` 改为「文心一言（wenxin.baidu.com）联网采集协会基础信息原文 → DeepSeek 解析成结构化字段」。文心是**网页信息源**（Playwright attach 常开调试浏览器 9222 采集 wenxin 页面，反风控铁律见 memory `wenxin-reuse-session-anti-captcha`：复用单一常开浏览器会话连续提问不触发验证码，频繁新开才会），**不是 LLM provider**——不引入文心 API、无文心计费；只有 DeepSeek 解析那步走 `ProxyLLMGateway` → `/api/client/v1/llm/chat` 计费。官网 URL 从文心原文的"官网网址"提取，不再靠 DeepSeek 训练知识猜，根治官网幻觉。文心失败（浏览器未就绪/验证码/超时）时 fallback 原 DeepSeek 直出。
+
+> **2026-12-21 更新（采集浏览器）**：调试浏览器改用协会客户端专用端口 **9333**（常量在 `src/services/association_browser_endpoint.py`），不再与 BOSS 简历助手的 9222 共用。CLI 启动采集时自己启动浏览器（系统 Chrome → 系统 Edge → Playwright Chromium，含注册表 `App Paths` 登记的路径），启动参数显式禁用 `HttpsUpgrades`、`HttpsFirstBalancedModeAutoEnable`：新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`net::ERR_BLOCKED_BY_CLIENT`），Playwright 的这组默认参数只在它自己 `launch` 时生效，`connect_over_cdp` 接管时不会带上。找不到或起不来浏览器时批次直接失败（`BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY`），不再只打警告后跳过官网继续扣积分。详见[开发计划](../plans/plan-association-contact-reliability.md#phase-7官网步骤打不开2026-12-21)。
+
+> **2026-12-22 更新（联网搜索替代文心，官网采集改为目标导向）**：文心网页采集整体移除，第 1 步与第 4 步的联网能力改走 `POST /api/client/v1/web-search`（§2.2.5，DeepSeek Search，每次固定 0.2 积分）。第 1 步：搜索「{协会名} 官网」，LLM 只从搜索结果里选出该协会自己的官网网址，主机必须与某条结果链接、或结果标题/摘要里出现的链接一致（防止编造），核对通过后归一到该链接的站点根地址（`scheme://netloc/`；真实搜索结果多为官网的深层页面，第 2 步需要从首页进入）。不要求与结果链接逐字一致：真实结果的链接常带 `#1` 片段或深层路径，LLM 照抄时只写站点根、去掉片段甚至改写协议（2026-12-22 真实链路 16 家里 2 家因此被误判成编造、丢了官网）；船舶行业协会的主站不在结果链接里、只在第三方页面摘要里被提到，所以摘要里出现的链接也算可核对依据。并从摘要里抽取基础字段；确定不了官网时再搜一次「{协会名} 官方网站」，仍确定不了则 `official_website` 为空，第 2 步跳过。搜索不可用（旧服务端、provider 报错）时退回原来的不联网直出。第 4 步：去掉原来用文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜，不用联网搜索查电话。第 2 步不再按关键词权重广度遍历：打开首页后由 LLM 从导航里选出最可能含「协会概况 / 领导与组织机构 / 秘书处与联系方式」的页面（最多 4 个）；仍没有领导页时定向搜索一次（限定官网域名）并由 LLM 再选最多 3 个。算法、预算与审计事件见[协会官网优先资料补全设计](association-profile-enrichment-design.md)。每家协会的搜索次数上限为 3（常规 1 次），最多 0.6 积分。浏览器错误码 `WENXIN_BROWSER_NOT_READY` 改名为 `BROWSER_NOT_READY`（`BROWSER_NOT_FOUND` 不变），浏览器模块改名为 `runtime/collector_browser.py`，独立用户目录改为 `collector-chrome-profile`。
 
 **官网 URL 来源**：第1步 `search_profile` 让 DeepSeek 直接返回 `official_website` 字段。`resolve_official_site` 方法（原 Tavily 搜索兜底）已从 `ProjectAssociationProviders` 删除；`AssociationBatchEnricher.official_site_resolver` 注入项改为**可选**（默认 `None`），`enrich_one` 里仅在传入 resolver 且 `search_profile` 未返回官网 URL 时才调用。客户端 CLI 构造 enricher 时**不传** `official_site_resolver`，官网 URL 完全依赖 `search_profile` 的 DeepSeek 输出。
 
@@ -1449,30 +1531,31 @@ nsis:
 1. 用户输入"中国黄金协会" → 点击"开始收集"
 2. Electron → spawn cli.exe collect --associations "中国黄金协会" --output ...
 3. CLI 启动 AssociationBatchEnricher.enrich_one("中国黄金协会")
-4. 步骤1：search_profile（文心联网采集原文 → DeepSeek 解析）
-   - 进程内 await runtime.wenxin_collector.collect_one → attach 常开调试浏览器(9222) → 文心一言联网采集协会基础信息原文
-     （含"官网网址：..."），根治 DeepSeek 不联网直出官网的幻觉
+4. 步骤1：search_profile（联网搜索 → DeepSeek 解析；2026-12-22 起替代文心网页采集）
+   - ProxyLLMGateway.web_search("{协会名} 官网") → POST /api/client/v1/web-search
+     → 服务端 DeepSeek Search 返回结果列表 → 每次固定扣 0.2 积分（provider 报错不扣费；计费段「联网搜索协会官网」）
    - ProxyLLMGateway.chat() → POST /api/client/v1/llm/chat
-     → 服务端 llm_gateway(DeepSeek) 按原文解析成结构化字段 → 扣积分（×10）→ 返回
-     （文心是网页信息源，不引入文心 API、无文心计费；DeepSeek 解析那步才计费）
-   - 文心失败（浏览器未就绪/验证码/超时）→ fallback 原 DeepSeek 直出，不至于整步空
-   - 获取地址/邮箱/官网URL/主管单位等基础字段（不含人员/手机号）
+     → 服务端 llm_gateway(DeepSeek) 只从搜索结果里选官网网址、从摘要解析成结构化字段 → 扣积分（×10；计费段「提取协会基础信息」）→ 返回
+   - 确定不了官网时再搜一次「{协会名} 官方网站」；搜索不可用（旧服务端、provider 报错）→ fallback 原 DeepSeek 直出，不至于整步空
+   - 获取地址/邮箱/官网URL/主管单位等基础字段（不含手机号）
    - stdout: {"event":"progress","step":"search_profile","status":"success"}
 5. 步骤2：collect_official_profile（官网采集）
    - 用第1步 search_profile 返回的 official_website
-   - Playwright 启动可见 Chromium → 采集官网页面（override=true 覆盖搜索结果）
-   - extract_association_profile → ProxyLLMGateway.chat(抽取14字段)
-     → POST /api/client/v1/llm/chat → 扣积分 → 返回
+   - 复用常开调试浏览器(9333) → 目标导向采集：LLM 从首页导航选页（计费段「官网首页导航选页」），
+     仍没有领导页时定向搜索一次（计费段「官网内搜索领导页」）再选页（计费段「官网定向搜索后选页」）；
+     官网侧没拿到秘书长姓名时逐层搜索兜底（计费段「官网逐层搜索领导页」）
+   - extract_association_profile（计费段「提取官网页面信息」）与领导名单提取
+     （计费段「提取官网领导名单」）→ ProxyLLMGateway.chat → POST /api/client/v1/llm/chat → 扣积分（×10）→ 返回
    - stdout: {"event":"progress","step":"official_profile","status":"success"}
 6. 步骤3：wechat_search_leader_name（微信搜联系人姓名，若秘书长/会员服务/办公室负责人仍空）
    - spawn powershell.exe wechat-souyisou.ps1 -Command search ...
    - PowerShell 操作微信搜一搜 → 复制列表文本 → read-artifact.ps1 读取
-   - ProxyLLMGateway.chat(解析姓名) → POST /api/client/v1/llm/chat → 扣积分 → 返回
+   - ProxyLLMGateway.chat(解析姓名) → POST /api/client/v1/llm/chat → 扣积分（×10；计费段「微信搜一搜提取负责人姓名」）→ 返回
    - stdout: {"event":"progress","step":"wechat_search_leader","status":"success"}
 7. 步骤4：wechat_mobile（微信RPA取证手机号，若有联系人姓名）
    - spawn powershell.exe wechat-souyisou.ps1 -Command collect -UseProjectLlm ...
    - PowerShell 操作微信 → judge 调 llm_judge.py → ProxyLLMGateway.chat
-     → POST /api/client/v1/llm/chat → 扣积分 → 返回
+     → POST /api/client/v1/llm/chat → 扣积分（×10；计费段「微信搜一搜判断联系电话」）→ 返回
    - OCR 调 ocr_adapter.py → POST /api/client/v1/ocr/parse
    - stdout: {"event":"progress","step":"wechat_mobile","status":"success"}
 8. CLI 写入本地 SQLite + result.xlsx
@@ -1665,12 +1748,14 @@ MVP 方案：积分查询也通过 CLI 转发（`cli.exe credits`），避免 re
 | GET | `/api/client/v1/credits` | Bearer | 积分查询 |
 | POST | `/api/client/v1/llm/chat` | Bearer | LLM 代理（计费，DeepSeek 普通对话） |
 | POST | `/api/client/v1/ocr/parse` | Bearer | OCR 代理 |
-| ~~POST~~ | ~~`/api/client/v1/websearch`~~ | ~~Bearer~~ | ~~已废弃，合并进 llm/chat~~ |
+| POST | `/api/client/v1/web-search` | Bearer | 联网搜索代理（DeepSeek Search，固定 0.2 积分/次） |
 | POST | `/api/client/v1/logs` | Bearer | 日志上报 |
 | POST | `/api/saas/client-activations` | platform_admin | 生成激活码 |
 | GET | `/api/saas/client-activations/list` | platform_admin | 列出激活码 |
 
 ### 9.3 计费公式
+
+> 联网搜索（`/web-search`）不按 token 计费：每次调用固定 0.2 积分，`raw_credit_cost` 与 `credit_cost` 同值，不乘客户端系数。
 
 ```
 raw_credit_cost = calculate_credit_cost(usage, model)
@@ -1733,7 +1818,7 @@ credit_cost（客户端实扣） = ceil(raw_credit_cost × 5 × 100) / 100
 
 **实现与设计的差异（如实登记）**
 
-- 流水线步数口径：本文与 CLI docstring 称"5 步"，代码进度标注为 4 步（【1/4】文心联网采集→【2/4】官网 Playwright 采集→【3/4】微信搜一搜搜姓名→【4/4】手机号取证；LLM 证据判断与 Excel 导出不单独计步）。
+- 流水线步数口径：本文与 CLI docstring 称"5 步"，代码进度标注为 4 步（【1/4】联网搜索基础信息与官网→【2/4】官网采集→【3/4】微信搜一搜搜姓名→【4/4】手机号取证；LLM 证据判断与 Excel 导出不单独计步）。
 - 版本号线索不一致：`package.json` 为 1.2.0，README 与部署手册写 1.0.0——最近实际交付版本号以发布记录为准。
 - 结果落盘：增量 `*.partial.jsonl` 防进程被杀丢结果；最终 `write_enrichment_workbook` 产出中文表头 xlsx；本地加密详情复用 EncryptedAuditStore（DPAPI）。
 

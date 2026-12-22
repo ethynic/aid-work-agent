@@ -20,6 +20,24 @@ foreach ($file in @($entry,$lib)) {
 $entryText = Get-Content -LiteralPath $entry -Encoding UTF8 -Raw
 Assert ($entryText -notmatch '(?im)\$pid\s*=') 'must not overwrite PowerShell read-only $PID'
 Assert ($entryText -notmatch '(?im)^\s*\$keys\s*=\s*@\{') 'virtual key map must not shadow Invoke-SafeKeyChord Keys parameter'
+# list_judge OUT 诊断行的 reason 是大模型判定理由，会原样引用网页上的联系
+# 电话；写入前必须把连续 5 位及以上数字串替换成固定占位。
+$listJudgeOutIndex = $entryText.IndexOf('list_judge OUT:', [StringComparison]::Ordinal)
+Assert ($listJudgeOutIndex -ge 0) 'list_judge OUT diagnostic line exists'
+$listJudgeOutLineStart = $entryText.LastIndexOf('Add-Content', $listJudgeOutIndex, [StringComparison]::Ordinal)
+$listJudgeOutLineEnd = $entryText.IndexOf("`r`n", $listJudgeOutIndex, [StringComparison]::Ordinal)
+$listJudgeOutLine = $entryText.Substring($listJudgeOutLineStart, $listJudgeOutLineEnd - $listJudgeOutLineStart)
+Assert (
+    $listJudgeOutLineStart -ge 0 -and $listJudgeOutLineEnd -gt $listJudgeOutLineStart -and
+    $listJudgeOutLine.Contains('reason=$listJudgeDiagReason') -and
+    -not $listJudgeOutLine.Contains('$($listJudge.reason)')
+) 'list_judge OUT diagnostic writes the digit-masked reason'
+$maskCodeStart = $entryText.LastIndexOf('$listJudgeDiagReason = ', $listJudgeOutLineStart, [StringComparison]::Ordinal)
+Assert (
+    $maskCodeStart -ge 0 -and
+    $entryText.Substring($maskCodeStart, $listJudgeOutLineStart - $maskCodeStart).Contains(
+        "[regex]::Replace([string]`$listJudge.reason, '\d{5,}', '#####')")
+) 'list_judge OUT diagnostic masks digit runs of 5 or more in the reason'
 Assert ((Get-Content -LiteralPath $lib -Encoding UTF8 -Raw) -match `
     '\$Checked\s+-ge\s+\$Limit\s+-and\s+\$Failures\s+-eq\s+0') `
     'not_found requires every limited detail to succeed'
@@ -1164,6 +1182,30 @@ try {
     Assert ($landlineResult.matched -eq $true -and
         $landlineResult.mobile -eq '010-12345678' -and
         $landlineResult.phone_type -eq 'landline') 'helper outputs normalized landline with phone type'
+    # 缺陷回归：最终汇总只持有列表座机时，工件必须带 source 指回列表正文，
+    # 否则 records 无正文（uia_candidates_unavailable）、复核找不到证据而丢座机。
+    $listPageEvidence = '秘书处联系人王承展 电话（010）1234 5678'
+    $listPageArtifact = Protect-EvidenceArtifact $artifactDir @{
+        kind='result_page_unbounded';association_name='测试协会';person_name='王承展'
+        text=$listPageEvidence;links=@();captured_at=[DateTimeOffset]::Now.ToString('o')
+    }
+    $listLandlineArtifact = Protect-EvidenceArtifact $artifactDir @{
+        kind='collect_result';status='found'
+        source='result_page_unbounded';list_artifact_id=$listPageArtifact.artifact_id
+        records=@(New-WeixinUiaCandidateExhaustionRecord 0)
+        found_result=[pscustomobject]@{
+            matched=$true;person_name='王承展';mobile='（010）1234 5678'
+            evidence_quote=$listPageEvidence;confidence=1.0;reason='llm_landline_binding'
+            phone_type='landline';normalized_phone='010-12345678'
+        }
+    }
+    $listLandlineOutput = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $extractScript `
+        -ArtifactPath $listLandlineArtifact.artifact_ref -AssociationName '测试协会' -PersonName '王承展'
+    Assert ($LASTEXITCODE -eq 0) 'list landline without detail text reviews against the list artifact'
+    $listLandlineExtraction = $listLandlineOutput | ConvertFrom-Json
+    Assert ($listLandlineExtraction.matched -eq $true -and
+        $listLandlineExtraction.mobile -eq '010-12345678' -and
+        $listLandlineExtraction.phone_type -eq 'landline') 'list-sourced landline survives final artifact review'
 } finally {
     if (Test-Path -LiteralPath $artifactDir) { Remove-Item -LiteralPath $artifactDir -Recurse -Force }
 }
@@ -1262,8 +1304,8 @@ Assert (
     $entryText -match "source='result_page_unbounded';list_artifact_id=\`$artifact\.artifact_id\s+list_judge_status=\`$listJudgeStatus\s+list_judge_reason_code=\`$listJudgeReasonCode"
 ) 'direct list hit artifact retains safe judge diagnostics'
 Assert (
-    $entryText -match "kind='collect_result';status=\`$status;checked=\`$checked;failures=\`$failures\s+list_artifact_id=\`$artifact\.artifact_id\s+records=\`$records"
-) 'detail result links its unbounded list artifact'
+    $entryText -match "kind='collect_result';status=\`$status;checked=\`$checked;failures=\`$failures\s+source=Get-WeixinFoundResultSource\s+\`$foundJudge\s+\`$landlineJudge\s+\`$landlineFromList\s+list_artifact_id=\`$artifact\.artifact_id\s+records=\`$records"
+) 'detail result links its unbounded list artifact and derives the source from list origin'
 Assert ($entryText -match "source='result_page_unbounded'") 'found list result retains evidence source contract'
 Assert ($entryText -match 'Test-NewOcrViewportHash \$ocrHashes \$candidateOcrHash') 'duplicate ocr viewport stops'
 Assert (
@@ -1721,6 +1763,15 @@ $annotatedMobileJudge = Invoke-EvidenceJudge '王承展 18511597486' '协会' '�
 Assert ($annotatedMobileJudge.matched -and
     $annotatedMobileJudge.phone_type -eq 'mobile' -and
     $annotatedMobileJudge.normalized_phone -eq '18511597486') 'evidence judge annotates mobile hits with phone type'
+# ---- 最终汇总 source：仅当生效判定是「来自列表的座机备选」时才标列表来源 ----
+$listLandlineJudge = Invoke-DeterministicJudge '秘书处联系人王承展 电话 010-12345678' '王承展'
+$detailMobileJudge = Invoke-DeterministicJudge '王承展 18511597486' '王承展'
+Assert ($listLandlineJudge.phone_type -eq 'landline') 'fixture list judge is a landline hit'
+Assert ($detailMobileJudge.phone_type -eq 'mobile') 'fixture detail judge is a mobile hit'
+Assert ((Get-WeixinFoundResultSource $null $listLandlineJudge $true) -eq 'result_page_unbounded') 'effective list landline labels the final result with the list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $null $listLandlineJudge $false)) 'landline held only from details keeps records-based review without a list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $detailMobileJudge $listLandlineJudge $true)) 'a detail mobile hit overrides the list landline and drops the list source'
+Assert ($null -eq (Get-WeixinFoundResultSource $null $null $false)) 'no effective hit carries no source label'
 $extractScriptText = Get-Content -LiteralPath (Join-Path $root 'scripts\extract-mobile.ps1') -Encoding UTF8 -Raw
 Assert ($extractScriptText -match 'normalized_phone' -and
     $extractScriptText -match 'phone_type=') 'extract-mobile outputs normalized phone and phone type'
@@ -1731,6 +1782,8 @@ Assert ($entryText -match '\$effectiveJudge = if \(\$foundJudge\) \{ \$foundJudg
     $entryText -match 'Get-WeixinCollectStatus\s+`\s*\$effectiveJudge' -and
     $entryText -match 'found_result=if\(\$effectiveJudge\)\{\$effectiveJudge\}else\{\$null\}'
 ) 'final collect result prefers the mobile hit and falls back to the held landline'
+Assert ($entryText -match '\$landlineJudge = \$listJudge\s+\$landlineFromList = \$true') 'the list landline fallback records its list origin for the final source label'
+Assert ($entryText -match 'source=Get-WeixinFoundResultSource\s+\$foundJudge\s+\$landlineJudge\s+\$landlineFromList\s+list_artifact_id=') 'final summary labels the source through the lib list-origin decision'
 Assert ($entryText -match 'phone_type=\$\(if\(\$effectiveJudge\)') 'collect done diag reports phone type'
 foreach ($diagLine in @($entryText -split '\r?\n' | Where-Object { $_ -match 'wechat_diag\.log' })) {
     Assert ($diagLine -notmatch '\$point\.name|point_name') 'plaintext diag log never carries the locating point name'
@@ -1766,6 +1819,43 @@ Assert (
     $stabilityText.Contains('copy_summary = $copySummaryPayload') -and
     $stabilityText.Contains("Join-Path `$roundDirectory 'result.json'")
 ) 'every stability round records the full diagnostics objects and archives the raw stdout json'
+# ---- D/B：残留插件窗口清理、查询词分区标题排除与失败工件诊断（源码契约） ----
+Assert ($libText -match 'function Close-WeixinStalePluginWindows') `
+    'stale window cleanup lives in the shared library as an injected-scriptblock helper'
+$staleCloseIndex = $entryText.IndexOf(
+    'Close-WeixinStalePluginWindows', [StringComparison]::Ordinal)
+$trustedOpenIndex = $entryText.IndexOf(
+    '$pluginIdentity = Invoke-LimitedTrustedOpen $openSouyisou $verifySouyisou 2',
+    [StringComparison]::Ordinal)
+$firstBaselineIndex = $entryText.IndexOf(
+    '$preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()',
+    [StringComparison]::Ordinal)
+$secondBaselineIndex = $entryText.IndexOf(
+    '$preexistingPluginHwnds = [Collections.Generic.HashSet[int64]]::new()',
+    $firstBaselineIndex + 1, [StringComparison]::Ordinal)
+Assert (
+    $staleCloseIndex -gt $firstBaselineIndex -and
+    $secondBaselineIndex -gt $staleCloseIndex -and
+    $trustedOpenIndex -gt $secondBaselineIndex
+) 'stale plugin windows are closed before the trusted open and the baseline is recomputed in between'
+Assert ($entryText -match 'stale_plugin_closed=' -and $entryText -match 'stale_plugin_remaining=') `
+    'open diagnostics record the stale close and remaining counts'
+Assert ($entryText -match '\$pluginHwnd\.ToInt64\(\) \$rect \$resultSizeScale \$query') `
+    'the search query reaches the UIA descriptor pass-through for section-title exclusion'
+Assert ($libText -match '\$name\.StartsWith\(\$normalizedSearchQuery, \[StringComparison\]::Ordinal\)') `
+    'the lib excludes query-prefixed section titles by whitespace-stripped prefix'
+Assert (
+    $entryText -match 'ConvertTo-SafeDiagnosticRecords \$records' -and
+    $entryText -match 'window_session=@\{\s*list_hwnd=' -and
+    $entryText -match 'list_is_window='
+) 'the failure artifact carries sanitized records and window session handles'
+$staleHelperText = [regex]::Match(
+    $libText,
+    '(?s)function Close-WeixinStalePluginWindows.*?\r\n\}').Value
+Assert ($staleHelperText -match '\} catch \{\}' -and
+    $staleHelperText -match 'still_visible = @\(\$stillVisible\)') `
+    'stale window cleanup never raises and reports three handle lists'
+
 $cliScriptsDir = Join-Path (Split-Path -Parent $root) 'association-client-cli\scripts'
 foreach ($scriptName in @('wechat-souyisou.ps1','wechat-souyisou-lib.ps1','extract-mobile.ps1')) {
     $rpaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $root ('scripts\' + $scriptName))).Hash

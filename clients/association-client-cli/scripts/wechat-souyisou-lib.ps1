@@ -219,6 +219,21 @@ function Get-WeixinCollectStatus {
     return 'inconclusive'
 }
 
+# 最终汇总工件的来源标记：仅当生效判定是「来自列表的座机备选」时，
+# 标记 result_page_unbounded，extract-mobile 据此复核列表工件正文；
+# 详情阶段判出的座机/手机仍靠 records 正文复核，不标列表来源。
+function Get-WeixinFoundResultSource {
+    param(
+        [AllowNull()][object]$FoundJudge,
+        [AllowNull()][object]$LandlineJudge,
+        [bool]$LandlineFromList
+    )
+    if (-not $LandlineFromList) { return $null }
+    if ($FoundJudge) { return $null }
+    if (-not $LandlineJudge) { return $null }
+    return 'result_page_unbounded'
+}
+
 function Wait-WeixinDetailSettled {
     param(
         [Parameter(Mandatory)][scriptblock]$ForegroundGuard,
@@ -370,6 +385,59 @@ function Complete-WeixinPluginSession {
     }
     $Completed.Value = $true
     return $result
+}
+
+function Close-WeixinStalePluginWindows {
+    param(
+        [AllowEmptyCollection()][int64[]]$Hwnds = @(),
+        [Parameter(Mandatory)][scriptblock]$RequestCloseWindow,
+        [Parameter(Mandatory)][scriptblock]$IsWindowVisible,
+        [AllowNull()][scriptblock]$SleepMilliseconds =
+            { param($ms) Start-Sleep -Milliseconds $ms },
+        [ValidateRange(100,10000)][int]$TimeoutMilliseconds = 1500,
+        [ValidateRange(10,1000)][int]$PollMilliseconds = 50
+    )
+    # 会话开始前的残留插件窗口清理：上层停止/超时会直接结束本进程，finally 的
+    # 窗口清理不执行，搜一搜窗口残留；微信复用残留窗口不新开，下一次会话必因
+    # 「找不到新插件窗口」失败。对每个 hwnd 发一次 WM_CLOSE，≤TimeoutMilliseconds
+    # 每 PollMilliseconds 轮询等它们全部不可见或已销毁。请求被拒绝的窗口不轮询。
+    # 任何异常都不外抛：关闭失败而残留的窗口由调用方重新计入基线，走既有
+    # UNTRUSTED 失败路径。返回三个句柄列表：已请求关闭、请求被拒绝、超时仍可见。
+    $closeRequested = [Collections.Generic.List[int64]]::new()
+    $closeRejected = [Collections.Generic.List[int64]]::new()
+    $stillVisible = [Collections.Generic.List[int64]]::new()
+    try {
+        $pending = [Collections.Generic.List[int64]]::new()
+        foreach ($hwnd in $Hwnds) {
+            $staleHwnd = [int64]$hwnd
+            if ([bool](& $RequestCloseWindow $staleHwnd)) {
+                $closeRequested.Add($staleHwnd)
+                $pending.Add($staleHwnd)
+            } else {
+                $closeRejected.Add($staleHwnd)
+            }
+        }
+        if ($pending.Count -gt 0) {
+            $closeClock = [Diagnostics.Stopwatch]::StartNew()
+            while ($true) {
+                $remaining = [Collections.Generic.List[int64]]::new()
+                foreach ($hwnd in $pending) {
+                    if ([bool](& $IsWindowVisible $hwnd)) { $remaining.Add($hwnd) }
+                }
+                if ($remaining.Count -eq 0) { break }
+                if ($closeClock.ElapsedMilliseconds -ge $TimeoutMilliseconds) {
+                    foreach ($hwnd in $remaining) { $stillVisible.Add($hwnd) }
+                    break
+                }
+                if ($SleepMilliseconds) { & $SleepMilliseconds $PollMilliseconds }
+            }
+        }
+    } catch {}
+    [pscustomobject]@{
+        close_requested = @($closeRequested)
+        close_rejected = @($closeRejected)
+        still_visible = @($stillVisible)
+    }
 }
 
 function Test-OrRestoreTrustedForeground {
@@ -1218,7 +1286,12 @@ function Select-WeixinUiaResultTargets {
         [Parameter(Mandatory)][object]$WindowRect,
         # 尺寸阈值的缩放系数：阈值按 150% 缩放（144 DPI）的物理像素标定，
         # 调用方按搜一搜窗口 DPI ÷ 144 传入；不传即沿用原阈值。
-        [ValidateRange(0.25,4)][double]$SizeScale = 1.0
+        [ValidateRange(0.25,4)][double]$SizeScale = 1.0,
+        # 搜索查询词（原样，可含空白）：候选的去空白名字以「去空白查询词」开头时，
+        # 它是搜一搜用查询词生成的分区标题/分类入口（真机 4.2.1.10 实测形如
+        # 「<查询词> - 账号」），点击会在同一标签页跳分类并替换列表页，不是结果卡；
+        # 不传时行为完全不变。
+        [AllowEmptyString()][string]$SearchQuery
     )
     $association = [regex]::Replace($AssociationName.Trim(), '\s+', '')
     $person = [regex]::Replace($PersonName.Trim(), '\s+', '')
@@ -1233,11 +1306,22 @@ function Select-WeixinUiaResultTargets {
     $windowWidth = $windowRight - $windowLeft
     $windowHeight = $windowBottom - $windowTop
     if ($windowWidth -le 0 -or $windowHeight -le 0) { throw 'WINDOW_RECT_FAILED' }
+    $normalizedSearchQuery = if ([string]::IsNullOrWhiteSpace($SearchQuery)) {
+        $null
+    } else {
+        [regex]::Replace($SearchQuery.Trim(), '\s+', '')
+    }
 
     $eligible = New-Object Collections.Generic.List[object]
     foreach ($descriptor in $Descriptors) {
         try {
             $name = [regex]::Replace(([string]$descriptor.Name).Trim(), '\s+', '')
+            # 查询词前缀排除：分区标题/分类入口的名字就是「去空白查询词」本身
+            # （可带「- 账号」等后缀），双词筛选与几何筛选都拦不住它。
+            if (
+                $normalizedSearchQuery -and
+                $name.StartsWith($normalizedSearchQuery, [StringComparison]::Ordinal)
+            ) { continue }
             $controlType = [string]$descriptor.ControlType
             $left = [double]$descriptor.Left
             $top = [double]$descriptor.Top

@@ -322,6 +322,26 @@ def test_secretary_binding_count():
     assert _secretary_binding_count("") == 0
 
 
+def test_secretary_binding_count_accepts_parenthetical_roster_lines():
+    """名册行「秘书长（以姓氏笔画为序） 郭枭」：职务与姓名之间夹括号说明也计绑定。
+
+    真机（焊接协会「历届理事会」）：第九届名单全是这种写法；不计绑定的话这一页
+    在按「秘书长-姓名绑定」排序的领导页里排到最后，专项提取拿不到它。
+    """
+    from src.services.official_site_leadership_search import (
+        _secretary_binding_count,
+    )
+
+    roster = (
+        "协会会长（以姓氏笔画为序） 刘清勇 协会秘书长（以姓氏笔画为序） 郭枭 "
+        "协会副秘书长（以姓氏笔画为序） 方乃文"
+    )
+    assert _secretary_binding_count(roster) == 2
+    assert _secretary_binding_count("秘书长（兼）\n陈志远") == 1
+    # 括号后面不是姓名（「以下简称…负责…」）不计数
+    assert _secretary_binding_count("秘书长（以下简称秘书处）负责日常工作") == 0
+
+
 def test_leadership_markers():
     """强标记命中即领导页；单一弱标记（会长单位/理事长新闻/页脚秘书处）不算。"""
     pad = "协会简介正文。" * 60  # 满足内容长度门槛（导航壳页面不算领导页）
@@ -338,3 +358,76 @@ def test_leadership_markers():
     assert looks_like_leadership_page(shell) is False
     # 两个弱标记同时出现算
     assert looks_like_leadership_page(pad + "会长：张三 副会长：李四 理事若干") is True
+
+
+# ============ E：入口整站 302 到新域名时采纳新域名继续搜索 ============
+
+
+@pytest.mark.asyncio
+async def test_leadership_search_adopts_redirect_to_new_domain():
+    """旧域名 302 到新域名且页面含协会名 → 采纳新域名、回调通知、领导页照常命中。"""
+    new_home = _state(
+        "https://www.mei.net.cn/",
+        "中国机械工业联合会机经网",
+        "中国机械工业联合会机经网欢迎页正文。",
+        {"关于我们": "/about"},
+    )
+    about = _state(
+        "https://www.mei.net.cn/about", "关于我们", "本会简介。",
+        {"现任领导": "/about/leaders"},
+    )
+    leaders = _state(
+        "https://www.mei.net.cn/about/leaders",
+        "现任领导",
+        "中国机械工业联合会第X届理事会名单正文。" * 25
+        + "会长：张会长\n秘书长：王建琪\n副会长：李副会长",
+    )
+    driver = _ScriptedDriver(
+        {
+            "https://www.cmif.org.cn/": new_home,
+            "/about": about,
+            "/about/leaders": leaders,
+        },
+        {},
+    )
+    gateway = _PickFirstGateway({"机经网": [0], "关于我们": [0]})
+    adopted = []
+
+    found = await search_leadership_pages_with_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        gateway,
+        association_name="中国机械工业联合会",
+        entry_adopted_callback=lambda url, domain: adopted.append((url, domain)),
+    )
+
+    assert adopted == [("https://www.mei.net.cn/", "www.mei.net.cn")]
+    assert len(found) == 1
+    assert str(found[0].url) == "https://www.mei.net.cn/about/leaders"
+    assert "王建琪" in found[0].content
+
+
+@pytest.mark.asyncio
+async def test_leadership_search_ignores_redirect_without_association_name():
+    """落地页不含协会名 → 不采纳、不回调，保持既有行为（不新增抛错）。"""
+    new_home = _state(
+        "https://www.mei.net.cn/",
+        "机经网",
+        "与协会无关的欢迎正文。",
+        {"关于我们": "/about"},
+    )
+    driver = _ScriptedDriver({"https://www.cmif.org.cn/": new_home}, {})
+    adopted = []
+
+    found = await search_leadership_pages_with_driver(
+        "https://www.cmif.org.cn/",
+        "www.cmif.org.cn",
+        driver,
+        _PickFirstGateway({}),
+        association_name="中国机械工业联合会",
+        entry_adopted_callback=lambda url, domain: adopted.append((url, domain)),
+    )
+
+    assert found == []
+    assert adopted == []

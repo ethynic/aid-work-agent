@@ -46,6 +46,21 @@ from runtime.progress_reporter import (  # noqa: E402
     emit_stopped,
 )
 from runtime.proxy_gateway import NoCreditError, ProxyLLMGateway  # noqa: E402
+from src.services.association_browser_endpoint import CDP_URL  # noqa: E402
+
+
+# collector_browser 错误码 → 给最终用户看的友好文案（emit_error 的 message）。
+# 文案要能自助排查：没装浏览器说装哪个；端口起不来给重启路径。
+_BROWSER_FAILURE_MESSAGES = {
+    "BROWSER_NOT_FOUND": (
+        "未找到可用的浏览器。打开协会官网需要浏览器，"
+        "请安装 Google Chrome 或 Microsoft Edge 后重新运行。"
+    ),
+    "BROWSER_NOT_READY": (
+        "浏览器已启动但调试端口未就绪，可能被其他程序占用或被系统策略禁用。"
+        "请关闭本工具后重试，仍不行请重启电脑。"
+    ),
+}
 
 
 # ============== activate 命令 ==============
@@ -199,6 +214,29 @@ def _make_credit_guard(server_url: str, access_token: str):
 
     return _guard
 
+
+def _abort_error_message(
+    abort_reason: Optional[str],
+    error_code: Optional[str],
+    remaining: list,
+) -> str:
+    """批次熔断提示文案：按原因措辞，未处理协会逐个列出。
+
+    真机教训：旧文案写死「充值后重新运行」，但会话级错误与余额无关，
+    误导用户去充值。
+    """
+    remaining_text = "、".join(remaining) or "无"
+    if abort_reason == "credit_guard":
+        return (
+            f"余额不足，批次已停止（{error_code}），"
+            f"未处理协会：{remaining_text}；充值后重新运行即可继续"
+        )
+    return (
+        f"批次已停止（{error_code}），"
+        f"未处理协会：{remaining_text}；重新运行即可继续"
+    )
+
+
 async def cmd_collect(args: argparse.Namespace) -> int:
     """协会信息收集主流程。"""
     access_token = get_access_token()
@@ -240,8 +278,8 @@ async def cmd_collect(args: argparse.Namespace) -> int:
         from src.services.association_enrichment_providers import ProjectAssociationProviders
 
         def _audit_to_log(**event):
-            # 审计事件落到 app.log，便于排查采集分支（文心原文 wenxin_collected /
-            # 降级 wenxin_fallback）、原文长度、失败 note（captcha/cdp_attach_failed 等）。
+            # 审计事件落到 app.log，便于排查采集分支（联网搜索 web_search_collected /
+            # 不可用降级 web_search_fallback）、结果条数、失败原因码（web_search_unavailable 等）。
             # association/stage/kind/detail 透传给遥测：经 /api/client/v1/logs 落到
             # 服务端 client_usage_logs（官网未拿到秘书长等事件按 audit_kind 可查）
             extra = {"stage": event.get("stage", ""), "audit_kind": event.get("kind", "")}
@@ -262,15 +300,34 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             audit_callback=_audit_to_log,
         )
 
-        # 第1步改走文心联网采集，需要常开调试浏览器(9222)。失败仅警告——
-        # providers.search_profile 会 fallback 到 DeepSeek 兜底，不致命。
+        # 第1步联网搜索（服务端执行，不依赖本机浏览器）和第2步官网采集依赖
+        # 常开调试浏览器(9333)。浏览器不可用时批次直接失败——此前仅打 WARNING
+        # 继续跑，客户机没装浏览器时官网采集被静默跳过、积分照扣，用户不知道原因。
         try:
-            from runtime.wenxin_browser import ensure_wenxin_browser
+            from runtime.collector_browser import ensure_collector_browser
 
-            await ensure_wenxin_browser()
-            emit_log("INFO", "文心采集浏览器已就绪(localhost:9222)")
+            await ensure_collector_browser()
+            emit_log("INFO", f"采集浏览器已就绪({CDP_URL})")
         except Exception as exc:
-            emit_log("WARNING", f"文心浏览器未就绪，第1步将降级为 DeepSeek 直出：{exc}")
+            message = str(exc)
+            # collector_browser 的错误以「CODE: 文案」开头（BROWSER_NOT_FOUND /
+            # BROWSER_NOT_READY），映射成给最终用户看的友好文案；
+            # 不带错误码前缀的意外异常用稳定码 BROWSER_UNAVAILABLE，
+            # 原始文本附在文案里（码与文案不脱节）。
+            match = re.match(r"([A-Z][A-Z0-9_]+):", message)
+            if match:
+                error_code = match.group(1)
+                friendly = _BROWSER_FAILURE_MESSAGES.get(error_code, message)
+            else:
+                error_code = "BROWSER_UNAVAILABLE"
+                friendly = f"浏览器启动失败：{message}"
+            emit_error(
+                association="",
+                error_code=error_code,
+                message=friendly,
+                session_fatal=True,
+            )
+            return 1
 
         from src.services.association_batch_enrichment import (
             AssociationBatchEnricher,
@@ -284,7 +341,6 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             fallback_profile_provider=providers.search_profile,
             wechat_mobile_provider=providers.wechat_mobile,
             wechat_leader_name_provider=providers.wechat_search_leader_name,
-            wenxin_secretary_mobile_provider=providers.wenxin_search_secretary_mobile,
             headless=False,
             progress_reporter=reporter,
             credit_guard=_make_credit_guard(server_url, access_token),
@@ -300,7 +356,7 @@ async def cmd_collect(args: argparse.Namespace) -> int:
 
         rows = await enricher.enrich_many(names, partial_path=partial_path)
         if rows.aborted:
-            # 余额不足等批次熔断：明确提示 + 服务端遥测，充值后重跑即可
+            # 余额不足/会话错误等批次熔断：明确提示 + 服务端遥测
             remaining = [
                 r.association_name
                 for r in rows
@@ -309,9 +365,8 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             emit_error(
                 association="",
                 error_code=rows.abort_error_code or "BATCH_ABORTED",
-                message=(
-                    f"批次已停止（{rows.abort_error_code}），"
-                    f"未处理协会：{'、'.join(remaining) or '无'}；充值后重新运行即可继续"
+                message=_abort_error_message(
+                    rows.abort_reason, rows.abort_error_code, remaining
                 ),
                 session_fatal=True,
             )
@@ -346,6 +401,34 @@ async def cmd_collect(args: argparse.Namespace) -> int:
             )
             return 2
 
+        if rows.aborted:
+            # 批次熔断：不发 complete（前端会显示「收集完成」并清空输入框，
+            # 未处理名单凭空消失），改发 stopped 回填未处理协会；退出码 3 不变
+            completed = [
+                r.association_name
+                for r in rows
+                if r.processing_status in ("complete", "partial")
+            ]
+            failed = [
+                r.association_name for r in rows if r.processing_status == "failed"
+            ]
+            remaining = [
+                r.association_name for r in rows if r.processing_status == "aborted"
+            ]
+            emit_log(
+                "INFO",
+                f"批次已停止：完成 {len(completed)}、失败 {len(failed)}、"
+                f"未处理 {len(remaining)}，部分结果已保存",
+            )
+            emit_stopped(
+                session_id=session_id,
+                completed=completed,
+                failed=failed,
+                remaining=remaining,
+                output=output,
+            )
+            return 3
+
         # 真实总消耗 = 任务前余额 - 任务后余额（含微信 judge 子进程的消耗）
         balance_after = _query_balance(server_url, access_token)
         total_consumed = round(balance_before - balance_after, 2) if balance_before is not None and balance_after is not None else reporter.total_consumed
@@ -354,7 +437,6 @@ async def cmd_collect(args: argparse.Namespace) -> int:
         complete_count = sum(1 for r in rows if r.processing_status == "complete")
         partial_count = sum(1 for r in rows if r.processing_status == "partial")
         failed_count = sum(1 for r in rows if r.processing_status == "failed")
-        aborted_count = sum(1 for r in rows if r.processing_status == "aborted")
 
         emit_complete(
             session_id=session_id,
@@ -365,13 +447,10 @@ async def cmd_collect(args: argparse.Namespace) -> int:
                 "complete": complete_count,
                 "partial": partial_count,
                 "failed": failed_count,
-                "aborted": aborted_count,
             },
         )
 
-        # 退出码：全部成功 0，部分失败 2，全失败 1，余额不足熔断 3
-        if rows.aborted:
-            return 3
+        # 退出码：全部成功 0，部分失败 2，全失败 1（熔断 3 已在上方提前返回）
         if failed_count == len(rows):
             return 1
         if failed_count > 0:
@@ -430,6 +509,9 @@ async def cmd_llm_judge(args: argparse.Namespace) -> int:
         return 2
 
     gateway = ProxyLLMGateway(server_url, access_token)
+    # 本进程由 wechat-souyisou.ps1 的 New-ExternalJudge 另起（无 progress_reporter），
+    # 需显式把协会名同步到网关，这类计费流水才带得上协会名。
+    gateway.current_association = str(payload.get("association_name") or "").strip()
     try:
         from runtime.llm_judge import run_judge
 

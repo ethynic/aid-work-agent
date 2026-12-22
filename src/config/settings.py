@@ -606,9 +606,15 @@ class ClientConfig(BaseModel):
 
     - credit_multiplier: 客户端积分膨胀系数，标准积分 × 此系数 = 客户端实扣（默认10倍）
     - llm_request_timeout: 客户端 LLM 代理请求超时（秒）
+    - web_search_credit_cost: 联网搜索（/web-search）每次固定扣减积分，与结果条数无关；
+      provider 报错不扣费
+    - web_search_provider: 联网搜索 provider，经 web_search.registry.create_provider 创建
+      （默认 deepseek 独立 Search API，不调用模型）
     """
     credit_multiplier: float = 10.0
     llm_request_timeout: int = 120
+    web_search_credit_cost: float = Field(default=0.2, gt=0)
+    web_search_provider: Literal["deepseek", "tavily", "zhipu", "baidu"] = "deepseek"
 
 
 class ResumeVLConfig(BaseModel):
