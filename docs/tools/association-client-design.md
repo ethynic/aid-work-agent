@@ -1052,60 +1052,49 @@ if __name__ == "__main__":
 > **决策：Playwright 浏览器不打包进 exe，由客户在电脑上预装。** Chromium ~150MB 打包进 PyInstaller 易出错且包体过大。改为交付手册写明预装步骤（`pip install playwright` + `playwright install chromium`），CLI 启动时检测浏览器缺失则 fail-loud 提示安装命令。
 
 ```python
-# clients/association-client-cli/build.spec
-import os
-from PyInstaller.utils.hooks import collect_all
+# clients/association-client-cli/build.spec（节选，完整内容以文件为准）
+import build_reach
 
-datas = []
-binaries = []
-hiddenimports = []
+EXTRA_PROJECT_MODULES: list[str] = []   # 人工登记入口（见 §3.7.1）
 
-# Playwright Python 包本身需要带入（用于 import），但浏览器二进制不打包
-playwright_datas, playwright_binaries, playwright_hiddenimports = collect_all('playwright')
-datas += playwright_datas
-binaries += playwright_binaries
-hiddenimports += playwright_hiddenimports
-# 注意：chromium 浏览器二进制不在 collect_all 范围内（它在用户目录缓存），
-# 由客户预装 playwright install chromium 提供。
+_reach = build_reach.analyze(Path(SPECPATH), Path(SPECPATH).parents[1] / "src")
+if _reach.unresolvable:
+    raise SystemExit("…无法解析的属性导入，先在 EXTRA_PROJECT_MODULES 登记…")
+EXCLUDED_PROJECT_MODULES = sorted(set(_reach.excluded) - _extra)
 
-# 必须带入的脚本文件
-datas += [
-    ('scripts/wechat-souyisou.ps1', 'scripts'),
-    ('scripts/wechat-souyisou-lib.ps1', 'scripts'),
-    ('scripts/extract-mobile.ps1', 'scripts'),
-    ('scripts/read-artifact.ps1', 'scripts'),
-    ('scripts/llm_judge.py', 'scripts'),
-    ('scripts/ocr_adapter.py', 'scripts'),
-]
-
-# 必须带入的 src 模块（association enrichment 相关）
-datas += [
-    ('../../src/services/association_batch_enrichment.py', 'src/services'),
-    ('../../src/services/association_enrichment_providers.py', 'src/services'),
-    ('../../src/services/association_profile_extractor.py', 'src/services'),
-    ('../../src/services/official_site_browser_collector.py', 'src/services'),
-    ('../../src/services/official_site_page_collector.py', 'src/services'),
-    # ... 其他依赖 ...
-]
+# Playwright Python 包带入（用于 import），浏览器二进制不打包，由客户预装
+pw_datas, pw_binaries, pw_hidden = collect_all("playwright")
 
 a = Analysis(
-    ['main.py'],
-    pathex=['../..'],  # 项目根目录
-    binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports + [
-        'src.services.association_batch_enrichment',
-        'src.services.association_enrichment_providers',
-        'src.services.association_profile_extractor',
-        'src.services.official_site_browser_collector',
-        'src.services.official_site_page_collector',
-        'playwright.async_api',
-    ],
-    ...
+    ["main.py"],
+    pathex=["..", "../.."],  # clients/ 目录 + 项目根目录（让 src.* 可 import）
+    binaries=pw_binaries,
+    datas=pw_datas + [("scripts/…", "scripts"), ("runtime", "runtime")],  # 6 个脚本 + runtime
+    hiddenimports=pw_hidden + ["runtime", "src.llm.gateway", …],          # runtime 模块与协会核心模块
+    excludes=["tkinter", "matplotlib", "PIL", "numpy", "fitz", "pymupdf",
+              "lxml", "chardet", "pytest", "_pytest"]
+    # CLI 用不到的项目模块：build_reach 按可达性自动算出，代码变了打包时重算
+    + EXCLUDED_PROJECT_MODULES,
 )
 ```
 
-#### 3.7.1 Playwright 浏览器预装方案（交付手册核心内容）
+#### 3.7.1 安装包瘦身机制与开发约定（2026-12-22 更新）
+
+CLI exe 从 161 MB 降到约 63.5 MB（安装包 259 MB → 约 162 MB）。机制是自动排除，不靠人工维护清单：
+
+- `clients/association-client-cli/build_reach.py` 做静态可达性分析：从 CLI 入口（`main.py` + `runtime/` 全部模块）沿 import 边追项目模块（AST，覆盖顶层与函数内 import、相对导入、`from pkg import 子模块`、无 `__init__.py` 的命名空间包的子模块、字面量 `import_module`/`__import__`）。包 `__init__.py` 里模块级 `__getattr__`（懒导出钩子）的函数体不追（否则 `src.core` 会把整套 Agent 拉进来），但记录映射供「属性导入」解析。
+- `build.spec` 执行时调用分析，把不可达的 `src/` 模块并入 `excludes`（另排除 openpyxl 的可选加速依赖 `lxml` 与 pygments 的可选依赖 `chardet`）；`hiddenimports` 不再含 `src.services.billing`（CLI 无引用）与 `src.tools.ocr.ocr_tool`（只在 `scripts/ocr_adapter.py` 开发调试降级分支用到；客户端模式由 `runtime/powershell_runner.py` 设环境变量后走服务端 `/ocr/parse`），其余条目只有 runtime 模块与协会核心模块。
+- `package_win.py` 一条命令打包 + 门禁（脚本逐字节、PYZ 模块集合相等、禁入第三方顶层包、体积上限 CLI exe 80 MiB / 安装包 185 MiB、`--help` 与 `self-check` 冒烟、安装包内嵌 CLI 与 `app.asar` CRC32/大小一致）。用法与失败处理见部署手册「打包命令」。
+
+开发约定：
+
+1. 新增依赖自动追踪：CLI 代码 import 到的 `src.*` 模块（含函数内 import）打包时自动带入，不需要登记。
+2. 动态导入必须写字面量：`importlib.import_module("完整.模块名")` 才会被可达性分析追到。
+3. 包 `__init__` 懒导出的属性被 CLI 用到时，要能由懒导出映射解析；解析不了打包会失败，按提示在 `build.spec` 的 `EXTRA_PROJECT_MODULES` 登记模块名（登记的模块连同祖先包一起进包）。
+4. 不要手工往 `hiddenimports` 加服务端模块。不可达的模块即使登记了也不会进包（`excludes` 优先），登记解决不了问题；确实要带入的模块走 `EXTRA_PROJECT_MODULES`，并受禁入包与体积门禁约束。
+5. 打包只走 `package_win.py`。直接 `pyinstaller build.spec` 产出的 CLI 同样是瘦身包、无法解析时同样报错，但体积、冒烟与安装包核对等门禁只在脚本里。
+
+#### 3.7.2 Playwright 浏览器预装方案（交付手册核心内容）
 
 客户电脑必须预装 Playwright 的 Chromium 浏览器，CLI 依赖它采集协会官网。交付手册写明以下步骤：
 

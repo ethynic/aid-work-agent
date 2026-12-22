@@ -7,6 +7,7 @@
 
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
+| Phase 10 | 安装包瘦身与通用打包脚本 | ✅ 完成（2026-12-22） | 开发自测 → 独立测试（两轮，另写 11 个独立用例）→ 只读评审（5 处已修）。独立测试发现 self-check 未真正隐藏且单测假通过，已修。最终代码回归 516 passed、5 subtests passed。重新打包：安装包 `AssociationClient-1.3.2-win-x64.exe`（162,199,342 字节，SHA256 `c02d54e1…cdcd27`，2026-12-22 18:38 打包，包内 CLI 与 `app.asar` 同构建产物一致）；内含 `association-cli.exe`（63,544,905 字节，SHA256 `9290bbea…22f9f`，包内 6 个脚本与仓库源码逐字节一致；冻结 exe 实跑 `--help`、`self-check`、`llm-judge` 通过）。真实站点第 1–2 步用仓库源码加按最终 exe 模块清单的屏蔽环境验证 4 家通过。未合并 master、未部署服务端、安装包未交付 |
 | Phase 7 | 官网步骤打不开：禁用浏览器「HTTPS 优先」、专用调试端口、浏览器探测与明确报错、首页二次跳转与换域名容错 | ✅ 完成（2026-12-21） | 独立测试 358 passed；CR 共 9 处已修（3 条 P1：采纳的域名未用于资料抽取；`wenxin_collect.py` 仓库根路径算错；Chrome 158 的 HTTPS 优先拦截 http 官网）。真机：前 5 家 4/5（石化网站故障），此前失败的 11 家 11/11 不再被拦，Edge 启动路径可用。安装包 `AssociationClient-1.2.2-win-x64.exe`（SHA256 `1294f17e…e464`）。遗留见文末；未合并 master |
 | Phase 8a | 服务端 `POST /api/client/v1/web-search`：DeepSeek Search，每次固定 0.2 积分 | ✅ 完成（2026-12-22） | 独立测试未发现缺陷；端点与路由测试 98 passed（含会话历史解析）。固定积分经 `credit_cost_override` 与扣减余额同事务落账，provider 报错返回 502 不扣费；顺带修复 402 响应头含中文导致客户端实收 500。未部署 |
 | Phase 8b | 第 1 步改用联网搜索，移除文心网页采集与第 4 步文心电话路径（秘书长电话直接走微信） | ✅ 完成（2026-12-22） | 客户端网关 `web_search`（402/401/404/5xx 映射）；官网核对改为主机与结果链接或摘要内链接一致并归一到站点根（逐字核对在 16 家真实结果里误拒 2 家）；文心模块、脚本与测试整体移除，浏览器模块改名 `collector_browser` |
@@ -229,6 +230,29 @@
 
 验证：开发自测 → 独立测试（另补 4 个测试文件）→ 只读评审。评审发现 1 条 P1：计费名称模块起初在 `runtime/llm_judge.py` 顶部导入，开发模式第 4 步入口只把 CLI 目录加进 `sys.path`，模块加载即 `ModuleNotFoundError`，已改为函数内导入并加回归测试；另改正 2 处文档。打包后的 exe 用假令牌与本地假服务端实跑 `llm-judge`，请求体带「协会信息收集·微信搜一搜判断联系电话」与协会名；第 1、2 步各段名称靠单元测试与包内模块核对，没有在真实台账里逐条看过。
 
+## Phase 10：安装包瘦身与通用打包脚本（2026-12-22）
+
+**目标**：CLI exe 从 161 MB 降到约 63.5 MB（安装包 259 MB → 约 162 MB）。机制自动化——代码变了打包时按可达性自动重算排除，不靠人工维护排除清单；一条命令出 CLI 与安装包并带门禁，依赖跑偏或体积反弹直接失败并说明原因。
+
+**机制**：
+
+- `clients/association-client-cli/build_reach.py`：静态可达性分析（AST，纯函数可单测）。根是 `main` 与 `runtime` 全部模块；沿 import 边追项目模块（顶层与函数内 import、相对导入、`from pkg import 子模块`、无 `__init__.py` 的命名空间包的子模块、字面量 `import_module`/`__import__`）；包 `__init__` 的懒导出钩子（`src/core`、`src/config`、`src/llm`、`src/services`）函数体不追、但记录映射供属性导入解析；输出可达集合、`src/` 排除清单、无法解析的属性导入。真实仓库当前可达 45 个项目模块（33 个 `src.*` + runtime + main），排除 1124 个；按 `build_reach._namespace_packages` 的口径 `src/` 下有 158 个命名空间包前缀，当前可达模块没有 import 指向它们。
+- `build.spec`：执行时把排除清单并入 `excludes`（另排除 `lxml`、`chardet`）；hiddenimports 去掉 `src.services.billing`、`src.tools.ocr.ocr_tool`；`EXTRA_PROJECT_MODULES` 供无法解析的属性导入时人工登记，登记的模块连同真实存在的祖先包一起保留（`build_reach.with_ancestors`，与 `package_win.py` 共用同一口径）。无法解析的属性导入非空即失败，直接 `pyinstaller build.spec` 与走脚本行为一致。
+- `main.py` 新增打包门禁专用入口 `self-check`（不登记进子命令列表，`--help` 不出现）：stdin 读模块名 JSON 数组逐个导入，并启动一次 Playwright 驱动（不起浏览器、不读配置、不联网），stdout 一行 JSON。用途：`--help`/`llm-judge` 通过不代表 `collect` 的动态导入路径不缺模块——主控 1.3.1 前试打时整包排除 `src.services` 后 `--help` 照样过，collect 会在客户机崩，所以门禁要把全部可达模块喂给它实跑。
+- `package_win.py`：预检（Node/npm、PyInstaller、py7zr）→ 可达性 → 打 CLI → 校验 CLI（包内 6 脚本与仓库逐字节一致；PYZ 项目模块与可达集合相等，多出即失败；禁入第三方顶层包不得出现；体积 ≤ 80 MiB，超限打印压缩后占用最大的前 20 个顶层包；`--help` 与 `self-check`（stdin 传可达集合）冒烟）→ 打安装包（`npm run package:win`）→ 校验安装包（内嵌 7z 归档里 `resources/cli/association-cli.exe` 与 `resources/app.asar` 同构建产物 CRC32/大小一致；体积 ≤ 185 MiB）→ 汇总字节数、SHA256、修改时间并提示登记版本表。
+
+**验证**：`tests/unit/clients/test_association_cli_build_reach.py`（假包树 + 真实仓库断言）、`test_association_cli_self_check.py`、`test_association_cli_package_win_gates.py`（纯逻辑门禁；读真实归档的函数由完整打包覆盖）；契约断言并入 `tests/unit/clients/test_phase8_packaging_contract.py`（hiddenimports 去 billing/ocr_tool、excludes 含 lxml/chardet、走 build_reach 机制、spec 无法解析即失败）。
+
+**验证记录（2026-12-22）**：
+
+- 开发自测 → 只读评审 5 处已修：① 命名空间包的子模块被整句跳过；② `EXTRA_PROJECT_MODULES` 的祖先包处理只写在 `build.spec` 里，脚本期望集合漏掉祖先包会误报「多出」；③ 直接执行 spec 时无法解析不报错；④ self-check 门禁失败只打印 stderr，丢掉失败模块报告；⑤ 文档三处与实际行为不符或过时（`hiddenimports` 误登记其实不会让模块进包，`excludes` 优先）。
+- 独立测试首轮发现 1 处代码问题并已修：`self-check` 用 `help=argparse.SUPPRESS` 并没有真正隐藏（`--help` 显示 `self-check ==SUPPRESS==`），对应单测因缩进写错恒真；改为解析参数前拦截首个参数，补入口级测试。另 4 处文档记录问题（回归数字口径、命名空间包数量、设计文档旧 spec 样例、`hiddenimports` 措辞）已改。
+- 回归（容器内，最终代码）：`tests/unit/clients/` 下 `test_association_cli_*.py`、`test_phase8_*.py`、`test_phase8e_*.py`、`test_llm_judge_dev_entry_import.py`，`tests/unit/services/` 下 `test_association_*.py`、`test_official_site_*.py`、`test_phase8_*.py`、`test_wechat_leader_search.py`，`tests/unit/api/` 下 `test_client_usage_stage_names.py`、`test_client_web_search.py`、`test_phase8_web_search_precheck.py`、`test_phase8e_server_stage_contract.py`，以及 `clients/wechat-souyisou-rpa/tests/test_llm_judge.py`：516 passed、5 subtests passed。
+- 独立测试（最终版本，未发现缺陷）：另写 11 个独立用例全过；核对运行期动态加载点都在可达集合内；冻结 exe 的 `--help`、`self-check`（自算可达集合全部导入、伪造模块被拒）、`llm-judge`（本地假服务端）通过；按最终 exe 模块清单屏蔽其余模块后回归 295 passed，与不屏蔽一致；临时副本上验证 spec 直接执行遇到无法解析的导入会在构建前失败、误登记 `src.services.billing` 被「PYZ 模块集合相等」门禁拦下。
+- 最终打包（`package_win.py` 全流程，退出码 0）：安装包 `AssociationClient-1.3.2-win-x64.exe`（162,199,342 字节，SHA256 `c02d54e1cc220f74038bf850d3f8f5815d67278dbd8b9ffd4d836a2c9dcecd27`，2026-12-22 18:38 打包）；内含 `association-cli.exe`（63,544,905 字节，SHA256 `9290bbeaabaae0c3b617109e9899b317454d353752a2cae5c40ddd1936822f9f`，包内 6 个脚本与仓库源码逐字节一致，`--help` 不含 `self-check`）。
+- 真实站点第 1–2 步：按最终 exe 的模块清单屏蔽其余模块（仿真冻结环境的可导入范围），用仓库源码跑 4 家协会 110 秒完成，没有被屏蔽的导入。焊接协会拿到秘书长，纺织工业联合会拿到秘书长与会员部、办公室负责人，机械工业联合会拿到办公室座机；船舶工业行业协会官网显示「网站升级中」，无导航可采。
+- 模块清单核对：最终 exe 与上述验证所用版本的模块清单完全一致（1569 个模块）。
+
 ## 预存问题处理
 
 改动前基线：Python 相关测试 210 通过；PowerShell 离线测试 `test-static.ps1` 与 `test-uia-result-targets.ps1` 在 master 上各有一条自 2026-08 起过时的断言（脚本为排查问题新增诊断输出后测试未同步），导致静态测试在第一条失败处中止、后续 204 条断言无法生效。本轮一并处理：脚本删除诊断日志里冗余的 `query='…'` 片段（同一行已有 person/assoc），过时断言改为「除用于定位活元素的 name 外不携带结果文本，且明文日志不出现 point name」。
@@ -260,4 +284,6 @@
 - 搜索结果只含子系统子域名（如 `member.` 开头）时，官网可能取到子系统地址；提示词要求优先主站，没有额外机制。
 - Phase 8e 的名称没有在真实服务端台账里逐条核对，服务端部署后需要看一次客户端「积分明细」与管理后台「客户端运行日志」；管理后台列表的阶段列宽 130px，新名称折行显示。
 - 模型调用的名称由客户端写入，搜索行的名称与旧代码名对照由服务端负责：只升级客户端时模型调用的名称已是新的，搜索行要等服务端升级（服务端只有 8a 没有本轮改动时，搜索行记代码名 `web_search`，不在对照表里；更早的服务端没有搜索）。
+- Phase 10 没有用最终 exe 跑采集：第 1–2 步的真实站点验证用的是仓库源码加按最终 exe 模块清单的屏蔽环境；微信两步没有重跑（RPA 脚本本轮未改，包内 6 个脚本与仓库源码逐字节一致）；安装包没有实际安装并启动 GUI。
+- 安装包剩余体积主要是 Electron 壳（压缩后约 98 MB）与 Playwright 自带的 node 驱动（压缩后约 38.5 MB）。按 zlib 估算，裁掉多余语言包、DirectX 着色器编译器、软件渲染器等约可再减 28 MB；node 驱动要改成原生 CDP 协议才能去掉。本轮未做。
 

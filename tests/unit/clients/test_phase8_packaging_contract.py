@@ -55,3 +55,32 @@ def test_main_constructs_providers_without_wenxin_arguments():
     assert constructions, "main.py 应构造 ProjectAssociationProviders"
     for keywords in constructions:
         assert all("wenxin" not in (name or "").lower() for name in keywords)
+
+
+def test_build_spec_hiddenimports_drop_billing_and_ocr_tool():
+    """瘦身契约：billing 与 ocr_tool 不再进 hiddenimports（CLI 无引用 /
+    只在开发调试脚本用，见 docs/tools/association-client-design.md §3.7）。"""
+    spec = (CLI_ROOT / "build.spec").read_text(encoding="utf-8")
+    assert "src.services.billing" not in spec
+    assert "src.tools.ocr.ocr_tool" not in spec
+
+
+def test_build_spec_excludes_optional_third_party_deps():
+    """openpyxl 的可选加速 lxml（连带 bs4）与 pygments 的可选 chardet 排除。"""
+    spec = (CLI_ROOT / "build.spec").read_text(encoding="utf-8")
+    assert '"lxml"' in spec
+    assert '"chardet"' in spec
+
+
+def test_build_spec_uses_build_reach_for_project_exclusions():
+    """排除机制走 build_reach 静态可达性分析，并提供人工登记入口。"""
+    spec = (CLI_ROOT / "build.spec").read_text(encoding="utf-8")
+    assert "import build_reach" in spec
+    assert "EXTRA_PROJECT_MODULES" in spec
+
+
+def test_build_spec_fails_on_unresolvable_attribute_imports():
+    """直接 pyinstaller build.spec 与走脚本行为一致：无法解析即失败并提示登记。"""
+    spec = (CLI_ROOT / "build.spec").read_text(encoding="utf-8")
+    assert "_reach.unresolvable" in spec
+    assert "raise SystemExit" in spec

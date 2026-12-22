@@ -1,6 +1,6 @@
 # 协会客户端（协会信息收集助手）部署手册
 
-> 适用版本：`AssociationClient-1.3.1-win-x64.exe`（2026-12-22 打包）
+> 适用版本：`AssociationClient-1.3.2-win-x64.exe`（2026-12-22 打包）
 > 关联设计文档：[association-client-design.md](../../tools/association-client-design.md)
 > 目标读者：负责给客户上门部署的运营/实施人员。
 > 生产服务端地址：`https://agent.aidingyi.cn`（注意：`agent2.aidingyi.cn` 是测试环境，**不要给客户用**）
@@ -11,20 +11,36 @@
 
 | 版本 | 打包时间 | 更新内容 | 产物 |
 |------|----------|----------|------|
+| 1.3.2 | 2026-12-22 18:38 | 安装包瘦身，功能与 1.3.1 相同（服务端要求同 1.3.1）：CLI exe 里用不到的服务端模块在打包时按可达性自动排除，CLI 从 161 MB 降到 63.5 MB，安装包从 259 MB 降到 162 MB。打包改为一条命令 `python clients/association-client-cli/package_win.py`，带体积与依赖门禁（见下方「打包命令」）。详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.3.2-win-x64.exe`（162,199,342 字节，约 162 MB，SHA256 `c02d54e1cc220f74038bf850d3f8f5815d67278dbd8b9ffd4d836a2c9dcecd27`）；内含 `association-cli.exe`（63,544,905 字节，SHA256 `9290bbeaabaae0c3b617109e9899b317454d353752a2cae5c40ddd1936822f9f`，包内 6 个脚本与仓库源码逐字节一致） |
 | 1.3.1 | 2026-12-22 15:59 | ① 每段计费在积分明细里改为一眼能懂的中文名称（如「协会信息收集·官网首页导航选页」「协会信息收集·微信搜一搜判断联系电话」），不再显示 `official_profile` 这类代码名；② 第 4 步判断联系电话的流水补上协会名。**服务端须同步升级**：联网搜索两行的名称与 2026-12-22 之前旧记录的可读对照由服务端完成（服务端同时须包含 1.3.0 要求的 `POST /api/client/v1/web-search`）。合并 master 后打包，其余同 1.3.0。详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.3.1-win-x64.exe`（约 259 MB，SHA256 `c01cdfe7b93dc60fca706a877c0988426de6fa6f6b9eac6531ea7291673edc13`）；内含 `association-cli.exe`（161,263,448 字节，SHA256 `6620ea891718d30e537498ede7def61fe6932f41cd0220c8059fddb89dc9c770`，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.3.0 | 2026-12-22 13:44 | ① 第 1 步不再用文心一言网页（隔一会儿要登录、不稳定），改走服务端联网搜索接口（DeepSeek Search，每次固定 0.2 积分，常规每家 1 次、最多 3 次）；② 官网采集不再按关键词广度遍历，改为 LLM 从首页导航选页、必要时在官网域名内定向搜索一次，点击型站点和异步渲染的名单页也能拿到；③ 去掉用文心查秘书长电话的快速路径，秘书长电话与其余角色一样直接走微信搜一搜。真机（第 1、2 步真实链路）：16 家官网 16/16、秘书长 12/16。**服务端须先升级到包含 `POST /api/client/v1/web-search` 的版本**，否则第 1 步退回不联网直出、经常拿不到官网。详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.3.0-win-x64.exe`（约 259 MB，SHA256 `ba49e7c6d05bae45c1928aadb3e1a01936a048741d2bf333dbe82d37f98bf14f`）；内含 `association-cli.exe`（161,217,255 字节，SHA256 `c0cfc73817a5df935790bb5cb387fe33ae26ae7e657957a724af72c638191f82`，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.2.2 | 2026-12-21 13:51 | 修复官网步骤打不开：① 新版 Chrome / Edge 的「HTTPS 优先」会把只有 http 的协会官网改写成 https 并拦截（`ERR_BLOCKED_BY_CLIENT`，50 家清单里 9 家受影响），启动浏览器时已关闭该自动升级；② 改用专用调试端口 9333，不再借用 BOSS 简历助手的浏览器；③ 浏览器探测加入系统自带的 Edge 与注册表登记的路径，找不到或起不来浏览器时批次直接报 `BROWSER_NOT_FOUND` / `WENXIN_BROWSER_NOT_READY` 停止，不再跳过官网照常扣积分；④ 首页加载后立即跳转的官网（钢铁工业协会）和整站换域名的官网（机械工业联合会）现在能正常采集。**1.2.1 及更早版本在新版 Chrome 上只有 http 的官网全部打不开，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.2-win-x64.exe`（约 259 MB，SHA256 `1294f17eb82216f8190846c60f8ee6a125b1c49897af857821ff2dc7b4cae464`）；内含 `association-cli.exe`（161,209,759 字节，SHA256 `1d0100447f0ea560333216b4cfd6a4fa640ac1d44bee4d469a4860bb6f61c9e7`，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.2.1 | 2026-12-17 10:45 | 修复批量采集拿不到数据的问题：文心页面改版后第 1 步取到的是「追问建议」而非回答（拿不到官网）；停止后再跑每次搜索必败且被当成「未搜索到」；搜一搜详情页误把分区标题当结果卡，整条查询作废；列表页判出的座机在收尾时丢失。批次因微信会话错误或余额不足中止时，未处理的协会进结果表并回填输入框，提示按原因措辞。诊断日志里的联系电话打码。CLI 排除用不到的 `pymupdf`，体积回到约 161MB。**1.2.0 不含这些修复：当前文心页面下第 1 步取不到基础信息，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.1-win-x64.exe`（约 259MB）；内含 `association-cli.exe`（约 161MB，包内 RPA 脚本与仓库源码逐字节一致） |
 | 1.2.0 | 2026-12-05 | 联系电话改为「手机优先、无手机用座机」（Excel 表头改为「联系电话」）；微信搜一搜输入操作按[桌面客户端输入操作实现规范](../development/desktop-client-operation-reliability.md)重做（原子组合键、复制证据链、打开前核实主窗口键盘焦点、识别停靠形态页面），真机连续搜索 50/50；修复 200% 缩放下采集不打开详情页；默认触发改为按键路径。**此前的安装包不含这些修复，交付前请换用本版。** 详见[开发计划](../../plans/plan-association-contact-reliability.md)。 | `AssociationClient-1.2.0-win-x64.exe`（约 258MB）；内含 `association-cli.exe`（约 160MB，包内 RPA 脚本与仓库源码逐字节一致） |
 
-打包命令（Windows，先 CLI 后 GUI）：
+打包命令（Windows，一条命令产出 CLI 与安装包，脚本自带门禁，不要手工打包）：
 
 ```bash
-cd clients/association-client-cli && pyinstaller build.spec --noconfirm --clean   # 产出 dist/association-cli.exe
-cd ../association-client && npm ci && npm run package:win                        # 产出 release/AssociationClient-<version>-win-x64.exe
+python clients/association-client-cli/package_win.py                # CLI exe + 安装包
+python clients/association-client-cli/package_win.py --cli-only     # 只打 CLI exe
 ```
 
-`pyinstaller` 需在装有项目 `requirements.txt` 与本目录 `requirements.txt` 依赖的 Python 3.11+ 环境中执行（CLI 引用 `src/` 下多个模块）。安装包版本号取自 `clients/association-client/package.json`。
+构建环境要求：
+
+- Python 3.11+，且能 import `PyInstaller==6.22.3` 与 `py7zr==1.1.4`（即项目 `requirements.txt` 加 `clients/association-client-cli/requirements.txt`；py7zr 用于读安装包内嵌 7z 归档核对产物一致）。
+- 打安装包时 Node/npm 需在 PATH；安装包版本号取自 `clients/association-client/package.json`。
+
+门禁内容：可达性分析（从 CLI 入口不可达的 `src/` 模块自动排除；出现无法解析的属性导入会失败并提示登记）；包内 6 个脚本与仓库逐字节一致；PYZ 项目模块与可达集合相等（多出说明排除没生效）；禁入第三方顶层包（onnxruntime、pandas、numpy 等）不得出现；体积上限 CLI exe ≤ 80 MiB、安装包 ≤ 185 MiB；`--help` 与 `self-check`（导入全部可达模块 + 启动一次 Playwright 驱动）冒烟；安装包内嵌 CLI 与 `app.asar` 同构建产物 CRC32/大小一致。
+
+门禁失败时按 `[门禁失败]` 打印的原因处理，处理后重跑脚本，不要绕过门禁手工打包：
+
+- 无法解析的属性导入 → 在 `build.spec` 的 `EXTRA_PROJECT_MODULES` 登记模块名（登记的模块连同祖先包一起进包）。
+- 「PYZ 项目模块与可达集合不相等」→ 多出：`build.spec` 的排除清单被手改，恢复为按 `build_reach` 的结果自动生成；缺少：新模块没进包，按提示的模块名排查导入写法（动态导入要用字面量完整模块名）。
+- 「禁入的第三方顶层包出现在包内」→ 可达模块新增了对重型依赖的 import，按输出的包名找到引入点，用不到就不 import；确属 CLI 必需再评估禁入清单与体积上限。
+- 体积超上限 → 输出列出压缩后占用最大的前 20 个顶层包，对照上一版定位新增的大依赖。
+- `self-check` 失败 → 输出里有导入失败的模块与错误信息，说明该模块依赖的包没进包，修正后重跑。
+
+只改 Electron 壳、CLI 源码没动时，可以用已有的 `dist/association-cli.exe` 执行 `npm run package:win` 只重打安装包（见「坑 1.5」）。
 
 ## 0. ⚠️ 上线前必读（两个已知坑，必须先处理）
 
@@ -64,9 +80,9 @@ node scripts/package-win.mjs   # electron-builder 重新出 release/AssociationC
 这是一个**两层结构**的桌面应用：
 
 ```
-AssociationClient-1.0.0-win-x64.exe（NSIS 安装包，约 218MB）
+AssociationClient-win-x64.exe（NSIS 安装包，1.3.2 起约 162MB，之前约 259MB）
   ├─ Electron GUI「协会信息收集助手」（用户双击的入口）
-  └─ resources/cli/association-cli.exe（PyInstaller 打的命令行，约 120MB，业务逻辑全在这）
+  └─ resources/cli/association-cli.exe（PyInstaller 打的命令行，1.3.2 起约 63.5MB，业务逻辑全在这）
        └─ Python 解释器已打包进 exe 内，客户机器无需装 Python
 ```
 

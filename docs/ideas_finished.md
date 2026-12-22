@@ -384,6 +384,7 @@
 | 20260518-2229 | Word 模板占位符填充增强（场景一） | ✅ 已完成开发（三智能体流程）。 | [设计](tools/word/word_tool_design.md) | — |
 | 20261204-1020 | 协会客户端联系电话座机降级与微信输入可靠性 | ✅ 已完成开发（2026-12-05）：座机降级与搜一搜输入可靠性，真机搜索 50/50，已重打 1.2.0 安装包 | [设计](tools/association-profile-enrichment-design.md) · [输入规范](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-association-contact-reliability.md) |
 | 20261216-1418 | 协会客户端全量运行阻断缺陷修复 | ✅ 已完成开发（2026-12-22）：阻断缺陷与官网打不开已修复，联网搜索替代文心、官网采集改为目标导向、计费段改为中文名称，已合并 master，1.3.1 安装包待交付（服务端待部署） | [设计](tools/association-client-design.md) | [计划](plans/plan-association-contact-reliability.md) |
+| 20261222-1630 | 协会客户端安装包瘦身与通用打包脚本 | ✅ 已完成开发（2026-12-22）：CLI 161 MB → 63.5 MB、安装包 259 MB → 162 MB，一条命令打包并带体积与依赖门禁；1.3.2 安装包已打好，未合并 master | [设计](tools/association-client-design.md) | [计划](plans/plan-association-contact-reliability.md) |
 
 ## 渠道集成
 
