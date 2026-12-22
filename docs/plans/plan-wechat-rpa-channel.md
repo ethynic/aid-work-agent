@@ -40,21 +40,21 @@
 
 单测（连接器独立，不 import src）：判据/解密固定样本回归（my_wechat 实测报文作 fixture）、水位推进/回退、分表漂移模拟、攒批与截断边界、引导文件解析。
 
-验收：lan-72 双实例连续 24h 读链路无丢失（对照手工发消息）；崩溃重启后水位不回退、不重复上报。
+验收：lan-72 双实例连续 24h 读链路无丢失（对照手工发消息）；崩溃重启后水位不回退、不重复上报；**分表漂移前后幂等键（`{chat_id}_{local_id}`）不重不漏**（模拟重登录 25 张→5 张场景）。
 
 ## M2 平台端入站收口与消息管线
 
 任务：
 
-1. 三接口实现：`inbound/{bind_id}` / `outbound/{bind_id}`(+ack) / `heartbeat/{bind_id}`，鉴权 Bearer token（哈希存储，绑定配置短缓存）
-2. **入站轻量收口（设计 §5.4）**：请求路径 = 鉴权 → Redis SETNX 幂等预检 → 队列投递（Redis Stream/List）→ 202；**零 DB 写、零 LLM**
-3. 消费 worker：批量落库（`channel_sessions`/`channel_messages`/`channel_message_dedup`，multi-row `INSERT ... ON CONFLICT DO NOTHING`）、session 组装（`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`，走 `src/channels/session.py`）
+1. 三接口实现：`inbound/{bind_id}` / `outbound/{bind_id}`(+ack) / `heartbeat/{bind_id}`，鉴权 Bearer token（哈希存储，绑定配置短缓存 TTL≤心跳间隔）；心跳携带 `recent_chats` 候选群清单供管理后台 chat_id 回填（设计 §5.3）
+2. **入站同步收口（设计 §5.4 评审定版）**：请求路径 = 鉴权 → Redis SETNX 幂等预检（键前缀登记 CacheKeys）→ 同步批量落库 + session 组装 → `asyncio.create_task` 后台判定/回答（与既有渠道回调「立即 2xx + create_task」形态一致）；**无队列、无消费 worker**，遵守「不新增渠道专用投递管线」纪律
+3. 同步落库路径：批量落库（`channel_sessions`/`channel_messages`/`channel_message_dedup`——client_msg_id 映射到主键列 `message_id`，multi-row `INSERT ... ON CONFLICT DO NOTHING`）、session 组装（`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`，走 `src/channels/session.py`；群聊 user_id=绑定账号 wxid）
 4. 触发判定三模式（mention_only / mention_or_business / all）+ 同群 30s 合并窗口**合并判定**；判定结果（triggered+reason）落 channel_messages metadata
-5. db 变更（`db_update.yaml` 单条目）：`wechat_rpa_outbound` 表 + 索引；渠道枚举四处同步（`enums.py` / `enums.ts` / 双 locale errors）
-6. 计费：回答链路复用渠道既有通路；触发判定 LLM `source_type='wechat_rpa_trigger'` 独立落账；不触发/低置信 0 计费记录也落库（billing_audit.md §3 自检附 PR）
+5. db 变更：`wechat_rpa_outbound` 表 + 索引，**`db_update.yaml` 条目 + `init-postgres.sql` 两文件同步**（database_dev.md 强制）；渠道枚举四处同步（`enums.py` / `enums.ts` / 双 locale errors）
+6. 计费（已裁决 2026-12-22 单独计费）：回答链路复用渠道既有通路；触发判定 LLM `source_type='wechat_rpa_trigger'` 独立落账并计积分；不触发/低置信 0 计费记录也落库（billing_audit.md §3 自检附 PR）
 7. 渠道消息读写分离核对：只写 `channel_sessions`/`channel_messages`，严禁 `chat_messages`
 
-验收：隔离库 SQL 用例（outbound 表 + dedup ON CONFLICT）；压测单批 100 条入站请求路径 <50ms；重复批次 duplicates 计数正确；幂等重放不产生重复落库。
+验收：隔离库 SQL 用例（outbound 表 + dedup ON CONFLICT）；单批 100 条入站同步路径 p95 < 1s（含批量落库、零 LLM）；重复批次 duplicates 计数正确；幂等重放不产生重复落库；后台任务异常进 log_error（丢任务窗口可审计）。
 
 ## M3 回答与出站链路
 
@@ -75,7 +75,7 @@
 1. 按群收敛出队：每群保留「当前待答问题」（新消息覆盖旧草稿），队列深度 O(群数)
 2. 优先级出队（@ 直通 > 业务判定）+ `expire_at` 主动丢弃（`suppressed_stale` 落库）+ 多群轮转公平调度
 3. 风控参数表全量生效：单账号日 200 / 单群日 30 / 突发熔断（10min>15 暂停 30min）/ 夜间静默占位 / 发送失败熔断；**计数器全部存 Redis**（键前缀登记 CacheKeys + 主动失效入口）
-4. 背压降级：队列深度/消费延迟进健康页指标；积压超阈值 audit-only 延后落库、`at_self` 永不丢
+4. 过载观测：后台任务积压/回答延迟进健康页指标（无队列无 Redis 积压，§6.4 调度限界兜底）；`at_self` 永不丢（同步落库在请求路径，连接器即时单发）
 5. 熔断期间入站照常落库、暂停回复（`suppressed_rate_limit`），恢复不补发
 
 验收：模拟 100 群 × 高频入站的压测脚本，验证出队公平性/过期丢弃/熔断恢复全流程；Redis 计数器多 worker 一致性。
@@ -97,7 +97,7 @@
 任务：
 
 1. **50 群规模 checkpoint 长跑 ≥7 天**（设计 §12 专项）：WAL 代际切换 + 重登录分表漂移 + 水位不回退；测试群源用测试号自建 + 真实流量注入
-2. 入站削峰/背压演练：人为积压 → 降级行为 → 恢复
+2. 高频入站压力演练：速率接近同步处理上限 → 后台任务积压观测（健康页指标）→ 按群收敛/过期丢弃限界生效 → 回落恢复
 3. 合并判定 + 按群收敛 + 过期丢弃端到端验证（`suppressed_stale` 审计可查）
 4. 设计 §12 验收清单逐项核对收口；遗留项如实登记
 
