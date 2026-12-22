@@ -25,6 +25,8 @@ export default {
       leadDesc: 'Notifies when a customer leaves contact info (mobile, landline, email) in a WeChat Customer Service session',
       scheduledLabel: 'Scheduled Task Notification',
       scheduledDesc: 'Notification after each run of a scheduled task',
+      wecomAccountAlertLabel: 'WeCom Service Offline Alert',
+      wecomAccountAlertDesc: 'Pushes to the selected group notification config when a WeCom service account goes offline (configured in the WeCom auto chat task details)',
       outbound:
         'Outbound notifications (Feishu / DingTalk / WeCom group bots) require adding a group bot to the group first, then configuring the Webhook URL as the rule\'s outbound target. See "How to get a webhook?" when editing a rule.',
     },
@@ -61,8 +63,11 @@ export default {
       taskEventsHint:
         'This rule does not automatically apply to tenant-wide tasks -- it takes effect only after being selected by a task in the "Notification Rules" section of the scheduled task editor.',
       tenantLevelHint: '{event} is a tenant-level event and needs no match conditions',
+      accountAlertHint: 'This rule does not automatically apply to all WeCom accounts -- it takes effect only after being selected by an account via "Offline Alert" in the WeCom auto chat task details.',
       taskOwnerFixed: 'Task Owner',
       taskOwnerHint: 'In-app notifications are always sent to the task owner and cannot be changed',
+      alertOwnerFixed: 'Configured By',
+      alertOwnerHint: 'In-app notifications are always sent to the user who configured the push and cannot be changed',
       enabledLabel: 'Enabled',
       enableRule: 'Enable this rule (no matching or notification while disabled)',
     },
@@ -145,6 +150,7 @@ export default {
     event: {
       lead: 'Lead Capture',
       scheduled: 'Scheduled Task Notification',
+      wecomAccountAlert: 'WeCom Service Offline Alert',
       creditLow: 'Credit Reminder',
       tenantExpiry: 'Expiry Reminder',
       abuse: 'Abuse Alert',
@@ -159,6 +165,7 @@ export default {
       kfAssignee: 'Lead Owner',
       tenantAdmins: 'Tenant Admins',
       taskOwner: 'Task Owner',
+      alertOwner: 'Configured By',
     },
     provider: {
       feishuBot: 'Feishu Group Bot',
@@ -169,6 +176,7 @@ export default {
     condition: {
       allTaskEvents: 'All task events',
       allTenantLevel: 'All (tenant level)',
+      accountAlertSelected: 'Effective after being selected by a WeCom account',
       kfChannel: 'WeChat service channel: {name}',
       kfNames: 'Service accounts: {names}',
       allKf: 'All service accounts',

@@ -135,6 +135,19 @@
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.agent') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ agentName(detailTask.agent_id) }}</dd></div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.device') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.device_name || $t('wecom.proxy.noName') }}</dd></div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.account') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]">{{ detailTask.wecom_account_name || $t('wecom.proxy.noName') }}</dd></div>
+                <div class="md:col-span-2 flex items-start gap-2 flex-wrap">
+                  <dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.accountAlert') }}</dt>
+                  <dd class="m-0 text-default flex-1 min-w-0">
+                    <span v-if="accountAlertRuleName" class="[overflow-wrap:anywhere]" data-testid="account-alert-info">
+                      {{ accountAlertRuleName }}<template v-if="accountAlertChannels"> · {{ accountAlertChannels }}</template>
+                    </span>
+                    <span v-else class="text-muted" data-testid="account-alert-info">{{ $t('wecom.proxy.accountAlert.notConfigured') }}</span>
+                    <span v-if="accountAlertLastText" class="block text-xs text-muted" data-testid="account-alert-last">{{ accountAlertLastText }}</span>
+                    <span v-if="accountAlertError" class="block text-xs text-danger-700" data-testid="account-alert-error">{{ accountAlertError }}</span>
+                  </dd>
+                  <BaseButton v-if="detailTask.status !== 'deleted'" size="sm" intent="secondary" class="shrink-0"
+                    data-testid="configure-account-alert" @click="alertModalOpen = true">{{ $t('wecom.proxy.accountAlert.configure') }}</BaseButton>
+                </div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.createdAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.created_at) }}</dd></div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.updatedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.updated_at) }}</dd></div>
                 <div v-if="detailTask.deleted_at" class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.deletedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.deleted_at) }}</dd></div>
@@ -377,6 +390,12 @@
         <BaseButton :intent="confirmState?.intent || 'primary'" :disabled="actionPending(confirmState?.taskId || 0)" @click="runConfirmed">{{ $t('common.button.confirm') }}</BaseButton>
       </template>
     </BaseModal>
+
+    <!-- ==================== 企微账号掉线推送配置弹框 ==================== -->
+    <WecomAccountAlertConfig v-if="detailTask" v-model="alertModalOpen" :task-id="detailTask.id"
+      :device-name="detailTask.device_name || $t('wecom.proxy.noName')"
+      :account-text="detailTask.wecom_account_name || detailTask.wecom_account_id || $t('wecom.proxy.noName')"
+      :current-alert="accountAlert" @saved="onAccountAlertSaved" />
   </div>
 </template>
 
@@ -395,11 +414,12 @@ import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
+import WecomAccountAlertConfig from '@/components/wecomConversation/WecomAccountAlertConfig.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
-  createProxyTask, deleteProxyTask, editProxyTask, getProxyTask, listProxyTasks,
+  createProxyTask, deleteProxyTask, editProxyTask, getProxyAccountAlert, getProxyTask, listProxyTasks,
   proxyErrorText, recoverProxyTarget, startProxyTask, stopProxyTask,
-  type ProxyMonitorRetry, type ProxyRecoveryMode,
+  type ProxyAccountAlert, type ProxyMonitorRetry, type ProxyRecoveryMode,
   type ProxyBatchEndJson, type ProxyBatchReply, type ProxyBatchUnanswered,
   type WecomProxyBatch, type WecomProxyTask, type WecomProxyTarget,
 } from '@/api/wecomProxy'
@@ -629,6 +649,8 @@ async function loadDetail() {
   const seq = ++detailSeq
   const snapshotAtRequest = listSnapshot
   detailLoading.value = true
+  // 掉线推送配置与详情一并读取（刷新、轮询、重查详情都会更新「最近推送」）
+  void loadAccountAlert()
   try {
     const value = await getProxyTask(Number(id), { batchLimit: BATCH_PAGE_SIZE })
     if (seq !== detailSeq || detailId.value !== id) return
@@ -696,6 +718,9 @@ watch(detailId, id => {
   detailLoading.value = false
   detailError.value = ''
   batchesHasMore.value = false
+  accountAlert.value = null
+  accountAlertError.value = ''
+  accountAlertSeq++
   if (id && detailPageActive.value) void loadDetail()
 })
 
@@ -707,6 +732,61 @@ watch(canPollDetail, (enabled, _, onCleanup) => {
     if (canPollDetail.value) void loadDetail()
   }, DETAIL_POLL_INTERVAL_MS)
   onCleanup(() => clearTimeout(timer))
+})
+
+// ==================== 企微账号掉线推送（账号维度配置，随详情一并读取；失败不阻塞详情） ====================
+
+const accountAlert = ref<ProxyAccountAlert | null>(null)
+const accountAlertError = ref('')
+const alertModalOpen = ref(false)
+// 独立请求序号（参照 detailSeq/listSeq）：弹框保存成功后作废在途读取，
+// 避免旧响应覆盖刚保存的配置；不动 detailViewVersion，它还用于确认框
+let accountAlertSeq = 0
+
+async function loadAccountAlert() {
+  const id = detailId.value
+  if (!id) return
+  const seq = ++accountAlertSeq
+  try {
+    const value = await getProxyAccountAlert(Number(id))
+    if (seq !== accountAlertSeq) return
+    accountAlert.value = value.account_alert ?? null
+    accountAlertError.value = ''
+  } catch (error) {
+    if (seq !== accountAlertSeq) return
+    accountAlertError.value = t('wecom.proxy.accountAlert.loadFailed', { error: proxyErrorText(error) })
+  }
+}
+
+/** 弹框保存成功后就地刷新行展示并作废在途读取，不重查详情。 */
+function onAccountAlertSaved(alert: ProxyAccountAlert) {
+  accountAlertSeq++
+  accountAlert.value = alert
+  accountAlertError.value = ''
+}
+
+const PROVIDER_LABEL_KEYS: Record<string, string> = {
+  feishu_bot: 'saasTenant.notificationRules.provider.feishuBot',
+  dingtalk_bot: 'saasTenant.notificationRules.provider.dingtalkBot',
+  wecom_bot: 'saasTenant.notificationRules.provider.wecomBot',
+  smtp: 'saasTenant.notificationRules.provider.smtp',
+}
+
+const accountAlertRuleName = computed(() => accountAlert.value?.rule?.name || '')
+const accountAlertChannels = computed(() => {
+  const targets = accountAlert.value?.rule?.targets || []
+  return [...new Set(targets.map(item => {
+    const key = PROVIDER_LABEL_KEYS[item.provider]
+    return key ? t(key) : item.provider
+  }))].join('、')
+})
+const accountAlertLastText = computed(() => {
+  const alert = accountAlert.value
+  if (!alert?.alerted_at) return ''
+  return t('wecom.proxy.accountAlert.lastAlert', {
+    time: formatTime(alert.alerted_at),
+    reason: alert.alerted_reason ? alertedReasonText(alert.alerted_reason) : '',
+  })
 })
 
 const activeTargets = computed(() => (detailTask.value?.targets || []).filter(item => item.status === 'active'))
@@ -755,13 +835,22 @@ const RECOVERY_CAUSES: Record<string, string> = {
   CONTENT_UNAVAILABLE: 'content',
 }
 
+function recoveryCauseKey(reason: string): string {
+  if (Object.prototype.hasOwnProperty.call(RECOVERY_CAUSES, reason)) return RECOVERY_CAUSES[reason]!
+  return reason.startsWith('submit_rejected:') ? 'unknownSubmit' : 'unknownClient'
+}
+
 function recoveryCause(retry: ProxyMonitorRetry) {
-  if (Object.prototype.hasOwnProperty.call(RECOVERY_CAUSES, retry.reason)) return RECOVERY_CAUSES[retry.reason]
-  return retry.reason.startsWith('submit_rejected:') ? 'unknownSubmit' : 'unknownClient'
+  return recoveryCauseKey(retry.reason)
 }
 
 function recoveryReason(retry: ProxyMonitorRetry) {
   return t('wecom.proxy.recovery.causes.' + recoveryCause(retry) + '.label')
+}
+
+/** 掉线推送原因文案与页面「异常等待自动恢复」同一套说辞（RECOVERY_CAUSES）。 */
+function alertedReasonText(reason: string): string {
+  return t('wecom.proxy.recovery.causes.' + recoveryCauseKey(reason) + '.label')
 }
 
 function recoveryGuide(retry: ProxyMonitorRetry) {
@@ -1111,7 +1200,7 @@ function errorText(error: unknown): string { return error instanceof Error ? err
 onMounted(() => {
   void loadList()
   void loadAgents()
-  // 深链进入详情（?task=id）时首查详情
+  // 深链进入详情（?task=id）时首查详情（含掉线推送配置）
   if (detailId.value) void loadDetail()
 })
 onActivated(() => {

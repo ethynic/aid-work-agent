@@ -337,6 +337,25 @@ CREATE TABLE IF NOT EXISTS wecom_scheduled_send_settings (
 )
 """
 
+# 企微账号掉线推送配置（P77，wecom-conversation 设计 §9.3）：主键即
+# 「租户＋固定设备＋企微账号」。user_id 是配置人（站内信接收人）；
+# notification_rule_id 为空表示不推送；alerted_at/alerted_reason 是
+# 「本次掉线已推送」的标记，账号恢复健康时清除。
+ACCOUNT_ALERTS_DDL = """
+CREATE TABLE IF NOT EXISTS bs_wecom_account_alerts (
+    tenant_id TEXT NOT NULL,
+    device_id UUID NOT NULL,
+    wecom_account_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    notification_rule_id TEXT,
+    alerted_at TIMESTAMPTZ,
+    alerted_reason TEXT,
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    PRIMARY KEY (tenant_id, device_id, wecom_account_id)
+)
+"""
+
 _DDL_ITEMS = (
     CONVERSATIONS_DDL,
     CONVERSATIONS_OWNER_INDEX_DDL,
@@ -358,6 +377,7 @@ _DDL_ITEMS = (
     SCHEDULED_SENDS_QUEUE_INDEX_DDL,
     SCHEDULED_SENDS_HISTORY_INDEX_DDL,
     SCHEDULED_SEND_SETTINGS_DDL,
+    ACCOUNT_ALERTS_DDL,
 )
 
 

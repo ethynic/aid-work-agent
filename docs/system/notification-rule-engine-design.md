@@ -2,6 +2,7 @@
 
 > 日期：2026-10-28；版本：v0.3；状态：📋 设计完成，待评审
 > 开发状态（2026-11-24 补记）：✅ 已开发完成——规则引擎本体（Phase 1/2，落地定版见 §14）与定时任务通知规则扩展（§15，2026-11-02）均已落地，完成记录见 §15 末；原开发计划已清理（Git 历史可查）。
+> 2026-12-22 追加 §16：企微客服异常推送规则类型，设计已评审，随企微账号掉线群推送（P77）开发。
 > v0.3：移除转人工通知（企微已有即时触达，不再做超时升级兜底）；留资通知明确**两层配置**——渠道配置层（wecom_kf 渠道级，该渠道产生的留资都走该规则）与客服账号层（单账号级，该账号产生的留资都走该规则），同一留资两层都有规则时**都通知**；渠道配置页与客服账号弹框分别提供规则引擎深链。
 > 上游基础设施：[统一通知基础设施设计](notification-infrastructure-design.md)（核心 + Web Push 已合入）
 > 演进对象：[租户管理员通知设计](tenant-admin-notification-design.md)（Phase 1 已开发未部署，本设计将其"管理员展开 + 租户级四选一目标"收编为规则引擎的预置默认规则）
@@ -257,4 +258,13 @@ CREATE INDEX IF NOT EXISTS idx_notification_target_rule
 4. 普通用户新增只读接口 `GET /api/notifications/task-rules`（本租户 enabled 的 `scheduled.task` 规则 + 渠道目标脱敏摘要），供任务编辑下拉选用；规则 CRUD 仍仅租户管理员。
 
 **开发完成记录（2026-11-24 补记；原开发计划已清理，Git 历史可查）**：✅ 开发完成（2026-11-02）。数据库三处同步（`db_update` 追加 `2026-11-02 12:00:00` 幂等块）；通知模块后端（规则类型 `scheduled.task`、`list_task_rules`、展开快照路由）；定时任务后端（发布侧规则优先、旧目标兜底，聊天工具 `list_notify_rules`/`set_notify_rule`）与前端（规则页、任务编辑弹窗改通知规则）均完成。三智能体闭环：后端 369 passed（9 失败均为存量——web_push 缺 py_vapid ×8、留资渲染空格断言 ×1），前端 TaskPlanView 17/17 与 notifications 套件 125 全过、build 通过；CR 无 P0/P1。
+
+## 16. 企微客服异常推送规则类型（2026-12-22）
+
+企微聊天客服的账号掉线推送接入规则引擎。业务设计、触发时机、去重与页面见[企微会话设计 §9.3「2026-12-22 企微账号掉线群推送」](../design/wecom/wecom-conversation-operations-design.md#2026-12-22-企微账号掉线群推送)，实施计划见 [P77](../plans/plan-wecom-proxy-event-driven.md#p77-企微账号掉线群推送2026-12-22)。状态：设计已评审，开发中。
+
+1. **规则专用类型 `wecom.account_alert`**（展示名「企微客服异常推送」）：与 `scheduled.task` 同模式——进 `RULE_EVENT_TYPES` 创建白名单，不预置，不注册进 `EVENTS`，不参与 `_expand_rule_event`。由企微账号配置（`bs_wecom_account_alerts.notification_rule_id`）选用后，经事件参数快照 `notify_rule_id` 走 `_expand_task_rule_snapshot` 路由。`conditions` 必须为空对象，`recipient_mode` 固定 `task_owner`（占位：站内信恒发配置人），既有 CHECK 约束不变。
+2. **事件 `wecom.account_offline`**：本期唯一事件，注册进 `EVENTS`，资源类型 `wecom_account_alert`（在 `authorization.resource_in_tx` 登记归属校验）。发布方是企微代理监控循环（producer `wecom-proxy-monitor`）。后续其他异常类型新增事件并复用同一规则类型。
+3. **接口泛化**：`GET /api/notifications/task-rules` 增加可选参数 `rule_type`（白名单 `scheduled.task`、`wecom.account_alert`，缺省前者），`list_task_rules` 与规则选用校验按类型参数化，不新增端点。规则 CRUD、目标登记与测试发送沿用既有管理员接口。
+4. **规则页**：事件下拉与帮助清单增加「企微客服异常推送」，接收人位置显示固定说明。
 

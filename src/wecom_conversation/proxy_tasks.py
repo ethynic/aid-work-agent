@@ -368,7 +368,15 @@ def _clear_retry_backoff_in_tx(cursor, key, *, target_id=None, all_group=False, 
                                     ELSE NULLIF(s.monitor_scan - %s::text[], '{}'::jsonb) END
              FROM targets WHERE s.id=targets.id RETURNING s.id,s.monitor_scan""",
         (tenant_id, user_id, str(device_id), account, target_id, all_group, target_id, early, list(MONITOR_RETRY_KEYS)))
-    return {row['id']: row['monitor_scan'] for row in cursor.fetchall()}
+    changes = {row['id']: row['monitor_scan'] for row in cursor.fetchall()}
+    # 非提前重试路径代表账号恢复健康（健康监控结果/手动从最新消息恢复/任务
+    # 启动/配置检查通过），清除掉线推送标记；「立即检测」(early=True) 与设备
+    # 指纹变化不算健康证据，不清除（P77，设计 §9.3）。
+    if not early:
+        from . import account_alerts
+
+        account_alerts.clear_in_tx(cursor, tenant_id, str(device_id), account)
+    return changes
 
 
 def task_submission_paused_in_tx(cursor, tenant_id, task_id):

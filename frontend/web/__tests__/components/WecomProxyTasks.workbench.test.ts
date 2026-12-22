@@ -9,15 +9,19 @@ import i18n, { loadLocaleMessages } from '@/i18n'
 const proxyApi = vi.hoisted(() => ({
   listProxyTasks: vi.fn(), getProxyTask: vi.fn(), createProxyTask: vi.fn(),
   editProxyTask: vi.fn(), deleteProxyTask: vi.fn(), startProxyTask: vi.fn(), stopProxyTask: vi.fn(),
-  recoverProxyTarget: vi.fn(),
+  recoverProxyTarget: vi.fn(), getProxyAccountAlert: vi.fn(), setProxyAccountAlert: vi.fn(),
 }))
 const conversationApi = vi.hoisted(() => ({ listDirectory: vi.fn() }))
 const subagentApi = vi.hoisted(() => ({ listSubagents: vi.fn() }))
+const notificationsApi = vi.hoisted(() => ({
+  taskRules: vi.fn(), createRule: vi.fn(), registerTenantTarget: vi.fn(), tenantTest: vi.fn(),
+}))
 const routeState = vi.hoisted(() => ({ route: null as { query: Record<string, string> } | null }))
 vi.mock('@/api/wecomProxy', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ...proxyApi,
 }))
+vi.mock('@/api/notifications', () => ({ notificationsAPI: notificationsApi }))
 vi.mock('@/api/wecomConversation', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ...conversationApi,
@@ -93,6 +97,13 @@ beforeEach(() => {
   proxyApi.recoverProxyTarget.mockResolvedValue({ target: {} })
   proxyApi.stopProxyTask.mockResolvedValue({ task: stoppedTask })
   proxyApi.deleteProxyTask.mockResolvedValue({ task: deletedTask })
+  proxyApi.getProxyAccountAlert.mockResolvedValue({ account_alert: null })
+  notificationsApi.taskRules.mockResolvedValue({
+    rules: [{ rule_id: 'rule-1', name: '掉线群通知', conditions: {}, targets: [
+      { target_id: 'tg1', installation_ref: 'i1', binding_version: 1, state: 'active' as const, enabled_since: null,
+        channel: 'im_webhook', provider: 'feishu_bot' },
+    ] }],
+  })
   conversationApi.listDirectory.mockResolvedValue({
     device_id: 'device-a', self_user_id: 'account-a', source_generation: 'gen-a',
     conversations: [
@@ -544,6 +555,94 @@ describe('企微代理任务页', () => {
     expect(wrapper!.get('button[aria-label="停止"]').find('svg').exists()).toBe(true)
     expect(editButton.attributes('disabled')).toBeDefined()
     expect(editButton.element.parentElement?.title).toBe('运行中不可编辑，请先停止')
+  })
+
+  it('详情展示异常推送已配置行与最近推送，点击配置打开弹框并回显', async () => {
+    routeState.route!.query = { task: '7' }
+    proxyApi.getProxyTask.mockResolvedValue({ task: {
+      ...stoppedTask, device_name: '办公室 Runtime', wecom_account_name: '工作企微', targets: [], batches: [],
+    } })
+    proxyApi.getProxyAccountAlert.mockResolvedValue({ account_alert: {
+      device_id: 'device-a', wecom_account_id: 'account-a', notification_rule_id: 'rule-1',
+      rule: { rule_id: 'rule-1', name: '掉线群通知', targets: [
+        { target_id: 'tg1', channel: 'im_webhook', provider: 'feishu_bot', binding_version: 1 },
+        { target_id: 'tg2', channel: 'email', provider: 'smtp', binding_version: 1 },
+      ] },
+      alerted_at: '2026-12-22T10:00:00', alerted_reason: 'NOT_LOGGED_IN',
+    } })
+    const page = await mountPage()
+    expect(proxyApi.getProxyAccountAlert).toHaveBeenCalledWith(7)
+    const info = page.get('[data-testid="account-alert-info"]')
+    expect(info.text()).toContain('掉线群通知')
+    expect(info.text()).toContain('飞书群机器人、邮件')
+    const last = page.get('[data-testid="account-alert-last"]')
+    expect(last.text()).toContain('最近推送 ' + new Date('2026-12-22T10:00:00').toLocaleString('zh-CN'))
+    expect(last.text()).toContain('企业微信未登录')
+
+    await page.get('[data-testid="configure-account-alert"]').trigger('click')
+    await flushPromises()
+    const dialog = dialogs().find(item => item.textContent!.includes('异常推送配置'))!
+    expect(dialog).toBeTruthy()
+    expect((dialog.querySelector('select[data-testid="alert-rule-select"]') as HTMLSelectElement).value).toBe('rule-1')
+  })
+
+  it('弹框保存后作废在途读取；工具栏刷新重新拉取异常推送', async () => {
+    routeState.route!.query = { task: '7' }
+    proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [] } })
+    const staleRead = deferred<{ account_alert: unknown }>()
+    const savedAlert = {
+      device_id: 'device-a', wecom_account_id: 'account-a', notification_rule_id: 'rule-1',
+      rule: { rule_id: 'rule-1', name: '掉线群通知', targets: [
+        { target_id: 'tg1', channel: 'im_webhook', provider: 'feishu_bot', binding_version: 1 },
+      ] },
+      alerted_at: '2026-12-22T10:00:00', alerted_reason: 'NOT_LOGGED_IN',
+    }
+    proxyApi.getProxyAccountAlert
+      .mockReturnValueOnce(staleRead.promise)
+      .mockResolvedValue({ account_alert: savedAlert })
+    proxyApi.setProxyAccountAlert.mockResolvedValue({ account_alert: savedAlert })
+
+    const page = await mountPage()
+    // 首读在途，行内先显示未配置
+    expect(page.get('[data-testid="account-alert-info"]').text()).toBe('未配置')
+
+    await page.get('[data-testid="configure-account-alert"]').trigger('click')
+    await flushPromises()
+    const dialog = dialogs().find(item => item.textContent!.includes('异常推送配置'))!
+    ;[...dialog.querySelectorAll('button')].find(item => item.textContent === '保存')!.click()
+    await flushPromises()
+    expect(page.get('[data-testid="account-alert-info"]').text()).toContain('掉线群通知')
+    expect(page.get('[data-testid="account-alert-last"]').text()).toContain('企业微信未登录')
+
+    // 在途旧读取此时才返回（未配置），不得覆盖刚保存的配置
+    staleRead.resolve({ account_alert: null })
+    await flushPromises()
+    expect(page.get('[data-testid="account-alert-info"]').text()).toContain('掉线群通知')
+
+    // 工具栏「刷新」经 loadDetail 重新拉取异常推送
+    await page.get('button[aria-label="刷新"]').trigger('click')
+    await flushPromises()
+    expect(proxyApi.getProxyAccountAlert.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(page.find('[data-testid="account-alert-last"]').exists()).toBe(true)
+  })
+
+  it('未配置显示未配置，读取失败只行内提示不阻塞详情', async () => {
+    routeState.route!.query = { task: '7' }
+    proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [] } })
+    proxyApi.getProxyAccountAlert.mockRejectedValue(new WecomProxyApiError('', 'PROXY_NOT_FOUND', 404))
+    const page = await mountPage()
+    expect(page.get('[data-testid="account-alert-info"]').text()).toBe('未配置')
+    expect(page.get('[data-testid="account-alert-error"]').text()).toContain('读取异常推送配置失败')
+    expect(page.find('[data-testid="account-alert-last"]').exists()).toBe(false)
+    expect(page.get('[data-testid="detail-title"]').text()).toBe(stoppedTask.title)
+  })
+
+  it('已删除任务不提供异常推送配置入口', async () => {
+    routeState.route!.query = { task: '9' }
+    proxyApi.getProxyTask.mockResolvedValue({ task: { ...deletedTask, targets: [], batches: [] } })
+    const page = await mountPage()
+    expect(page.get('[data-testid="account-alert-info"]').text()).toBe('未配置')
+    expect(page.find('[data-testid="configure-account-alert"]').exists()).toBe(false)
   })
 
   it('停止后编辑预填配置，保存只携带变更差异', async () => {

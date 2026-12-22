@@ -43,7 +43,8 @@ class ImWebhookAdapterBase:
 
     def render(self, message, target):
         from src.core.i18n import t
-        from .events import render_message_text, runner_alert_detail_link, scheduled_result_link
+        from .events import (render_message_text, runner_alert_detail_link,
+                             scheduled_result_link, wecom_account_alert_link)
         # 渲染语言随消息注入的 _locale（expand 阶段按接收人语言链解析，
         # i18n 设计 §5.1 L5）；缺省回落 get_locale()（HTTP 链路）
         locale = message.get('_locale')
@@ -56,6 +57,11 @@ class ImWebhookAdapterBase:
             raise ValueError('WEIXIN_SUMMARY_PUBLIC_URL_REQUIRED')
         if link:
             text += '\n' + t('notifications.email.result_link', locale=locale, link=link)
+        # 企微账号掉线推送附任务详情链接；未配置 public_base_url 时不附（不抛错）。
+        account_link = wecom_account_alert_link(message)
+        if account_link:
+            text += '\n' + t('notifications.wecom_account_offline.link', locale=locale,
+                             link=account_link)
         alert_link = runner_alert_detail_link(message)
         if message['event_type'] == 'runner.long_running' and not alert_link:
             raise ValueError('RUNNER_ALERT_PUBLIC_URL_REQUIRED')

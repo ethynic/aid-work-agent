@@ -5299,3 +5299,19 @@
         batch_id UUID,
         PRIMARY KEY (tenant_id,user_id,job_id)
     );
+
+- datetime: "2026-12-22 19:30:00"
+  remark: "企微账号掉线群推送配置表（P77）：按租户＋设备＋企微账号记录所选通知规则与本次掉线已推送标记"
+  statements: |
+    CREATE TABLE IF NOT EXISTS bs_wecom_account_alerts (
+        tenant_id TEXT NOT NULL,
+        device_id UUID NOT NULL,
+        wecom_account_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        notification_rule_id TEXT,
+        alerted_at TIMESTAMPTZ,
+        alerted_reason TEXT,
+        created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+        PRIMARY KEY (tenant_id, device_id, wecom_account_id)
+    );

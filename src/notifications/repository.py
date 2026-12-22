@@ -124,8 +124,16 @@ PRESET_RULES = (
 # PRESET_RULES（不预置）、不注册进 EVENTS 发布注册表、不参与 _expand_rule_event
 # 常规匹配——由具体任务选用后经参数快照 notify_rule_id 在 expand 用户级路径路由
 # （仅被任务选定时生效，不对全租户任务自动生效）。
+# wecom.account_alert（企微客服异常推送，wecom-conversation 设计 §9.3，P77）
+# 同 scheduled.task 模式：不预置、不注册进 EVENTS、不参与事件级自动匹配，
+# 由 bs_wecom_account_alerts 账号配置选用后经事件参数快照 notify_rule_id 路由。
 SCHEDULED_TASK_RULE_TYPE = 'scheduled.task'
-RULE_EVENT_TYPES = frozenset({item[0] for item in PRESET_RULES} | {SCHEDULED_TASK_RULE_TYPE})
+WECOM_ACCOUNT_ALERT_RULE_TYPE = 'wecom.account_alert'
+RULE_EVENT_TYPES = frozenset({item[0] for item in PRESET_RULES} | {SCHEDULED_TASK_RULE_TYPE,
+                                                                   WECOM_ACCOUNT_ALERT_RULE_TYPE})
+
+# 用户侧规则选用接口（GET /task-rules）的类型白名单：缺省仍为 scheduled.task。
+SELECTABLE_RULE_TYPES = (SCHEDULED_TASK_RULE_TYPE, WECOM_ACCOUNT_ALERT_RULE_TYPE)
 
 RULE_RECIPIENT_MODES = frozenset({'tenant_admins', 'kf_assignee', 'task_owner'})
 
@@ -137,6 +145,21 @@ SCHEDULED_TASK_RULE_EVENTS = ('task.completed', 'task.failed', 'task.paused',
 def task_rule_matches(conditions, event_type):
     events = (conditions.get('events') or []) if isinstance(conditions, dict) else []
     return not events or event_type in events
+
+
+def rule_selectable(cursor, rule_id, tenant_id, rule_type):
+    """规则选用写侧校验（wecom-conversation 设计 §9.3，P77；scheduled.task
+    的同类口径）：规则存在、属于该租户、已启用且 event_type 等于给定类型。
+    归属必须在写入引用时校验，不依赖投递侧兜底——否则引用他租户规则 ID
+    会把通知投递到其他租户的渠道。"""
+    if not rule_id or not isinstance(rule_id, str) or len(rule_id) > 128:
+        return False
+    if not tenant_id:
+        return False
+    cursor.execute('''SELECT 1 FROM notification_rules
+        WHERE rule_id=%s AND tenant_id=%s AND event_type=%s AND enabled LIMIT 1''',
+        (rule_id, tenant_id, rule_type))
+    return cursor.fetchone() is not None
 
 
 class NotificationRepository:
@@ -462,11 +485,12 @@ class NotificationRepository:
                  'tenant:' + subject.tenant_id if subject.tenant_id else ''))
             return [public_target(row) for row in cursor.fetchall()]
 
-    def list_task_rules(self, subject):
-        """定时任务可选用通知规则（普通用户只读）：本租户 enabled 的
-        scheduled.task 规则 + 规则级渠道目标脱敏摘要。规则的创建与外发
-        目标配置在租户管理员规则页；此处仅供任务编辑弹窗选择，仅返回
-        rule_id/name/conditions 与目标展示字段，不含凭据原文。"""
+    def list_task_rules(self, subject, rule_type=SCHEDULED_TASK_RULE_TYPE):
+        """用户可选用通知规则（普通用户只读）：本租户 enabled 的指定类型规则
+        + 规则级渠道目标脱敏摘要。规则的创建与外发目标配置在租户管理员规则页；
+        此处仅供任务编辑/企微账号推送弹窗选择，仅返回 rule_id/name/conditions
+        与目标展示字段，不含凭据原文。wecom.account_alert 只返回至少有一个
+        生效外发目标的规则（无目标的规则选了也不会投递）。"""
         with self.connection_factory() as conn:
             cursor = conn.cursor()
             self.guard(cursor, subject)
@@ -475,16 +499,19 @@ class NotificationRepository:
             cursor.execute('''SELECT rule_id,name,conditions FROM notification_rules
                 WHERE tenant_id=%s AND event_type=%s AND enabled
                 ORDER BY created_at,rule_id''',
-                (subject.tenant_id, SCHEDULED_TASK_RULE_TYPE))
+                (subject.tenant_id, rule_type))
             rules = cursor.fetchall()
             result = []
             for rule in rules:
                 cursor.execute('''SELECT * FROM notification_targets
                     WHERE rule_id=%s AND state='active' ORDER BY created_at''',
                     (rule['rule_id'],))
+                targets = [public_target(row) for row in cursor.fetchall()]
+                if rule_type != SCHEDULED_TASK_RULE_TYPE and not targets:
+                    continue
                 result.append({'rule_id': rule['rule_id'], 'name': rule['name'],
                                'conditions': rule['conditions'] if isinstance(rule['conditions'], dict) else {},
-                               'targets': [public_target(row) for row in cursor.fetchall()]})
+                               'targets': targets})
             return result
 
     def task_event_deliveries(self, subject, task_id):
@@ -602,11 +629,11 @@ class NotificationRepository:
 
     @staticmethod
     def _validate_rule_recipient_mode(event_type, recipient_mode):
-        """接收人模式按事件类型校验：scheduled.task 固定 task_owner（仅占位
-        枚举——站内信恒发任务属主，规则只决定外发渠道与事件过滤，不参与
-        _resolve_rule_recipients 接收人解析）；其余事件沿用租户管理员/
-        线索归属员工两枚举，task_owner 不落到事件级规则。"""
-        if event_type == SCHEDULED_TASK_RULE_TYPE:
+        """接收人模式按事件类型校验：scheduled.task 与 wecom.account_alert 固定
+        task_owner（仅占位枚举——站内信恒发任务属主/账号配置人，规则只决定
+        外发渠道与事件过滤，不参与 _resolve_rule_recipients 接收人解析）；
+        其余事件沿用租户管理员/线索归属员工两枚举，task_owner 不落到事件级规则。"""
+        if event_type in (SCHEDULED_TASK_RULE_TYPE, WECOM_ACCOUNT_ALERT_RULE_TYPE):
             if recipient_mode != 'task_owner':
                 raise NotificationError('NOTIFICATION_RULE_RECIPIENT_INVALID', 400)
         elif recipient_mode not in RULE_RECIPIENT_MODES or recipient_mode == 'task_owner':
@@ -1015,7 +1042,8 @@ class NotificationRepository:
 
     INBOX_EVENT_TYPES = ('billing.credit_low','billing.tenant_expiry','abuse.rule_triggered',
                          'task.completed','task.failed','task.waiting_input','task.paused',
-                         'task.needs_action','task.manual_rejected','lead.captured')
+                         'task.needs_action','task.manual_rejected','lead.captured',
+                         'wecom.account_offline')
 
     @staticmethod
     def _inbox_link(event_type, params, subject, notification_ref=None, share_key=None):
@@ -1040,6 +1068,15 @@ class NotificationRepository:
                 return None
             return (f'{ref}&tenant={quote(str(subject.tenant_id), safe="")}'
                     if subject.tenant_id else ref)
+        if event_type == 'wecom.account_offline':
+            # 企微账号掉线推送直达代理任务详情（设计 §9.3）；缺 task_id/租户
+            # （异常形态）不拼假地址。
+            task_id = params.get('task_id')
+            tenant = subject.tenant_id
+            if not task_id or not tenant:
+                return None
+            return (f"/t/{quote(str(tenant), safe='')}/wecom-agent/proxy"
+                    f"?task={quote(str(task_id), safe='')}")
         if event_type != 'abuse.rule_triggered':
             return None
         tenant_id = params.get('tenant_id') or subject.tenant_id

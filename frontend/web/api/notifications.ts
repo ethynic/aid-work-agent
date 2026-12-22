@@ -188,10 +188,10 @@ export const notificationsAPI = {
   selectableTargets: () =>
     request<{ targets: TenantTarget[] }>('/selectable-targets'),
 
-  /** 定时任务可选用通知规则（普通用户只读）：本租户 enabled 的 scheduled.task
-   *  规则 + 渠道目标脱敏摘要，供任务编辑弹窗选择 */
-  taskRules: () =>
-    request<{ rules: TaskNotifyRule[] }>('/task-rules'),
+  /** 任务可选用通知规则（普通用户只读）：本租户 enabled 的规则 + 渠道目标脱敏摘要。
+   *  ruleType 缺省仍为 scheduled.task（后端口径）；wecom.account_alert 供企微掉线推送选择 */
+  taskRules: (ruleType?: string) =>
+    request<{ rules: TaskNotifyRule[] }>(`/task-rules${ruleType ? `?rule_type=${encodeURIComponent(ruleType)}` : ''}`),
 
   /** 任务视图投递状态（设计 §8.4）：该任务全部通知事件的投递账 */
   taskDeliveries: (taskId: string) => {
