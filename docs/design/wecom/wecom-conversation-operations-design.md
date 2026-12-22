@@ -310,6 +310,59 @@ CLI 返回的群聊内容必须让每条消息都带 `sender_platform`：可靠�
 
 ### 9.3 监控与激活
 
+#### 2026-12-22 企微账号掉线群推送
+
+来源：飞书「智能客服」需求表第 17 行「掉线了要能通知到短信或者通知到指定办公软件管理群里」。2026-12-22 确认四项边界并评审通过：按企微账号维度配置；本期只推掉线类原因，其他类型留扩展点；就地新建群配置仅限租户管理员；短信本期不做。实施计划见 [P77](../../plans/plan-wecom-proxy-event-driven.md#p77-企微账号掉线群推送2026-12-22)。
+
+**现状**：监控读取失败时，`proxy_monitor._save_read_failure_in_tx` 把会话目标置为 `halted`；页面只在任务详情显示「异常等待自动恢复」和下次检测时间，模块内没有任何通知。企微退出登录、未运行、换了账号或绑定设备离线后，自动回复一直中断，用户不打开页面就不知道。
+
+**账号维度**：监控循环本来就按「租户＋固定设备＋企微账号」分组运行，设备绑定租户和用户，掉线是整个账号的事实——同一账号下所有运行中任务共用一次事件、一份配置。系统没有独立的企微账号实体，账号沿用任务行固定的 `device_id` 与 `wecom_account_id`。
+
+**触发时机**：与页面徽标同口径——目标由非 `halted` 变为 `halted`，且原因属于掉线类。未登录、企微未运行沿用现有短重试口径，首次失败不暂停，30 秒后再次失败进入 `halted` 才推送；设备离线等非短重试原因首次即推送。每个账号每次掉线只推一条，账号内多个会话或任务先后进入 `halted` 不重复；账号恢复后再次掉线重新推送。
+
+**掉线类原因（本期）**：`WECOM_NOT_FOUND`（企微未运行）、`NOT_LOGGED_IN`（未登录）、`IDENTITY_UNCONFIRMED`（登录账号与任务固定账号不一致）、`DEVICE_OFFLINE` 与 `LOCAL_DEVICE_OFFLINE`（设备离线）、`DEVICE_UNAVAILABLE` 与 `LOCAL_DEVICE_NOT_READY`（设备不可用）。本地聊天库、版本或插件能力不支持属环境异常，积分与权限类提交拒绝属业务拒绝，本期都不推送。原因分类函数 `alert_category` 是唯一开关：后续开放某类时在映射中登记并注册对应事件，规则类型、配置表和投递链路不变。
+
+**配置存储**：新表 `bs_wecom_account_alerts`，主键 `(tenant_id, device_id, wecom_account_id)`。`user_id` 是配置人，也是站内信接收人；`notification_rule_id` 为空表示不推送；`alerted_at` 与 `alerted_reason` 是本次掉线已推送的标记。不建外键，DDL 在 `tables.py`、`deploy/init-postgres.sql`、`deploy/db_update.yaml` 三处同源登记。
+
+**去重与清除**：`alerted_at` 非空即视为本次掉线已推送。配置行用 `FOR UPDATE` 读取后再判断并发布，并行读取设备上多个目标同时进入 `halted` 时只有一个事务读到空标记。发布与标记写入包在保存点内，失败只记日志，不影响目标异常状态落库。账号恢复健康时清除标记，统一挂在 `_clear_retry_backoff_in_tx` 的非提前重试路径：监控读到健康结果释放组暂停、手动「从最新消息恢复」、任务启动成功、配置检查核对账号通过都会走到这里。「立即检测」和设备指纹变化走提前重试路径，不算健康证据，不清除。
+
+**事件与投递**：复用通知规则引擎，规则类型说明见[通知规则引擎设计 §16](../../system/notification-rule-engine-design.md#16-企微客服异常推送规则类型2026-12-22)。
+
+- 规则类型 `wecom.account_alert`（展示「企微客服异常推送」），与 `scheduled.task` 同模式：进规则创建白名单，不预置，不参与事件级自动匹配，被账号选用后才生效；`conditions` 为空对象，`recipient_mode` 沿用 `task_owner` 占位，站内信恒发配置人。
+- 事件 `wecom.account_offline` 注册进 `EVENTS`，在目标进入 `halted` 的同一事务调用 `publish_in_tx`，参数带 `notify_rule_id` 快照。展开阶段沿用任务级规则快照路由（`_expand_task_rule_snapshot`），规则下每个外发目标各投一条：飞书、钉钉、企微群机器人或邮箱；规则停用或删除时只留痕不投递。
+- 新资源类型 `wecom_account_alert` 在 `authorization.resource_in_tx` 登记归属校验（配置行属于接收人所在租户与用户）。未登记的消息会在展开时被拦截，表现为配置了却不投递。
+- 推送文本：标题「企微客服已掉线」，正文列设备名、企微账号、原因与恢复指引（与页面 `wecom.proxy.recovery.causes` 同一套说辞）、受影响的运行中任务标题。设备名取 `local_tool_devices.name`，账号显示名沿用任务详情的取法，缺失时显示账号 ID。外发带既有「【AI通知】」前缀，配置了 `app.public_base_url` 时附任务详情链接；不含任何聊天内容。站内信链接直达 `/t/{tenant_id}/wecom-agent/proxy?task={task_id}`。
+- 渲染语言沿用展开阶段的既有语言链；后端文案进 `locales/zh-CN.json` 与 `locales/en.json`。
+
+**接口**：
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /api/wecom-proxy-tasks/{task_id}/account_alert` | 任务归属用户 | 返回任务固定账号的当前配置：规则与外发目标脱敏摘要、最近推送时间与原因 |
+| `PUT /api/wecom-proxy-tasks/{task_id}/account_alert` | 任务归属用户 | 设置或清除，`notification_rule_id` 为空即清除；校验规则属于本租户、已启用且类型为企微客服异常推送。不属于任务编辑，运行中也可修改 |
+| `GET /api/notifications/task-rules?rule_type=wecom.account_alert` | 本租户用户 | 泛化既有 `list_task_rules`，缺省仍为 `scheduled.task`；只列出有生效外发目标的规则 |
+| `POST /api/notifications/rules`、`POST /api/notifications/tenant-targets`、`POST /api/notifications/tenant-test` | 租户管理员（既有） | 就地新建群配置与测试发送，不新增接口 |
+
+**页面**：企业微信 Agent 的「自动聊天配置」页签。
+
+- 任务详情「任务信息」区在设备、账号下方增加一行「异常推送」：显示已选配置名与渠道或「未配置」；推送过时显示最近推送时间与原因；按钮「配置」。列表页不加列。
+- 弹框用 `BaseModal`（`md`，按钮在底部）。说明文案指出该设备上的这个企微账号掉线时推送到所选配置，账号下所有客服任务共用。
+- 「不推送」与「推送到群消息配置」二选一，后者下拉列出已有配置（名称 · 渠道）。
+- 「新建群消息配置」仅租户管理员可见：展开内联表单（配置名称、群类型、Webhook 地址或邮箱），保存时依次建规则、登记目标并自动选中。「如何获取 Webhook」帮助沿用规则页文案，抽成共享组件供两处使用。非管理员看到提示与规则页链接。
+- 已选配置旁提供「发送测试消息」，调用既有测试接口。
+- 规则页事件下拉增加「企微客服异常推送」，接收人显示固定说明。
+
+**边界**：纯服务端改动，不改 Runtime、CLI、设备授权与 wire 协议，对已交付客户端无影响；不改既有事件、规则与投递行为；无模型、Embedding、短信调用，不涉及计费。定时消息发送、每日总结等其他功能的掉线不在本期接入。
+
+**验收重点**：
+
+- 配置后让企微退出登录，约 30 秒后群里收到一条「企微客服已掉线」，站内信可跳到任务详情；同账号多任务多会话只收一条，持续掉线期间不再重复；重新登录后标记清除，再次掉线再次推送。
+- 关闭 Runtime 使设备离线，首次失败即推送。
+- 未配置、规则停用或被删除时不投递；本地聊天库不可用、积分或权限类拒绝不推送。
+- 并行读取设备多个目标同时进入 `halted`，只产生一条消息。
+- 普通用户可选用已有配置、看不到新建表单；管理员可就地新建并收到测试消息。
+- 未改动的事件与规则回归不变。
+
 #### 2026-12-03 自动聊天暂时读失败恢复
 
 监控读收到 `WECOM_NOT_FOUND`、`NOT_LOGGED_IN`、`SNAPSHOT_UNSTABLE`，或收到带 `data.reason=VERSION_PROBE_TIMEOUT` 的 `LOCALDB_UNAVAILABLE` 时，保留原任务、智能体会话、最后成功游标、已看水位、已处理位置及冻结批次。放弃本轮尚未完成的分页，从最后成功的原样游标补读。受信读取须匹配固定账号及已保存的源库代次。同账号换源时停在 `CURSOR_STALE`，供人工处理。
