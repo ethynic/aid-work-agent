@@ -42,7 +42,8 @@ def check(key, db):
     c = Cipher(algorithms.AES(key), modes.ECB())
     d = c.decryptor()
     p = bytes(a ^ b for a, b in zip(d.update(db["ct"]), db["iv"]))
-    return list(p[:8]) in OK_SETS
+    # 修复（本地补丁 D 同批）：原为 list(p[:8]) in OK_SETS——list 与 set 永不相等，判定恒 False
+    return set(p[:8]) in OK_SETS
 
 
 def load_keys(path):
