@@ -395,6 +395,32 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
         return
     outbound_id = enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
                                    source_client_msg_id)
+    # 助手回复落 channel_messages（幂等键=出站 id 派生）：finalizer 对 wechat_rpa
+    # 不走 write_history（与 wecom_kf 同理由，避免入站 user 行双写），下一轮上下文
+    # 重建按渠道消息表口径需要 assistant 行在此补齐
+    if outbound_id:
+        try:
+            with get_db_connection() as conn:
+                cur = conn.cursor()
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute(
+                    "INSERT INTO channel_messages"
+                    " (message_id, session_id, tenant_id, role, content, message_type,"
+                    "  metadata, created_at)"
+                    " VALUES (%s, %s, %s, 'assistant', %s, 'text', %s, %s)"
+                    " ON CONFLICT (message_id) DO NOTHING",
+                    ("msg_out_%s" % outbound_id, session_id, tenant_id, rendered,
+                     json.dumps({"bind_id": bind_id, "outbound_id": outbound_id,
+                                 "source_client_msg_id": source_client_msg_id},
+                                ensure_ascii=False), now))
+                cur.execute(
+                    "UPDATE channel_sessions SET last_message_at = %s, updated_at = %s"
+                    " WHERE session_id = %s", (now, now, session_id))
+                conn.commit()
+        except Exception:
+            logger.opt(exception=True).error(
+                "wechat_rpa 回复落 channel_messages 失败 bind=%s outbound=%s",
+                bind_id, outbound_id)
     update_messages_metadata(msg_ids, {"triggered": True, "answer": "queued",
                                        "outbound_id": outbound_id})
 
