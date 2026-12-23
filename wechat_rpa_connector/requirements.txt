@@ -1,0 +1,4 @@
+# 连接器依赖面（设计 §3.2）：stdlib + HTTP 客户端 + cryptography（监控器 AES 用）
+# zstd 为系统二进制（Dockerfile apt 安装），非 Python 包
+httpx>=0.24
+cryptography>=41
