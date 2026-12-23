@@ -190,24 +190,51 @@ class SelkiesDesktop:
                 time.sleep(0.5)
 
             # 2) 输入框（focused text 控件）敲入正文
-            out = self._look(wid)
-            inp = self._find_focused_text(out)
+            # 真机实测：开群后输入框 [focused] 标记出现有时延（渲染节奏不定，
+            # 单次 look 常扑空）——重试 look，并按「text 控件名 == 会话名」兜底
+            # （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）
+            inp = None
+            for _ in range(5):
+                out = self._look(wid)
+                inp = self._find_focused_text(out)
+                if inp:
+                    break
+                time.sleep(1.2)
             if inp is None:
+                out = self._look(wid)
+                for ref, line in self._parse_lines(out):
+                    if "text " in line and self._quoted(line) == chat_name:
+                        inp = ref
+                        break
+            if inp is None:
+                log.warning("wechat 发送失败 bind=%s chat=%r 输入框未定位（look 重试 5 次）",
+                            self.bind_id, chat_name)
                 return "failed", False, "input box not found"
             self.click(inp)
             time.sleep(0.2)
-            self.type_text(text)
-            time.sleep(0.3)
+            # 换行折叠：pelorus type 遇 \n 等价回车，多行回复会逐行提前发出；
+            # Phase 1 折叠为单条气泡（排版让位于完整性）
+            self.type_text(text.replace("\r", " ").replace("\n", " "))
+            time.sleep(0.4)
 
-            # 3) 发送：回车；未生效兜底点「发送」按钮
-            self.press("Return")
-            time.sleep(1.0)
+            # 3) 发送：优先点「发送」按钮——群聊回复带 @ 前缀会唤起选人弹层，
+            # Return 会被弹层劫持（选中成员而非发送）；弹层开着时按钮点击实测可发。
+            # 按钮缺失（禁用/改版）兜底 Return。
+            out = self._look(wid)
+            send_ref = self._find_send_button(out)
+            if send_ref is not None:
+                self.click(send_ref)
+            else:
+                self.press("Return")
+            time.sleep(1.2)
             out = self._look(wid)
             if not self._sent_check(out, chat_name, text):
-                send_ref = self._find_send_button(out)
-                if send_ref is not None:
-                    self.click(send_ref)
-                    time.sleep(1.0)
+                # 回读未见 → 输入框仍有内容（弹层吞了/渲染延迟），补一次发送动作
+                inp2 = self._find_focused_text(out)
+                send_ref2 = self._find_send_button(out)
+                if inp2 is not None and send_ref2 is not None:
+                    self.click(send_ref2)
+                    time.sleep(1.2)
                     out = self._look(wid)
             verified = self._sent_check(out, chat_name, text)
             return "sent", verified, None
@@ -306,6 +333,10 @@ class OutboundSender:
         else:
             chat_name = self.chat_name_resolver(target_id) or ""
             status, verified, error = self.desktop.send_text(chat_name, text)
+            if status != "sent":
+                # 临时排查日志：失败原因（error 虽随 ACK 落库，熔断排查需本地可见）
+                log.warning("wechat 发送失败 bind=%s outbound=%s chat=%r err=%s",
+                            self.bind_id, oid, chat_name, error)
             results.append((status, verified, error))
             if status == "sent":
                 # 敲入完成即记录（未 ACK 重投时防重复敲入，设计 §5.2 ACK 幂等）
