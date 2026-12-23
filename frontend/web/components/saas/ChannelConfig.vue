@@ -505,7 +505,7 @@
               </BaseSelect>
               <BaseInput v-model="target.chat_name" :placeholder="$t('saasChannel.channelConfig.wechatRpa.targets.namePlaceholder')" class="flex-1" />
               <BaseInput v-model="target.chat_id" :placeholder="$t('saasChannel.channelConfig.wechatRpa.targets.idPlaceholder')" class="flex-1 font-mono" />
-              <BaseButton intent="danger-ghost" size="sm" @click="removeWrcTarget(ti)">{{ $t('common.delete') }}</BaseButton>
+              <BaseButton intent="danger-ghost" size="sm" @click="removeWrcTarget(ti)">{{ $t('common.button.delete') }}</BaseButton>
             </div>
           </div>
 
