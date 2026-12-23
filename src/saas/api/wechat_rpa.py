@@ -118,7 +118,7 @@ def _parse_inbound_message(raw: Any, bind_id: str) -> Optional[Dict[str, Any]]:
     return msg
 
 
-def _persist_batch(row: Dict[str, Any], batch_id: str,
+def _persist_batch(row: Dict[str, Any], bind_id: str, batch_id: str,
                    messages: List[Dict[str, Any]]) -> tuple:
     """同步落库：channel_sessions（session 组装）+ channel_messages + channel_message_dedup。
 
@@ -247,7 +247,19 @@ async def inbound(bind_id: str, request: Request):
     messages = pre_passed
 
     if messages:
-        accepted, _db_dups = _persist_batch(row, batch_id, messages)
+        # 落库失败时回滚 SETNX 预检键：否则连接器重试会被幂等预检吞掉（accepted=0
+        # 但连接器视为已上报），消息在 SETNX→落库的失败窗口内被静默丢弃
+        try:
+            accepted, _db_dups = _persist_batch(row, bind_id, batch_id, messages)
+        except Exception:
+            for msg in messages:
+                try:
+                    delete_cached(CacheKeys.WECHAT_RPA_IDEMPOTENT,
+                                  "%s:%s" % (bind_id, msg["client_msg_id"]))
+                except Exception:
+                    logger.warning("wechat_rpa inbound 幂等键回滚失败 bind=%s msg=%s",
+                                   bind_id, msg.get("client_msg_id"))
+            raise
         # duplicates = 预检去重 + 批内/DB 冲突未接受数
         duplicates = pre_dups + (len(messages) - len(accepted))
     else:
