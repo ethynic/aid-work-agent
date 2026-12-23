@@ -13,6 +13,8 @@
 
 import pytest
 
+from unittest.mock import MagicMock
+
 from src.config.settings import MidTermMemoryConfig
 from src.memory.mid_term import ContextCompressionService, SessionMeta
 
@@ -241,3 +243,154 @@ async def test_check_threshold_does_not_load_messages(service, monkeypatch):
 
     should, reason, meta = await service.check_threshold("sess", "chat")
     assert should is False
+
+
+# ========== 按渠道来源覆盖阈值（source_threshold_overrides，2026-12-23）==========
+
+_OVERRIDES = {
+    "wecom_proxy": {
+        "token_threshold_absolute": 100_000,
+        "message_count_threshold": 100,
+    }
+}
+
+
+def _make_override_service() -> ContextCompressionService:
+    return ContextCompressionService(
+        settings_cfg=MidTermMemoryConfig(header_keep=3, token_threshold_absolute=256_000,
+                                         source_threshold_overrides=_OVERRIDES)
+    )
+
+
+def test_override_effective_threshold_for_matching_source():
+    """命中来源：绝对上限用覆盖值 100K（512K 档比例 358.4K 仍封顶）"""
+    svc = _make_override_service()
+    assert svc._effective_token_threshold(512_000, source_override="wecom_proxy") == 100_000
+
+
+def test_override_ignores_non_matching_source():
+    """未命中来源：走全局 256K（web 型渠道会话 source_type 恒 'chat'，
+    覆盖 key 必须用 identity.source 匹配，这是本机制的核心陷阱口径）"""
+    svc = _make_override_service()
+    assert svc._effective_token_threshold(512_000, source_override="chat") == 256_000
+    assert svc._effective_token_threshold(512_000, source_override=None) == 256_000
+
+
+def test_override_message_count_threshold_for_matching_source():
+    """命中来源：消息数阈值用覆盖值 100"""
+    svc = _make_override_service()
+    assert svc._message_count_threshold("wecom_proxy") == 100
+    assert svc._message_count_threshold("chat") == 200
+    assert svc._message_count_threshold(None) == 200
+
+
+def test_override_partial_keys_inherit_global():
+    """覆盖配置缺省键继承全局值（只配 message_count_threshold 时 token 阈值仍走全局）"""
+    svc = ContextCompressionService(
+        settings_cfg=MidTermMemoryConfig(header_keep=3, token_threshold_absolute=256_000,
+                                         source_threshold_overrides={
+                                             "wecom_proxy": {"message_count_threshold": 100}
+                                         })
+    )
+    assert svc._effective_token_threshold(512_000, source_override="wecom_proxy") == 256_000
+    assert svc._message_count_threshold("wecom_proxy") == 100
+
+
+def test_eval_threshold_override_token_triggered():
+    """覆盖后 token 阈值判定：152k（全局 256K 不触发）在 wecom_proxy 100K 下触发"""
+    svc = _make_override_service()
+    should, reason = svc._eval_threshold(
+        cached_tokens=152_000, msg_count=50, model_limit=512_000,
+        source_override="wecom_proxy",
+    )
+    assert should is True
+    assert "token_threshold(152000/100000" in reason
+
+
+def test_eval_threshold_override_msg_count_triggered():
+    """覆盖后消息数兜底：190 条（全局 200 不触发）在 wecom_proxy 100 条下触发"""
+    svc = _make_override_service()
+    should, reason = svc._eval_threshold(
+        cached_tokens=0, msg_count=190, model_limit=512_000,
+        source_override="wecom_proxy",
+    )
+    assert should is True
+    assert "message_threshold(190/100)" in reason
+
+
+def test_eval_threshold_override_not_triggered_below():
+    """覆盖阈值下仍未达 → 不触发"""
+    svc = _make_override_service()
+    should, reason = svc._eval_threshold(
+        cached_tokens=50_000, msg_count=50, model_limit=512_000,
+        source_override="wecom_proxy",
+    )
+    assert should is False
+    assert reason == ""
+
+
+@pytest.mark.asyncio
+async def test_check_threshold_passes_source_override():
+    """check_threshold 把 source_override 透传给 _eval_threshold"""
+    svc = _make_override_service()
+    _patch_meta(svc, context_token_count=152_000)
+    _patch_msg_count(svc, 50)
+    svc._model_limit_cache = 512_000
+
+    should, reason, _ = await svc.check_threshold("sess", "chat", source_override="wecom_proxy")
+    assert should is True
+    assert "token_threshold" in reason
+
+    # 同一状态，不传来源（'chat' 未命中覆盖）→ 不触发
+    should2, reason2, _ = await svc.check_threshold("sess", "chat")
+    assert should2 is False
+    assert reason2 == ""
+
+
+def test_compression_coordinator_passes_override_to_service():
+    """runner 协调器把 source_override 透传给 check_threshold / compress_now"""
+    from src.services.agent_runner.runtime.compression import CompressionCoordinator
+
+    coord = CompressionCoordinator("chat", source_override="wecom_proxy")
+    assert coord.source_override == "wecom_proxy"
+
+    captured = {}
+
+    class _FakeService:
+        async def check_threshold(self, session_id, source_type, *, source_override=None):
+            captured["check_override"] = source_override
+            return (True, "token_threshold(1/1, 100%, cached=True)", object())
+
+        async def compress_now(self, session_id, source_type, meta, *, force=False,
+                               trigger_reason="", source_override=None):
+            captured["compress_override"] = source_override
+            result = MagicMock()
+            result.summary_id = "csum_x"
+            result.trigger_reason = trigger_reason
+            result.compressed_message_count = 1
+            result.original_token_count = 2
+            result.compressed_token_count = 1
+            result.compression_ratio = 0.5
+            result.fallback_used = False
+            result.llm_provider = "deepseek"
+            result.llm_model = "deepseek-flash"
+            result.duration_ms = 1
+            result.llm_prompt_tokens = 1
+            result.llm_completion_tokens = 1
+            result.llm_cached_tokens = 0
+            result.summary_truncated = False
+            return result
+
+    import sys
+    mod = sys.modules["src.memory.mid_term"]
+    orig = mod.get_compression_service
+    mod.get_compression_service = lambda: _FakeService()
+    try:
+        import asyncio
+        result = asyncio.run(coord._run_compression_phase("sess_x"))
+    finally:
+        mod.get_compression_service = orig
+
+    assert captured["check_override"] == "wecom_proxy"
+    assert captured["compress_override"] == "wecom_proxy"
+    assert result is not None

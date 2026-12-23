@@ -101,7 +101,7 @@ async def test_context_token_count_actually_passed_to_eval_threshold(
     monkeypatch.setattr(service._session_repository, "count_messages", lambda session_id, source_type: 10)
 
     # 替换 _eval_threshold，记录参数
-    def _spy_eval(cached_tok, msg_count, model_limit):
+    def _spy_eval(cached_tok, msg_count, model_limit, source_override=None):
         captured["cached_tok"] = cached_tok
         return False, "spy"
 

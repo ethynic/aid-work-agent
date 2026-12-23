@@ -190,6 +190,13 @@ memory:
     token_threshold_ratio: 0.7       # token 主阈值：占模型上下文上限的比例
     token_threshold_absolute: 256000  # token 阈值绝对上限：有效阈值=min(比例阈值, 此值)；实际模型窗口 1M（登记表保守取 512K，纯比例 358K），用户决策按 256K 封顶；0=禁用
     message_count_threshold: 200     # 消息数兜底阈值（含工具消息）；缓存=0 时靠它兜底极端长会话
+    # 按渠道来源覆盖双阈值（key=runner identity.source；web 型渠道会话压缩链路 source_type 恒为 'chat'，勿用 source_type 作 key）
+    # 2026-12-23：wecom_proxy 监控会话「少条数大消息」（~790 token/条），200 条 + 256K 双阈值均够不着，
+    # 轮首滑动窗口位移致前缀缓存全冷、单轮轮首烧 ~15 积分；该来源下调阈值（100K ≈ 8 积分触发压缩）
+    source_threshold_overrides:
+      wecom_proxy:
+        token_threshold_absolute: 100000
+        message_count_threshold: 100
     # 分段保留
     header_keep: 0                   # 头部保留消息数（0=开场消息一并压缩，避免摘要与开场原文的时序倒挂）
     tail_keep: 30                    # 尾部保留消息数（按工具链边界对齐）

@@ -546,7 +546,16 @@ class ContextCompressionService:
             )
         return limit
 
-    def _effective_token_threshold(self, model_limit: int) -> int:
+    def _resolve_source_override(self, source_override: Optional[str]):
+        """按渠道来源解析阈值覆盖配置（key=runner identity.source）。
+
+        未配置来源或键缺省时返回 None/继承全局值；来源未命中返回 None。
+        """
+        if not source_override:
+            return None
+        return self._settings.source_threshold_overrides.get(source_override)
+
+    def _effective_token_threshold(self, model_limit: int, source_override: Optional[str] = None) -> int:
         """有效 token 阈值 = min(比例阈值, 绝对上限)。
 
         - 比例阈值 = int(model_limit × token_threshold_ratio)
@@ -554,14 +563,26 @@ class ContextCompressionService:
           现役模型统一按 512K 档登记（_MODEL_CONTEXT_LIMITS），纯比例阈值高达
           358.4K，大会话要膨胀到 10 万+ token 才触发压缩，主链路单轮成本/延迟
           失控；绝对上限封顶后任何档位都不晚于该值触发
+        - source_override（渠道来源，如 'wecom_proxy'）命中 source_threshold_overrides
+          时优先使用该来源的覆盖值（缺省键继承全局）——监控类「少条数大消息」会话
+          在全局 256K 阈值下形成烧钱盲区（2026-12-23）
         - _eval_threshold / compress_now 经济性闸门 / run_background_compression_scan
           三处共用本方法，避免阈值公式分叉
         """
-        threshold = int(model_limit * self._settings.token_threshold_ratio)
-        absolute = self._settings.token_threshold_absolute
+        override = self._resolve_source_override(source_override)
+        ratio = override.token_threshold_ratio if override and override.token_threshold_ratio is not None else self._settings.token_threshold_ratio
+        threshold = int(model_limit * ratio)
+        absolute = override.token_threshold_absolute if override and override.token_threshold_absolute is not None else self._settings.token_threshold_absolute
         if absolute > 0:
             threshold = min(threshold, absolute)
         return threshold
+
+    def _message_count_threshold(self, source_override: Optional[str] = None) -> int:
+        """消息数兜底阈值（支持按渠道来源覆盖，缺省键继承全局）。"""
+        override = self._resolve_source_override(source_override)
+        if override and override.message_count_threshold is not None:
+            return override.message_count_threshold
+        return self._settings.message_count_threshold
 
     async def _load_messages(
         self,
@@ -613,6 +634,7 @@ class ContextCompressionService:
         cached_tokens: int,
         msg_count: int,
         model_limit: int,
+        source_override: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """纯函数双阈值判断（v3.2 新增；v3.2.1 P1-2 起成为唯一阈值判断函数）。
 
@@ -622,12 +644,15 @@ class ContextCompressionService:
         - 缓存 = 0（新 session 首轮 / Agent 异常未写入）时不做 token 判断，
           等下一轮 LLM 写入缓存后再判；极端长会话由消息数阈值兜底
         - 消息数阈值兜底：msg_count >= message_count_threshold（默认 200）→ 压缩
+        - source_override（渠道来源）命中 source_threshold_overrides 时使用覆盖阈值
         - 调用方应在 check_threshold 中先做 msg_count 查询（O(log n)），再调用本函数
 
         Args:
             cached_tokens: session.context_token_count 缓存值（>0 时用于 token 判断）
             msg_count: chat_messages / channel_messages 表的 COUNT 查询结果
             model_limit: 当前模型的上下文上限（token 数）
+            source_override: 渠道来源（runner identity.source，如 'wecom_proxy'），
+                             命中覆盖配置时用该来源阈值；None/未命中走全局
 
         Returns:
             (是否压缩, 触发原因字符串)；不压缩时 reason 为空字符串
@@ -635,7 +660,7 @@ class ContextCompressionService:
         # token 阈值优先（用缓存值，不调 count_tokens）
         # 缓存 = 0 时不做 token 判断，让消息数阈值兜底
         if cached_tokens > 0:
-            token_threshold = self._effective_token_threshold(model_limit)
+            token_threshold = self._effective_token_threshold(model_limit, source_override)
             if cached_tokens >= token_threshold:
                 # pct 为相对 model_limit 的占用率（观测口径不变）；绝对上限封顶触发时
                 # pct 可能远小于 100%，阈值封顶信息由 cached/threshold 两个数值体现
@@ -643,7 +668,7 @@ class ContextCompressionService:
                 return True, f"token_threshold({cached_tokens}/{token_threshold}, {pct}%, cached=True)"
 
         # 消息数阈值兜底
-        msg_threshold = self._settings.message_count_threshold
+        msg_threshold = self._message_count_threshold(source_override)
         if msg_count >= msg_threshold:
             return True, f"message_threshold({msg_count}/{msg_threshold})"
 
@@ -1398,6 +1423,7 @@ class ContextCompressionService:
         self,
         session_id: str,
         source_type: str,
+        source_override: Optional[str] = None,
     ) -> Tuple[bool, str, "SessionMeta"]:
         """快速阈值检查（v3.2 新增）。
 
@@ -1411,6 +1437,8 @@ class ContextCompressionService:
         Args:
             session_id: 会话 ID
             source_type: 'chat' / 'wecom_kf' / 'dingtalk' / 'feishu'
+            source_override: 渠道来源（runner identity.source，如 'wecom_proxy'），
+                             命中 source_threshold_overrides 时用该来源阈值。
 
         Returns:
             (should_compress, reason, session_meta)
@@ -1441,7 +1469,7 @@ class ContextCompressionService:
         # 3) 双阈值判断（token 优先 + 消息数兜底，缓存=0 时跳过 token 判断）
         model_limit = self._get_model_limit()
         should, reason = self._eval_threshold(
-            meta.context_token_count, msg_count, model_limit
+            meta.context_token_count, msg_count, model_limit, source_override
         )
 
         return should, reason, meta
@@ -1467,6 +1495,7 @@ class ContextCompressionService:
         *,
         force: bool = False,
         trigger_reason: str = "",
+        source_override: Optional[str] = None,
     ) -> Optional[CompressionResult]:
         """执行压缩（v3.2 新增；v3.2.1 新增 trigger_reason 参数）。
 
@@ -1485,6 +1514,8 @@ class ContextCompressionService:
                             优先级：force=True 时强制 "force"；
                             否则用 trigger_reason；为空时回退到 "threshold_passed"
                             （兼容旧调用方）。
+            source_override: 渠道来源（runner identity.source），经济性闸门的
+                             「有效阈值」按该来源覆盖值计算，与触发阈值保持同一口径。
 
         Returns:
             CompressionResult（含 summary_id / token 数 / 压缩比 / 降级标记）；
@@ -1531,7 +1562,7 @@ class ContextCompressionService:
         zone_tokens = count_text_tokens(
             self._build_summary_prompt(existing_summary, processed_compress)
         )
-        effective_threshold = self._effective_token_threshold(self._get_model_limit())
+        effective_threshold = self._effective_token_threshold(self._get_model_limit(), source_override)
         near_limit = meta.context_token_count >= int(effective_threshold * 0.8)
         if zone_tokens < _SUMMARY_GATE_MIN_INPUT_TOKENS and not near_limit:
             logger.info(
@@ -1638,6 +1669,7 @@ class ContextCompressionService:
         source_type: str,
         *,
         force: bool = False,
+        source_override: Optional[str] = None,
     ) -> Optional[CompressionResult]:
         """兼容入口（v3.1 Phase 3，v3.2 内部串联 check_threshold + compress_now）。
 
@@ -1650,6 +1682,8 @@ class ContextCompressionService:
             source_type: 来源类型
             force: True 时跳过阈值检查直接压缩（运维触发 / Phase 8 调度任务）。
                    force=True 时不调用 check_threshold，直接进入 compress_now。
+            source_override: 渠道来源（runner identity.source），触发与经济性
+                             闸门均按该来源覆盖阈值计算。
 
         Returns:
             CompressionResult；未达阈值且 force=False 时返回 None；
@@ -1657,9 +1691,11 @@ class ContextCompressionService:
         """
         if force:
             # force 模式：完全跳过 check_threshold（不做 COUNT/单行查询），直接进入压缩
-            return await self.compress_now(session_id, source_type, None, force=True)
+            return await self.compress_now(session_id, source_type, None, force=True,
+                                           source_override=source_override)
 
-        should, reason, meta = await self.check_threshold(session_id, source_type)
+        should, reason, meta = await self.check_threshold(session_id, source_type,
+                                                          source_override=source_override)
         if not should:
             logger.debug(
                 f"ContextCompression skipped: sid={session_id}, source={source_type}, "
@@ -1669,7 +1705,8 @@ class ContextCompressionService:
         # v3.2.1（P0-1）：把 check_threshold 的精确 reason 透传给 compress_now，
         # 不再事后覆盖 result.trigger_reason（保持两条路径行为一致）
         return await self.compress_now(
-            session_id, source_type, meta, force=False, trigger_reason=reason
+            session_id, source_type, meta, force=False, trigger_reason=reason,
+            source_override=source_override
         )
 
     def get_active_summary(

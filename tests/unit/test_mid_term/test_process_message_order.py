@@ -49,13 +49,13 @@ def _patch_compression_service(monkeypatch, *, should_compress, check_exc=None, 
 
     fake_cs = MagicMock()
 
-    async def _check_threshold(session_id, source_type):
+    async def _check_threshold(session_id, source_type, *, source_override=None):
         call_trace.append(f"check_threshold:{session_id}:{source_type}")
         if check_exc is not None:
             raise check_exc
         return (should_compress, "token_threshold(...)", MagicMock(name="meta"))
 
-    async def _compress_now(session_id, source_type, meta, *, force=False, trigger_reason=""):
+    async def _compress_now(session_id, source_type, meta, *, force=False, trigger_reason="", source_override=None):
         call_trace.append(
             f"compress_now:{session_id}:{source_type}:force={force}:reason={trigger_reason}"
         )
