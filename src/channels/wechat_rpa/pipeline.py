@@ -117,7 +117,7 @@ def update_messages_metadata(msg_ids: List[str], patch: Dict[str, Any]) -> None:
                 cur.execute(
                     "SELECT metadata FROM channel_messages WHERE message_id = %s", (mid,))
                 row = cur.fetchone()
-                meta = row[0] if row else None
+                meta = (row["metadata"] if row else None) if isinstance(row, dict) else (row[0] if row else None)
                 if isinstance(meta, str):
                     try:
                         meta = json.loads(meta)
@@ -179,7 +179,7 @@ def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: st
             if not row:
                 conn.rollback()
                 return None
-            outbound_id = row[0]
+            outbound_id = row["id"] if isinstance(row, dict) else row[0]
             # outbound_id 语义列 = id（显式落列，连接器 cursor 以此为准）
             cur.execute("UPDATE wechat_rpa_outbound SET outbound_id = %s WHERE id = %s",
                         (outbound_id, outbound_id))
@@ -435,7 +435,7 @@ def _last_sender_name(msg_ids: List[str]) -> str:
             cur.execute(
                 "SELECT metadata FROM channel_messages WHERE message_id = %s", (msg_ids[-1],))
             row = cur.fetchone()
-            meta = row[0] if row else None
+            meta = (row["metadata"] if row else None) if isinstance(row, dict) else (row[0] if row else None)
             if isinstance(meta, str):
                 meta = json.loads(meta)
             return (meta or {}).get("sender_name") or ""
