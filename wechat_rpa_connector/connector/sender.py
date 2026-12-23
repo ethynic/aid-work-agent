@@ -207,8 +207,7 @@ class SelkiesDesktop:
                         inp = ref
                         break
             if inp is None:
-                log.warning("wechat 发送失败 bind=%s chat=%r 输入框未定位（look 重试 5 次）",
-                            self.bind_id, chat_name)
+                log.warning("wechat 发送失败 chat=%r 输入框未定位（look 重试 5 次）", chat_name)
                 return "failed", False, "input box not found"
             self.click(inp)
             time.sleep(0.2)
