@@ -100,13 +100,12 @@ export default {
           mentionOnly: 'Reply only when mentioned ({\'@\'})',
           mentionOrBusiness: 'Mentioned or business-related (default)',
           all: 'Evaluate all messages',
-          hint: 'Group messages are judged by this mode; judging consumes a small amount of credits (0 credits when not triggered)',
+          hint: 'Group messages are judged by this mode; non-mention messages go through LLM judgment, which consumes a small amount of credits regardless of the outcome; mentions and direct chats short-circuit without judgment and incur no judgment credits',
         },
         targets: {
           label: 'Monitored targets',
-          hint: 'One WeChat group can only be bound to one agent; fill chat_id by picking from recent chats reported by the connector heartbeat (recommended), or enter the group ID (xxx{\'@\'}chatroom) manually',
+          hint: 'One WeChat group can only be bound to one agent; the group ID is filled by picking from recent chats reported by the connector heartbeat; a group enters the candidate list only after a new message appears in it',
           refreshRecent: 'Refresh recent chats',
-          addManual: 'Add manually',
           noRecent: 'No recent chat candidates yet: available after the connector connects and reports heartbeats',
           typeGroup: 'Group',
           typeDirect: 'Direct',
@@ -123,12 +122,6 @@ export default {
           rotated: 'Token rotated. New plaintext below (shown only once)',
           rotateFailed: 'Token rotation failed',
           hint: 'Authentication credential between the connector and the platform; only the hash is stored',
-        },
-        agreement: {
-          title: 'Service agreement and risk notice (must read and confirm)',
-          body: '1. Automating a personal WeChat account violates the WeChat terms of service and may result in account restrictions or bans; the risk of bans and data loss is borne by the tenant.\n2. Usage boundaries are mandatory: marketing-style mass messaging is prohibited; platform rate limits (200/day per account, 30/day per group, etc.) are hard limits, not suggestions, and cannot be raised.\n3. Messages cannot be backfilled while offline; after a disconnect the account owner must confirm on the WeChat mobile app before the channel resumes.',
-          checkbox: 'I have read and understood the risk notice and usage boundaries above, and accept them as part of the service agreement',
-          required: 'Please confirm the service agreement risk notice before saving',
         },
         status: {
           draft: 'Draft',

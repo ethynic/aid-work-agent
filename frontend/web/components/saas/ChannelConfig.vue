@@ -483,7 +483,6 @@
               <label class="text-sm text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.targets.label') }}</label>
               <div class="flex items-center gap-2">
                 <BaseButton intent="ghost" size="sm" :disabled="wrcRecentLoading" @click="loadWrcRecentChats(editingId || '')">{{ wrcRecentLoading ? $t('common.state.loading') : $t('saasChannel.channelConfig.wechatRpa.targets.refreshRecent') }}</BaseButton>
-                <BaseButton intent="ghost" size="sm" @click="addWrcTargetManual">{{ $t('saasChannel.channelConfig.wechatRpa.targets.addManual') }}</BaseButton>
               </div>
             </div>
             <p class="text-xs text-muted mb-2">{{ $t('saasChannel.channelConfig.wechatRpa.targets.hint') }}</p>
@@ -529,15 +528,7 @@
             <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.token.hint') }}</p>
           </div>
 
-          <!-- 服务协议风险告知（创建必勾；业务决策项 1） -->
-          <div v-if="!editingId" class="bg-danger-50 border border-danger-200 rounded-lg p-3 space-y-2">
-            <p class="text-sm font-medium text-danger-700">{{ $t('saasChannel.channelConfig.wechatRpa.agreement.title') }}</p>
-            <div class="text-xs text-danger-700 space-y-1 whitespace-pre-line">{{ $t('saasChannel.channelConfig.wechatRpa.agreement.body') }}</div>
-            <label class="flex items-start gap-2 text-xs text-default cursor-pointer">
-              <input v-model="wrcAgreed" type="checkbox" class="w-3.5 h-3.5 mt-0.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
-              <span>{{ $t('saasChannel.channelConfig.wechatRpa.agreement.checkbox') }}</span>
-            </label>
-          </div>
+          <!-- 服务协议与风险告知在租户合同中体现，页面不重复展示 -->
         </div>
 
         <div v-if="form.channel_type === 'wechat_mp'" class="mt-3 pt-3 border-t border-default">
@@ -2229,7 +2220,6 @@ function editChannel(ch: any) {
 
 // ==================== 微信 RPA 绑定（wechat_rpa，M5） ====================
 
-const wrcAgreed = ref(false)                       // 服务协议风险告知勾选（创建必勾）
 const wrcTokenPlaintext = ref('')                  // 连接器 token 明文（仅创建/轮换后一次性显示）
 const wrcStatusUpdating = ref(false)
 const wrcRotating = ref(false)
@@ -2242,7 +2232,6 @@ const showWrcDetail = ref(false)
 const wrcDetailConfigId = ref('')
 
 function resetWrcState() {
-  wrcAgreed.value = false
   wrcTokenPlaintext.value = ''
   wrcTargets.value = []
   wrcRecentChats.value = []
@@ -2279,10 +2268,6 @@ function addWrcTargetFromRecent(chat: { chat_id: string; chat_name?: string; cha
     chat_name: chat.chat_name || '',
     chat_id: chat.chat_id,
   })
-}
-
-function addWrcTargetManual() {
-  wrcTargets.value.push({ target_type: 'group', chat_name: '', chat_id: '' })
 }
 
 function removeWrcTarget(index: number) {
@@ -2639,13 +2624,9 @@ async function saveChannel(): Promise<boolean> {
         delete payload.config.callback_token
       }
     }
-    // wechat_rpa：监控对象随 config 保存；创建时必须勾选服务协议风险告知
+    // wechat_rpa：监控对象随 config 保存
     if (form.value.channel_type === 'wechat_rpa') {
-      if (!editingId.value && !wrcAgreed.value) {
-        formError.value = t('saasChannel.channelConfig.wechatRpa.agreement.required')
-        return false
-      }
-      // chat_id 未填的残留行剔除（手动添加未选择）
+      // chat_id 未填的残留行剔除
       const targets = wrcTargets.value.filter(x => x.chat_id.trim())
       for (const target of targets) {
         if (!target.chat_name.trim()) {
