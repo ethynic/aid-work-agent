@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 
@@ -37,6 +38,14 @@ def create_app():
 
 
 def main():
+    # Runner API 与 worker/background 一致接入 setup_logging（含 error_log_sink）：
+    # 此前 API 侧只有 loguru 默认 stderr sink，ERROR 不进 log_error 表也不落文件，
+    # 周巡检对 runner API 故障全盲（2026-12-23 全容器巡检结论）
+    try:
+        from src.config.logging import setup_logging
+        setup_logging(log_level=os.getenv('LOG_LEVEL', 'INFO'))
+    except Exception as logging_err:
+        print(f'runner api setup_logging failed: {logging_err}', flush=True)
     from src.config.settings import settings
     import uvicorn
     parser = argparse.ArgumentParser(description="Run the independent AgentRunner HTTP API")

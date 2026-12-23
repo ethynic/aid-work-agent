@@ -1,6 +1,7 @@
 """Independent database-only long-running Runner alert scanner."""
 
 import argparse
+import os
 import signal
 import threading
 
@@ -46,6 +47,15 @@ def main():
         finally:
             close_postgres_pool()
         raise SystemExit(0 if healthy else 1)
+    # Monitor 与 worker/API 一致接入 setup_logging（含 error_log_sink）：此前
+    # 只有 loguru 默认 stderr sink，异常与告警日志不进 log_error 表也不落文件
+    # （2026-12-23 全容器巡检结论）。注意放在 healthcheck 分支之后：healthcheck
+    # 由 compose 高频调用，不能每次都初始化文件 sink / 清理过期日志。
+    try:
+        from src.config.logging import setup_logging
+        setup_logging(log_level=os.getenv('LOG_LEVEL', 'INFO'))
+    except Exception as logging_err:
+        print(f'runner monitor setup_logging failed: {logging_err}', flush=True)
     monitor = RunnerMonitor()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, monitor.stop)
