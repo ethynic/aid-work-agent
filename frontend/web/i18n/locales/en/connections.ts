@@ -29,7 +29,7 @@ export default {
     onlyBrand: 'Only {name} can be connected here. For other mailboxes, choose the matching brand or "Custom mailbox"',
     secretRequiredFallback: 'Enter the password or auth code',
     addressRequired: 'Enter the email address',
-    addressInvalid: 'Enter a complete email address, e.g. name@company.com',
+    addressInvalid: 'Enter a complete email address, e.g. name{\'@\'}company.com',
     smtpRequired: 'Enter the outgoing (SMTP) server address',
     imapRequired: 'Enter the incoming (IMAP) server address',
     portInvalid: 'Enter a port number between 1 and 65535',

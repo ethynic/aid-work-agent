@@ -35,7 +35,7 @@ export default {
     onlyBrand: '这里只能连接{name}，其他邮箱请选择对应的品牌或「自定义邮箱」',
     secretRequiredFallback: '请输入密码或授权码',
     addressRequired: '请输入邮箱地址',
-    addressInvalid: '请输入完整的邮箱地址，如 name@company.com',
+    addressInvalid: '请输入完整的邮箱地址，如 name{\'@\'}company.com',
     smtpRequired: '请输入发件服务器地址',
     imapRequired: '请输入收件服务器地址',
     portInvalid: '请输入 1–65535 的端口号',
