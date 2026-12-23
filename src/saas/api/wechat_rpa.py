@@ -294,25 +294,32 @@ async def outbound_poll(bind_id: str, request: Request,
     row = _load_bind(bind_id, _bearer_token(request))
     _require_enabled(row)
     from src.db.database import get_db_connection
+    _COLS = ("id", "outbound_id", "target_id", "chat_type", "kind",
+             "reply_to_client_msg_id", "text", "expire_at")
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-            " text, extract(epoch from expire_at) FROM wechat_rpa_outbound"
+            " text, extract(epoch from expire_at) AS expire_at FROM wechat_rpa_outbound"
             " WHERE bind_id = %s AND status = 'pending' AND id > %s"
             "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
             " ORDER BY id LIMIT %s",
             (bind_id, cursor, limit))
         items = []
         for r in cur.fetchall():
+            # 游标可能为 dict 行（DictCursor）或 tuple 行——统一按列名取值
+            if isinstance(r, dict):
+                row = r
+            else:
+                row = dict(zip(_COLS, r))
             items.append({
-                "outbound_id": r[1] or r[0],
-                "target_id": r[2],
-                "chat_type": r[3],
-                "kind": r[4],
-                "reply_to_client_msg_id": r[5],
-                "text": r[6],
-                "expire_at": int(r[7]) if r[7] else None,
+                "outbound_id": row["outbound_id"] or row["id"],
+                "target_id": row["target_id"],
+                "chat_type": row["chat_type"],
+                "kind": row["kind"],
+                "reply_to_client_msg_id": row["reply_to_client_msg_id"],
+                "text": row["text"],
+                "expire_at": int(row["expire_at"]) if row["expire_at"] else None,
                 "reference_msg": None,
             })
     return {"cursor": items[-1]["outbound_id"] if items else cursor, "items": items}
