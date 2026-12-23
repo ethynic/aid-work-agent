@@ -335,6 +335,14 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=config.DEFAULT_PORT)
     arguments = parser.parse_args()
+    # 与 worker/API/background 一致接入 setup_logging（含 error_log_sink）：此前
+    # 只有 loguru 默认 stderr sink，ERROR 不进 log_error 表也不落文件
+    # （2026-12-23 全容器巡检结论）
+    try:
+        from src.config.logging import setup_logging
+        setup_logging(log_level=os.getenv('LOG_LEVEL', 'INFO'))
+    except Exception as logging_err:
+        print(f'heavy-tools setup_logging failed: {logging_err}', flush=True)
     if not config.service_token():
         # fail-closed 前置告警：无凭据时 execute 全拒，尽早暴露配置缺失
         logger.error("heavy-tools 启动缺少 AGENT_RUNNER_WEB_SERVICE_TOKEN，"
