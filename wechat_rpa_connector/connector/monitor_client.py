@@ -80,21 +80,13 @@ class MonitorSupervisor:
             self.last_output_ts = time.time()
             self.last_message_ts = self.last_output_ts
             self.messages_seen += 1
-            # 临时调试：泵循环收到的每一行（定位消息静默丢弃，修复后删除）
-            log.info("临时调试 pump line bind=%s len=%s prefix=%r",
-                     self.bind_id, len(raw), raw[:80])
             if self.on_message:
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
-                    # 临时调试：监控器行解析失败（定位 22:09 消息静默丢弃，修复后删除）
-                    log.warning("临时调试 monitor 行 JSON 解析失败 bind=%s line=%r",
+                    log.warning("monitor 行 JSON 解析失败 bind=%s line=%r",
                                 self.bind_id, raw[:120])
                     continue
-                # 临时调试：解析结果类型与 kind
-                log.info("临时调试 pump obj bind=%s type=%s kind=%r",
-                         self.bind_id, type(obj).__name__,
-                         obj.get("kind") if isinstance(obj, dict) else None)
                 if isinstance(obj, dict) and obj.get("kind") == "msg":
                     try:
                         self.on_message(obj)

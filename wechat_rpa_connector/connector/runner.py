@@ -108,13 +108,9 @@ class BindRuntime:
             obj, self.account_name, self.account_wxid, self.target_filter,
             self.settings.text_truncate_chars)
         if msg is None:
-            # 临时调试：摄入返回 None（定位消息静默丢弃，修复后删除）
-            log.info("临时调试 ingest none bind=%s kind=%r chat_id=%r", self.bind_id,
-                     obj.get("kind"), obj.get("chat_id"))
             return
-        # 临时调试：摄入成功
-        log.info("临时调试 ingest add bind=%s msg=%s at_self=%r", self.bind_id,
-                 msg["client_msg_id"], msg["at_self"])
+        log.debug("inbound 缓冲 bind=%s msg=%s at_self=%s",
+                  self.bind_id, msg["client_msg_id"], msg["at_self"])
         if self.buffer.add(msg):
             log.debug("inbound 缓冲 bind=%s msg=%s at_self=%s",
                       self.bind_id, msg["client_msg_id"], msg["at_self"])
