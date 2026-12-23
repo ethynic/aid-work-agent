@@ -229,6 +229,15 @@ async def inbound(bind_id: str, request: Request):
     if len(raw_messages) > MAX_BATCH:
         raise HTTPException(status_code=400, detail="单批超过 %d 条" % MAX_BATCH)
     messages = [m for m in (_parse_inbound_message(r, bind_id) for r in raw_messages) if m]
+    # 零成本粗筛（设计 §6.4）：self_message（机器人自己的回复被监控器读回）
+    # 不入库不判定——防回复自环（lan-72 实测）；粗筛命中按 duplicates 口径回报
+    from src.channels.wechat_rpa.pipeline import coarse_filter
+    _cfg = row.get("config") or {}
+    _pre_filter = len(messages)
+    messages = [m for m in messages
+                if not coarse_filter(m, _cfg.get("account_wxid") or "",
+                                     _cfg.get("account_name") or "")]
+    coarse_skipped = _pre_filter - len(messages)
     # 批次原始报文 tlog（设计 §5.1，排查用；INFO 纪律：主日志 DEBUG）
     tlog("wechat_rpa入站", "batch={batch} bind={bind} count={count}",
          batch=batch_id[:64], bind=bind_id, count=len(messages))
@@ -271,7 +280,7 @@ async def inbound(bind_id: str, request: Request):
     for msg in accepted:
         asyncio.create_task(_schedule_safe(row, msg, tenant_id))
 
-    return {"accepted": len(accepted), "duplicates": duplicates}
+    return {"accepted": len(accepted), "duplicates": duplicates + coarse_skipped}
 
 
 async def _schedule_safe(row: Dict[str, Any], msg: Dict[str, Any], tenant_id: str) -> None:

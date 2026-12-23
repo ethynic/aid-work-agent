@@ -73,10 +73,21 @@ def resolve_chat_id(target_id: str) -> tuple:
     return ("group" if target_id.endswith("@chatroom") else "direct"), target_id
 
 
-def coarse_filter(msg: Dict[str, Any], account_wxid: str) -> Optional[str]:
-    """零成本粗筛（设计 §6.4）：命中返回跳过原因，通过返回 None。"""
+def coarse_filter(msg: Dict[str, Any], account_wxid: str,
+                  account_name: str = "") -> Optional[str]:
+    """零成本粗筛（设计 §6.4）：命中返回跳过原因，通过返回 None。
+
+    self_message 判定：DB sender_wxid 是裸 wxid（wxid_xxx），配置 account_wxid
+    取自 xwechat_files 目录名带实例后缀（wxid_xxx_b255）——裸 wxid 是目录名前缀，
+    两者都要比对；再以账号昵称兜底（lan-72 实测机器人回复被读回后 wxid 两形
+    态不一致，漏判导致回复自环）。
+    """
     sender_wxid = msg.get("sender_wxid") or ""
-    if account_wxid and sender_wxid == account_wxid:
+    if account_wxid and sender_wxid and (
+            sender_wxid == account_wxid
+            or account_wxid.startswith(sender_wxid + "_")):
+        return "self_message"
+    if account_name and (msg.get("sender_name") or "") == account_name:
         return "self_message"
     text = (msg.get("text") or "").strip()
     if not text:
