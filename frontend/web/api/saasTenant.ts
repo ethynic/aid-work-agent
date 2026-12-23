@@ -507,6 +507,124 @@ export async function rotateWechatMpToken(configId: string): Promise<{
   return res.json()
 }
 
+// ==================== 微信 RPA 绑定管理（M5） ====================
+
+export interface WechatRpaBindingDetail {
+  success: boolean
+  binding: {
+    config_id: string
+    name: string
+    status: string
+    subagent_type: string
+    account_name: string
+    account_wxid: string
+    selkies_endpoint: string
+    trigger_mode: string
+    rate_profile: string
+    monitored_targets: Array<{ target_type: string; chat_name: string; chat_id: string }>
+  }
+  heartbeat: {
+    online: boolean
+    last_seen: number | null
+    connector_version: string | null
+    reported_account_name: string | null
+    monitor: Record<string, unknown>
+    pending_buffer: number | null
+  }
+  alerts: Record<string, { since: number; reason: string }>
+  rate: { circuit_open: boolean; circuit: Record<string, unknown>; account_today: number }
+}
+
+export async function getWechatRpaBindingDetail(configId: string): Promise<WechatRpaBindingDetail> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/detail`, {
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('获取绑定详情失败')
+  return res.json()
+}
+
+export async function getWechatRpaRecentChats(configId: string): Promise<{ success: boolean; chats: Array<{ chat_id: string; chat_name?: string; chat_type?: string }>; stale: boolean }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/recent-chats`, {
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('获取近期会话失败')
+  return res.json()
+}
+
+export async function getWechatRpaOutbound(configId: string, limit = 50): Promise<{ success: boolean; items: WechatRpaOutboundRecord[] }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/outbound?limit=${limit}`, {
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('获取出站记录失败')
+  return res.json()
+}
+
+export interface WechatRpaOutboundRecord {
+  outbound_id: number
+  target_id: string
+  chat_type: string
+  kind: string
+  status: string
+  verified: boolean
+  error: string | null
+  text: string
+  draft_reason: string
+  expire_at: string | null
+  created_at: string | null
+  sent_at: string | null
+  acked_at: string | null
+}
+
+export async function getWechatRpaDrafts(configId: string): Promise<{ success: boolean; items: WechatRpaOutboundRecord[] }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts`, {
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('获取草稿列表失败')
+  return res.json()
+}
+
+export async function confirmWechatRpaDraft(configId: string, outboundId: number): Promise<{ success: boolean }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts/${outboundId}/confirm`, {
+    method: 'POST',
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('确认草稿失败')
+  return res.json()
+}
+
+export async function discardWechatRpaDraft(configId: string, outboundId: number): Promise<{ success: boolean }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts/${outboundId}/discard`, {
+    method: 'POST',
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('丢弃草稿失败')
+  return res.json()
+}
+
+/** 轮换连接器 token：新明文仅此一次返回 */
+export async function rotateWechatRpaToken(configId: string): Promise<{ success: boolean; connector_token_plaintext?: string }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/rotate-token`, {
+    method: 'POST',
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('Token 轮换失败')
+  return res.json()
+}
+
+/** 绑定状态机流转：submit（草稿→待连接）/ disable（停用）/ enable（重新启用） */
+export async function transitionWechatRpaStatus(configId: string, action: 'submit' | 'disable' | 'enable'): Promise<{ success: boolean; status: string }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getSaasAuthHeader() },
+    body: JSON.stringify({ action })
+  })
+  const result = await res.json().catch(() => ({}))
+  if (!res.ok || !result.success) {
+    throw new Error(result.detail || result.error || '状态流转失败')
+  }
+  return result
+}
+
 // ==================== 用户管理 ====================
 
 export async function listTenantUsers(pageSize: number = 20): Promise<{ success: boolean; users: any[] }> {

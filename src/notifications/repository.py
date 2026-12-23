@@ -117,6 +117,9 @@ PRESET_RULES = (
     ('billing.tenant_expiry', '到期提醒', {}, 'tenant_admins'),
     ('abuse.rule_triggered', '滥用告警', {}, 'tenant_admins'),
     ('lead.captured', '留资通知', {'scope': 'channel'}, 'kf_assignee'),
+    # wechat_rpa 绑定告警（M5，设计 §5.3）：连接器离线/账号掉线通知触达租户管理员
+    ('wechat_rpa.connector_offline', '微信渠道连接器离线', {}, 'tenant_admins'),
+    ('wechat_rpa.account_offline', '微信账号掉线', {}, 'tenant_admins'),
 )
 
 # 规则引擎可配置事件白名单（租户管理员 CRUD 边界；task.* 用户任务事件不进

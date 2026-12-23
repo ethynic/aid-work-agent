@@ -5,7 +5,9 @@ SaaS 渠道配置管理 API
 """
 
 import asyncio
+import hashlib
 import re
+import secrets
 from typing import Optional
 
 from fastapi import APIRouter, Request
@@ -104,6 +106,11 @@ _REQUIRED_FIELDS = {
     # web_c（官网客服）：无第三方凭证，channel_secret 由服务端自动生成，
     # 其余键（enabled/greeting/identity_mode）为可选展示/行为配置
     "web_c": {},
+    # wechat_rpa（微信 RPA）：无第三方平台凭证；connector_token 哈希由服务端生成
+    # （config.connector_token_hash，明文只在创建绑定时显示一次），其余键
+    # （selkies_endpoint/monitored_targets/trigger_mode/rate_profile/account_wxid/
+    #  account_name/poll_interval_sec）由绑定配置页维护（M5），均可后补
+    "wechat_rpa": {},
 }
 
 _WECHAT_MP_CHANNEL_TYPE = "wechat_mp"
@@ -439,6 +446,86 @@ async def list_channels(request: Request):
     return {"success": True, "channels": configs}
 
 
+# ============== wechat_rpa（微信 RPA 绑定，M5，设计 §4.1/§4.2）==============
+
+_WECHAT_RPA_CHANNEL_TYPE = "wechat_rpa"
+_WECHAT_RPA_TRIGGER_MODES = ("mention_only", "mention_or_business", "all")
+_WECHAT_RPA_MAX_TARGETS = 50
+
+
+def _normalize_wechat_rpa_config(config: dict) -> None:
+    """规整 + 校验绑定配置（in-place）：trigger_mode 白名单、monitored_targets 结构。
+
+    token 明文不允许经配置通道写入（哈希由服务端生成，轮换走专用接口）。
+    """
+    mode = str(config.get("trigger_mode") or "").strip() or "mention_or_business"
+    if mode not in _WECHAT_RPA_TRIGGER_MODES:
+        raise ApiError(status_code=400, error=f"trigger_mode 非法: {mode}", error_code="invalid_params")
+    config["trigger_mode"] = mode
+    targets = config.get("monitored_targets")
+    if targets is None:
+        targets = []
+    if not isinstance(targets, list):
+        raise ApiError(status_code=400, error="monitored_targets 必须为数组", error_code="invalid_params")
+    normalized = []
+    seen = set()
+    for t in targets[:_WECHAT_RPA_MAX_TARGETS]:
+        if not isinstance(t, dict):
+            continue
+        chat_id = str(t.get("chat_id") or "").strip()
+        if not chat_id or chat_id in seen:
+            continue
+        seen.add(chat_id)
+        normalized.append({
+            "target_type": str(t.get("target_type") or
+                               ("group" if chat_id.endswith("@chatroom") else "direct")),
+            "chat_name": str(t.get("chat_name") or "")[:100],
+            "chat_id": chat_id[:128],
+        })
+    config["monitored_targets"] = normalized
+    config.pop("connector_token", None)
+
+
+def _validate_wechat_rpa_target_uniqueness(tenant_id: str, config_id: Optional[str],
+                                           config: dict) -> None:
+    """同一微信群不得同时出现在两个启用态绑定中（设计 §4.2，创建/编辑/启用时校验）。"""
+    my_chat_ids = {t["chat_id"] for t in (config.get("monitored_targets") or [])}
+    if not my_chat_ids:
+        return
+    for row in ChannelConfigDB.list_by_tenant(tenant_id) or []:
+        if row.get("channel_type") != _WECHAT_RPA_CHANNEL_TYPE:
+            continue
+        if row.get("config_id") == config_id:
+            continue
+        if row.get("status") in ("draft", "disabled", "deleted"):
+            continue
+        for t in ((row.get("config") or {}).get("monitored_targets") or []):
+            if t.get("chat_id") in my_chat_ids:
+                raise ApiError(
+                    status_code=409,
+                    error=f"群「{t.get('chat_name') or t.get('chat_id')}」已在其他启用中的绑定配置，同一群不可绑定两个数字员工",
+                    error_code="invalid_params")
+
+
+def _generate_connector_token() -> tuple:
+    """生成连接器 token（明文只显示一次）+ sha256 哈希（pipeline.verify_connector_token 口径）。"""
+    token = secrets.token_urlsafe(24)
+    return token, "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _cleanup_wechat_rpa_cache(bind_id: str) -> None:
+    """绑定删除/停用后清理该绑定全部 Redis 键（cache_usage.md 主动失效入口）。"""
+    from src.core.cache_utils import CacheKeys, delete_cached, delete_cached_pattern
+    try:
+        delete_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, bind_id)
+        for prefix in (CacheKeys.WECHAT_RPA_HEARTBEAT, CacheKeys.WECHAT_RPA_RECENT_CHATS,
+                       CacheKeys.WECHAT_RPA_ALERT, CacheKeys.WECHAT_RPA_RATE,
+                       CacheKeys.WECHAT_RPA_IDEMPOTENT, CacheKeys.WECHAT_RPA_MERGE_WINDOW):
+            delete_cached_pattern(prefix, bind_id + ":")
+    except Exception as e:
+        logger.warning(f"wechat_rpa 绑定缓存清理失败 bind={bind_id}: {e}")
+
+
 @router.post("")
 @audit_action(BehaviorAction.CREATE, BehaviorResourceType.CONFIG, name_arg="name")
 async def create_channel(request: Request, body: ChannelConfigCreateRequest):
@@ -447,7 +534,7 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
 
     if body.channel_type not in ("wecom", "wecom_kf", "dingtalk", "feishu",
                                  _WECHAT_MP_CHANNEL_TYPE, _WECOM_APP_NOTIFY_CHANNEL_TYPE,
-                                 _WEB_C_CHANNEL_TYPE):
+                                 _WEB_C_CHANNEL_TYPE, _WECHAT_RPA_CHANNEL_TYPE):
         raise ApiError(status_code=400, error=f"不支持的渠道类型: {body.channel_type}", error_code="invalid_params")
 
     # wecom/feishu/dingtalk 按通知用途分支必填（notify_usage 非法值在此处 400）；其余渠道静态必填表
@@ -484,6 +571,16 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
         _normalize_web_c_config(body.config)
         _validate_web_c_lead_assignee(admin["tenant_id"], body.config)
         await _apply_web_c_advisor_qr(body.config, {}, admin["tenant_id"], admin.get("user_id"))
+
+    connector_token_plain = ""
+    if body.channel_type == _WECHAT_RPA_CHANNEL_TYPE:
+        body.config = dict(body.config)
+        _normalize_wechat_rpa_config(body.config)
+        _validate_wechat_rpa_target_uniqueness(admin["tenant_id"], None, body.config)
+        # 连接器 token 服务端生成：明文只在创建响应中返回一次，库内只存哈希
+        connector_token_plain, token_hash = _generate_connector_token()
+        body.config.pop("connector_token_hash", None)
+        body.config["connector_token_hash"] = token_hash
 
     # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关）
     if body.channel_type in MEDIA_SWITCH_CHANNEL_TYPES:
@@ -529,6 +626,14 @@ async def create_channel(request: Request, body: ChannelConfigCreateRequest):
     logger.info(f"Channel config created: {config['config_id']} ({body.channel_type}, subagent={body.subagent_type})")
     config = _attach_wechat_mp_callback_url(request, config)
     response = {"success": True, "channel": config}
+    if body.channel_type == _WECHAT_RPA_CHANNEL_TYPE:
+        # 绑定初始为草稿态（连接器尚未连接）；启用走状态机接口（draft→pending，
+        # 首次心跳核对成功自动转 active）。DB 列默认 active 为兼容存量渠道。
+        ChannelConfigDB.set_status(config["config_id"], "draft")
+        config["status"] = "draft"
+        response["channel"] = config
+        if connector_token_plain:
+            response["connector_token_plaintext"] = connector_token_plain
     if body.channel_type == _WECHAT_MP_CHANNEL_TYPE:
         # callback_token 仅创建时返回一次明文（此后一律掩码），供用户粘贴到公众平台后台
         decrypted = ChannelConfigDB.get_by_id_decrypted(config["config_id"])
@@ -604,6 +709,16 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
         await _apply_web_c_advisor_qr(body.config, existing.get("config") or {},
                                       admin["tenant_id"], admin.get("user_id"))
 
+    if existing["channel_type"] == _WECHAT_RPA_CHANNEL_TYPE:
+        body.config = dict(body.config)
+        _normalize_wechat_rpa_config(body.config)
+        _validate_wechat_rpa_target_uniqueness(admin["tenant_id"], config_id, body.config)
+        # connector_token_hash 以库内为准（轮换走专用接口），编辑通道传入一律丢弃
+        body.config.pop("connector_token_hash", None)
+        body.config.pop("connector_token", None)
+        body.config["connector_token_hash"] = (
+            (existing.get("config") or {}).get("connector_token_hash") or "")
+
     # 媒体识别开关（2026-11-19）：支持渠道规整布尔值落库（缺省 ASR 开、图片识别关；
     # 前端漏传/存量旧表单整体覆盖时开关值确定，不会静默丢失）
     if existing["channel_type"] in MEDIA_SWITCH_CHANNEL_TYPES:
@@ -639,6 +754,10 @@ async def update_channel(config_id: str, request: Request, body: ChannelConfigUp
             )
         except Exception as e:
             logger.warning(f"失效 adapter 缓存失败: {e}")
+        if existing["channel_type"] == _WECHAT_RPA_CHANNEL_TYPE:
+            # 绑定配置变更立即失效鉴权短缓存（否则 monitored_targets 变更下发延迟 60s）
+            from src.core.cache_utils import CacheKeys, delete_cached
+            delete_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, config_id)
         updated = ChannelConfigDB.get_by_id(config_id)
         updated = _attach_wechat_mp_callback_url(request, updated)
         response = {"success": True, "channel": updated}
@@ -677,6 +796,9 @@ async def delete_channel(config_id: str, request: Request):
             )
         except Exception as e:
             logger.warning(f"失效 adapter 缓存失败: {e}")
+        if existing["channel_type"] == _WECHAT_RPA_CHANNEL_TYPE:
+            # 清理该绑定全部 Redis 键（心跳/幂等/风控计数/告警态，cache_usage.md 主动失效入口）
+            _cleanup_wechat_rpa_cache(config_id)
     return {"success": success}
 
 

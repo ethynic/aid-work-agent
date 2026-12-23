@@ -86,12 +86,34 @@ export interface MiddlewareSection {
   error?: string
 }
 
+export interface WechatRpaSection {
+  available: boolean
+  scan_stale?: boolean
+  total: number
+  offline: number
+  account_offline: number
+  drift: number
+  circuit: number
+  scanned_at?: string
+  bindings?: Array<{
+    bind_id: string
+    tenant_id: string
+    name: string
+    status: string
+    account_name: string
+    wechat_online: boolean
+    hb_age_sec: number | null
+    alerts: Record<string, string>
+  }>
+}
+
 export interface HealthSnapshot {
   collected_at: string
   runner: RunnerSection
   system: SystemSection
   business: BusinessSection
   middleware: MiddlewareSection
+  wechat_rpa?: WechatRpaSection
 }
 
 export interface HealthAssessment {

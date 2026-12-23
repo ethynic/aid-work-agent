@@ -67,6 +67,33 @@ class _InMemoryFallback:
             else:
                 self._ttls.pop(key, None)
 
+    def set_nx(self, key: str, value: Any, ex: Optional[int] = None) -> bool:
+        """SET NX（占坑语义：已存在返回 False）。原子性由锁保证。"""
+        with self._lock:
+            self._is_expired(key)
+            if key in self._data:
+                return False
+            self._data[key] = value
+            self._types[key] = "string"
+            if ex is not None and ex > 0:
+                import time
+                self._ttls[key] = time.time() + ex
+            return True
+
+    def incr(self, key: str, amount: int = 1, ex: Optional[int] = None) -> int:
+        """原子自增（新建时设 TTL）。返回自增后的值。"""
+        with self._lock:
+            self._is_expired(key)
+            cur = self._data.get(key)
+            cur = int(cur) if isinstance(cur, (int, str)) else 0
+            cur += amount
+            self._data[key] = cur
+            self._types[key] = "string"
+            if ex is not None and ex > 0 and key not in self._ttls:
+                import time
+                self._ttls[key] = time.time() + ex
+            return cur
+
     def delete(self, key: str) -> int:
         with self._lock:
             existed = key in self._data
@@ -484,6 +511,16 @@ class RedisClient:
         except Exception as e:
             logger.warning(f"[Redis] set 失败 [{key}]: {e}")
 
+    def set_nx(self, key: str, value: Any, ex: Optional[int] = None) -> bool:
+        """SET NX 占坑（已存在返回 False）；Redis 不可用降级内存后端，同 get/set 语义"""
+        backend = self._get_backend()
+        try:
+            raw = json.dumps(value, ensure_ascii=False, default=str)
+            return bool(backend.set(key, raw, ex=ex, nx=True))
+        except Exception as e:
+            logger.warning(f"[Redis] set_nx 失败 [{key}]: {e}，降级内存")
+            return self._fallback.set_nx(key, value, ex=ex)
+
     def delete(self, key: str) -> bool:
         """删除键"""
         backend = self._get_backend()
@@ -621,6 +658,20 @@ class RedisClient:
         except Exception as e:
             logger.warning(f"[Redis] srem 失败 [{key}:{member}]: {e}")
             return False
+
+    def incr(self, key: str, amount: int = 1, ex: Optional[int] = None) -> int:
+        """原子自增（新建时设 TTL）。Redis 不可用降级内存后端。"""
+        backend = self._get_backend()
+        try:
+            if hasattr(backend, "incr"):
+                result = backend.incr(key, amount)
+                if result == amount and ex is not None and ex > 0:
+                    backend.expire(key, ex)
+                return int(result)
+            raise RuntimeError("backend missing incr")
+        except Exception as e:
+            logger.warning(f"[Redis] incr 失败 [{key}]: {e}，降级内存")
+            return self._fallback.incr(key, amount, ex=ex)
 
     # ============== TTL 操作 ==============
 

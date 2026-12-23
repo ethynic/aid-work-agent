@@ -326,6 +326,20 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册微信客服超时检查任务失败: {e}")
 
+        # ===== M5：wechat_rpa 绑定告警扫描（60s）=====
+        try:
+            self._scheduler.add_job(
+                self._run_wechat_rpa_alerts,
+                IntervalTrigger(seconds=60),
+                id="job_wechat_rpa_alerts",
+                name="Wechat RPA Binding Alert Scan",
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info("后端日志：已注册 wechat_rpa 绑定告警扫描任务 (interval=60s)")
+        except Exception as e:
+            logger.error(f"后端日志：注册 wechat_rpa 告警扫描任务失败: {e}")
+
         # ===== D10：S1 发布调度钩子（未实现时 ImportError 跳过）=====
         try:
             from src.social_media.publishing.dispatcher import PublishJobDispatcher  # noqa: F401
@@ -1242,6 +1256,19 @@ class ScheduledTaskManager:
             run_assessment_tick()
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：健康研判评估任务异常: {e}")
+
+    # ===== M5：wechat_rpa 绑定告警扫描回调（同步，每 60s）=====
+    def _run_wechat_rpa_alerts(self):
+        """扫描 wechat_rpa 绑定告警态（APScheduler 回调）。
+
+        实现见 src/channels/wechat_rpa/alerts.py scan_once；DB/Redis 轻查询 +
+        告警翻转时通知发布（走 notification 事务），同步直调（同 _run_health_collect 模式）。
+        """
+        try:
+            from src.channels.wechat_rpa.alerts import scan_once
+            scan_once()
+        except Exception as e:
+            logger.opt(exception=True).error(f"后端日志：wechat_rpa 告警扫描任务异常: {e}")
 
     # ===== D14：wecom_kf_timeout 回调（async tick + 新 event loop）=====
     def _run_wecom_kf_timeout(self):

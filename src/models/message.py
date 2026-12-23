@@ -19,6 +19,7 @@ class ChannelType(str, Enum):
     WEB = "web"
     WECOM_KF = "wecom_kf"
     WEB_C = "web_c"
+    WECHAT_RPA = "wechat_rpa"
 
 
 class MessageType(str, Enum):

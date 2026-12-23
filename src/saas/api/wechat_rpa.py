@@ -1,0 +1,400 @@
+"""微信 RPA 渠道连接器接口（设计 §5）。
+
+形态对齐 wecom_kf callback：入站带鉴权批量 POST，出站轮询 + ACK，心跳 60s。
+入站同步收口（评审定版 2026-12-22）：鉴权 → Redis SETNX 幂等预检 → 同步批量落库
+→ create_task 后台判定/回答。无队列、无消费 worker（渠道纪律：不新增专用投递管线）。
+"""
+
+import asyncio
+import json
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Header, HTTPException, Query, Request
+from loguru import logger
+
+from src.core.cache_utils import CacheKeys, delete_cached, get_cached, redis_client, set_cached
+from src.core.temp_logger import tlog
+from src.models.message import ChannelType
+from src.saas.db.channel_config_db import ChannelConfigDB
+
+router = APIRouter(prefix="/api/channels/wechat_rpa", tags=["微信RPA渠道"])
+
+CHANNEL_TYPE = ChannelType.WECHAT_RPA.value
+BIND_CONFIG_CACHE_TTL = 60      # 绑定配置缓存 TTL 上界 = 心跳间隔（设计 §4.1）
+IDEMPOTENT_TTL = 300            # Redis 幂等预检 TTL（DB 主键为最终防线）
+RECENT_CHATS_TTL = 600
+HEARTBEAT_TTL = 300
+MAX_BATCH = 100                 # 单批硬上限（与连接器配置一致）
+REPLY_POLL_LIMIT_MAX = 20
+
+
+class _AuthError(HTTPException):
+    pass
+
+
+def _bearer_token(request: Request) -> str:
+    auth = request.headers.get("Authorization") or ""
+    if not auth.startswith("Bearer "):
+        raise _AuthError(status_code=401, detail="缺少 Bearer token")
+    return auth[7:].strip()
+
+
+def _load_bind(bind_id: str, token: str) -> Dict[str, Any]:
+    """绑定配置加载（进程内短缓存 TTL≤心跳间隔）+ token 哈希比对。"""
+    cache_key_parts = (bind_id,)
+    cached = get_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, *cache_key_parts)
+    if cached is not None:
+        row = cached
+    else:
+        row = ChannelConfigDB.get_by_id(bind_id)
+        if not row or row.get("channel_type") != CHANNEL_TYPE:
+            raise _AuthError(status_code=404, detail="绑定不存在")
+        # 只缓存鉴权所需最小字段，避免整行（含敏感字段）驻留 Redis
+        row = {
+            "config_id": row.get("config_id"),
+            "tenant_id": row.get("tenant_id"),
+            "subagent_type": row.get("subagent_type"),
+            "status": row.get("status"),
+            "config": row.get("config") or {},
+        }
+        set_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, *cache_key_parts,
+                   value=row, ttl=BIND_CONFIG_CACHE_TTL)
+    from src.channels.wechat_rpa.pipeline import verify_connector_token
+    if not verify_connector_token(row.get("config") or {}, token):
+        raise _AuthError(status_code=401, detail="token 校验失败")
+    if row.get("status") in ("disabled", "deleted", "draft"):
+        raise _AuthError(status_code=403, detail="绑定未启用")
+    return row
+
+
+# 连接器可连接的状态（pending=待连接：token 已下发、等首次心跳核对后转 active）
+_CONNECTABLE_STATUSES = (None, "", "active", "enabled", "verified", "pending")
+
+
+def _require_enabled(row: Dict[str, Any]) -> None:
+    if row.get("status") not in _CONNECTABLE_STATUSES:
+        raise _AuthError(status_code=403, detail="绑定未启用")
+
+
+# ============== 绑定详情（连接器自举首拉，设计 §3.5）==============
+
+@router.get("/bind/{bind_id}")
+async def get_bind_detail(bind_id: str, request: Request):
+    row = _load_bind(bind_id, _bearer_token(request))
+    config = row.get("config") or {}
+    return {
+        "bind_id": bind_id,
+        "status": row.get("status") or "active",
+        "tenant_id": row.get("tenant_id"),
+        "config": {
+            "monitored_targets": config.get("monitored_targets") or [],
+            "trigger_mode": config.get("trigger_mode") or "mention_or_business",
+            "rate_profile": config.get("rate_profile") or "default",
+            "selkies_endpoint": config.get("selkies_endpoint") or "",
+            "account_wxid": config.get("account_wxid") or "",
+            "account_name": config.get("account_name") or "",
+        },
+        "poll_interval_sec": config.get("poll_interval_sec") or 60,
+    }
+
+
+# ============== 入站上报（同步收口，设计 §5.4）==============
+
+def _parse_inbound_message(raw: Any, bind_id: str) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    client_msg_id = str(raw.get("client_msg_id") or "").strip()
+    target_id = str(raw.get("target_id") or "").strip()
+    text = raw.get("text")
+    if not client_msg_id or not target_id or text is None:
+        return None
+    if len(client_msg_id) > 256 or not isinstance(text, str):
+        return None
+    msg = dict(raw)
+    msg["client_msg_id"] = client_msg_id
+    msg["target_id"] = target_id
+    return msg
+
+
+def _persist_batch(row: Dict[str, Any], batch_id: str,
+                   messages: List[Dict[str, Any]]) -> tuple:
+    """同步落库：channel_sessions（session 组装）+ channel_messages + channel_message_dedup。
+
+    幂等键映射（设计 §5.1）：client_msg_id → channel_message_dedup 主键列 message_id。
+    channel_messages.message_id 用平台格式（msg_），client_msg_id 存 metadata。
+    返回 (accepted_ids, duplicates_count)。
+    """
+    from src.channels.session import channel_session_manager
+    from src.db.database import get_db_connection
+
+    tenant_id = row.get("tenant_id") or ""
+    subagent_id = row.get("subagent_type") or ""
+    config = row.get("config") or {}
+    account_wxid = config.get("account_wxid") or ""
+
+    accepted: List[Dict[str, Any]] = []
+    duplicates = 0
+    sessions_cache: Dict[str, Dict[str, Any]] = {}
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        for msg in messages:
+            client_msg_id = msg["client_msg_id"]
+            # 批内 dedup（同批重复条目）
+            if any(a["client_msg_id"] == client_msg_id for a in accepted):
+                duplicates += 1
+                continue
+            chat_type, chat_id = _resolve_target(msg["target_id"])
+            # 会话组装：群聊 user_id=绑定账号 wxid（会话归属=绑定账号视角，设计 §6）；
+            # 单聊填对端用户。渠道表分离规则：只写 channel_sessions/channel_messages。
+            session_user_id = account_wxid if chat_type == "group" else chat_id
+            cache_key = (chat_id, session_user_id)
+            if cache_key not in sessions_cache:
+                sessions_cache[cache_key] = channel_session_manager.get_or_create_session(
+                    channel_type=CHANNEL_TYPE,
+                    channel_user_id=session_user_id,
+                    tenant_id=tenant_id,
+                    channel_chat_id=chat_id,
+                    subagent_id=subagent_id,
+                    metadata={"bind_id": bind_id, "target_id": msg["target_id"],
+                              "chat_type": chat_type},
+                )
+            session = sessions_cache[cache_key]
+            session_id = session["session_id"]
+            cur.execute(
+                "INSERT INTO channel_message_dedup (message_id, created_at)"
+                " VALUES (%s, %s) ON CONFLICT (message_id) DO NOTHING",
+                (client_msg_id, time.time()))
+            if cur.rowcount == 0:
+                duplicates += 1
+                continue
+            message_id = "msg_%s" % uuid.uuid4().hex[:16]
+            metadata = {
+                "client_msg_id": client_msg_id,
+                "bind_id": bind_id,
+                "batch_id": batch_id,
+                "target_id": msg["target_id"],
+                "chat_type": chat_type,
+                "chat_id": chat_id,
+                "sender_wxid": msg.get("sender_wxid") or "",
+                "sender_name": msg.get("sender_name") or "",
+                "at_self": bool(msg.get("at_self")),
+                "source_msg_ts": msg.get("msg_ts"),
+            }
+            cur.execute(
+                "INSERT INTO channel_messages"
+                " (message_id, session_id, tenant_id, role, content, message_type, metadata,"
+                "  created_at)"
+                " VALUES (%s, %s, %s, 'user', %s, 'text', %s, %s)"
+                " ON CONFLICT (message_id) DO NOTHING",
+                (message_id, session_id, tenant_id, msg.get("text") or "",
+                 json.dumps(metadata, ensure_ascii=False), now))
+            cur.execute(
+                "UPDATE channel_sessions SET last_message_at = %s, updated_at = %s"
+                " WHERE session_id = %s", (now, now, session_id))
+            accepted.append({
+                "client_msg_id": client_msg_id,
+                "message_id": message_id,
+                "session_id": session_id,
+                "chat_id": chat_id,
+                "chat_type": chat_type,
+                "session_user_id": session_user_id,
+                "text": msg.get("text") or "",
+                "sender_name": msg.get("sender_name") or "",
+                "sender_wxid": msg.get("sender_wxid") or "",
+                "at_self": bool(msg.get("at_self")),
+                "target_id": msg["target_id"],
+            })
+        conn.commit()
+    return accepted, duplicates
+
+
+def _resolve_target(target_id: str) -> tuple:
+    from src.channels.wechat_rpa.pipeline import resolve_chat_id
+    return resolve_chat_id(target_id)
+
+
+@router.post("/inbound/{bind_id}")
+async def inbound(bind_id: str, request: Request):
+    body = await request.json()
+    row = _load_bind(bind_id, _bearer_token(request))
+    _require_enabled(row)
+    batch_id = str(body.get("batch_id") or "")
+    raw_messages = body.get("messages") or []
+    if not batch_id or not isinstance(raw_messages, list):
+        raise HTTPException(status_code=400, detail="batch_id 与 messages 必填")
+    if len(raw_messages) > MAX_BATCH:
+        raise HTTPException(status_code=400, detail="单批超过 %d 条" % MAX_BATCH)
+    messages = [m for m in (_parse_inbound_message(r, bind_id) for r in raw_messages) if m]
+    # 批次原始报文 tlog（设计 §5.1，排查用；INFO 纪律：主日志 DEBUG）
+    tlog("wechat_rpa入站", "batch={batch} bind={bind} count={count}",
+         batch=batch_id[:64], bind=bind_id, count=len(messages))
+    logger.debug("wechat_rpa inbound bind=%s batch=%s count=%s", bind_id, batch_id, len(messages))
+
+    # Redis SETNX 幂等预检（DB 主键为最终防线）；Redis 不可用时降级跳过预检
+    pre_passed: List[Dict[str, Any]] = []
+    pre_dups = 0
+    for msg in messages:
+        key = redis_client.make_key(CacheKeys.WECHAT_RPA_IDEMPOTENT,
+                                    "%s:%s" % (bind_id, msg["client_msg_id"]))
+        if redis_client.set_nx(key, 1, ex=IDEMPOTENT_TTL):
+            pre_passed.append(msg)
+        else:
+            pre_dups += 1
+    messages = pre_passed
+
+    if messages:
+        accepted, _db_dups = _persist_batch(row, batch_id, messages)
+        # duplicates = 预检去重 + 批内/DB 冲突未接受数
+        duplicates = pre_dups + (len(messages) - len(accepted))
+    else:
+        accepted = []
+        duplicates = pre_dups
+
+    # 后台判定/回答（与既有渠道「立即 2xx + create_task」形态一致）
+    tenant_id = row.get("tenant_id") or ""
+    for msg in accepted:
+        asyncio.create_task(_schedule_safe(row, msg, tenant_id))
+
+    return {"accepted": len(accepted), "duplicates": duplicates}
+
+
+async def _schedule_safe(row: Dict[str, Any], msg: Dict[str, Any], tenant_id: str) -> None:
+    from src.channels.wechat_rpa.pipeline import schedule_judgment
+    try:
+        await schedule_judgment(row, msg, msg["session_id"], tenant_id,
+                                msg["chat_id"], msg["chat_type"])
+    except Exception:
+        logger.opt(exception=True).error(
+            "wechat_rpa 后台判定调度失败 bind=%s msg=%s", row.get("config_id"),
+            msg.get("client_msg_id"))
+
+
+# ============== 出站轮询与 ACK（设计 §5.2）==============
+
+@router.get("/outbound/{bind_id}")
+async def outbound_poll(bind_id: str, request: Request,
+                        cursor: int = Query(0, ge=0),
+                        limit: int = Query(5, ge=1, le=REPLY_POLL_LIMIT_MAX)):
+    row = _load_bind(bind_id, _bearer_token(request))
+    _require_enabled(row)
+    from src.db.database import get_db_connection
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
+            " text, extract(epoch from expire_at) FROM wechat_rpa_outbound"
+            " WHERE bind_id = %s AND status = 'pending' AND id > %s"
+            "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
+            " ORDER BY id LIMIT %s",
+            (bind_id, cursor, limit))
+        items = []
+        for r in cur.fetchall():
+            items.append({
+                "outbound_id": r[1] or r[0],
+                "target_id": r[2],
+                "chat_type": r[3],
+                "kind": r[4],
+                "reply_to_client_msg_id": r[5],
+                "text": r[6],
+                "expire_at": int(r[7]) if r[7] else None,
+                "reference_msg": None,
+            })
+    return {"cursor": items[-1]["outbound_id"] if items else cursor, "items": items}
+
+
+@router.post("/outbound/{bind_id}/ack")
+async def outbound_ack(bind_id: str, request: Request):
+    row = _load_bind(bind_id, _bearer_token(request))
+    body = await request.json()
+    results = body.get("results") or []
+    if not isinstance(results, list):
+        raise HTTPException(status_code=400, detail="results 必须为数组")
+    from src.db.database import get_db_connection
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    updated = 0
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        for r in results:
+            if not isinstance(r, dict):
+                continue
+            oid = r.get("outbound_id")
+            status = r.get("status")
+            if not oid or status not in ("sent", "failed", "expired"):
+                continue
+            verified = 1 if r.get("verified") else 0
+            sent_at = now if status == "sent" else None
+            cur.execute(
+                "UPDATE wechat_rpa_outbound SET status = %s, verified = %s, error = %s,"
+                " sent_at = COALESCE(%s, sent_at), acked_at = %s"
+                " WHERE outbound_id = %s AND bind_id = %s AND status = 'pending'",
+                (status, verified, r.get("error"), sent_at, now, oid, bind_id))
+            updated += cur.rowcount
+        conn.commit()
+    return {"ok": True, "updated": updated}
+
+
+# ============== 心跳（设计 §5.3）==============
+
+@router.post("/heartbeat/{bind_id}")
+async def heartbeat(bind_id: str, request: Request):
+    row = _load_bind(bind_id, _bearer_token(request))
+    body = await request.json()
+    config = row.get("config") or {}
+    snapshot = {
+        "ts": int(time.time()),
+        "connector_version": body.get("connector_version"),
+        "account_name": body.get("account_name"),
+        "account_wxid": body.get("account_wxid"),
+        "wechat_online": bool(body.get("wechat_online")),
+        "monitor": body.get("monitor") or {},
+        "sender": body.get("sender") or {},   # M5：发送 driver 观测（circuit_open 等），告警扫描消费
+        "targets_status": body.get("targets_status") or [],
+        "pending_buffer": body.get("pending_buffer"),
+    }
+    set_cached(CacheKeys.WECHAT_RPA_HEARTBEAT, bind_id, value=snapshot, ttl=HEARTBEAT_TTL)
+    recent_chats = body.get("recent_chats") or []
+    if isinstance(recent_chats, list):
+        set_cached(CacheKeys.WECHAT_RPA_RECENT_CHATS, bind_id,
+                   value=recent_chats[:100], ttl=RECENT_CHATS_TTL)
+    # 配置漂移核对（设计 §4.2）：账号昵称与绑定配置不符 → 告警态，不自动回复
+    drift = False
+    expected_name = config.get("account_name")
+    if expected_name and body.get("account_name") and body["account_name"] != expected_name:
+        drift = True
+        logger.warning("wechat_rpa 绑定配置漂移 bind=%s expected=%s got=%s",
+                       bind_id, expected_name, body["account_name"])
+        snapshot["config_drift"] = True
+        set_cached(CacheKeys.WECHAT_RPA_HEARTBEAT, bind_id, value=snapshot, ttl=HEARTBEAT_TTL)
+    disabled = row.get("status") not in _CONNECTABLE_STATUSES
+    # 待连接（pending）首次心跳核对（设计 §4.2）：微信在线且账号昵称与绑定配置
+    # 一致（或配置未填，首报回填）→ pending → active；漂移态保持 pending 等人工核对
+    activated = False
+    if row.get("status") == "pending" and snapshot["wechat_online"] and not drift:
+        try:
+            from src.saas.db.channel_config_db import ChannelConfigDB
+            if not (config.get("account_name") or "").strip() and snapshot.get("account_name"):
+                # 配置未填账号昵称：首报回填（此后作为漂移检测基准）
+                ChannelConfigDB.update_config_field(row["config_id"], "account_name",
+                                                    snapshot["account_name"])
+            elif not (config.get("account_wxid") or "").strip() and snapshot.get("account_wxid"):
+                ChannelConfigDB.update_config_field(row["config_id"], "account_wxid",
+                                                    snapshot["account_wxid"])
+            if ChannelConfigDB.set_status(row["config_id"], "active"):
+                activated = True
+                delete_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, bind_id)
+                logger.info("wechat_rpa 绑定已激活 bind=%s account=%s",
+                            bind_id, snapshot.get("account_name") or "")
+        except Exception:
+            logger.opt(exception=True).error("wechat_rpa 绑定 pending->active 失败 bind=%s", bind_id)
+    return {
+        "ok": True,
+        "targets_updated": config.get("monitored_targets") or [],
+        "poll_interval_sec": config.get("poll_interval_sec") or 60,
+        "disabled": disabled,
+        "config_drift": drift,
+        "activated": activated,
+    }

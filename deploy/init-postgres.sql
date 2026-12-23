@@ -956,6 +956,7 @@ CREATE TABLE IF NOT EXISTS tenant_channel_configs (
     verified INTEGER DEFAULT 0,
     subagent_type TEXT,
     mode TEXT,  -- 渠道模式，历史遗留列
+    status TEXT DEFAULT 'active',  -- 绑定状态机（wechat_rpa：draft/pending/active/disabled/deleted；其余渠道恒 active）
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1187,6 +1188,29 @@ CREATE TABLE IF NOT EXISTS channel_message_dedup (
     PRIMARY KEY (message_id)
 );
 CREATE INDEX IF NOT EXISTS idx_dedup_created_at ON channel_message_dedup USING btree (created_at);
+
+-- =================== wechat_rpa 微信 RPA 渠道（出站队列，设计 §11）===================
+CREATE TABLE IF NOT EXISTS wechat_rpa_outbound (
+    id SERIAL PRIMARY KEY,
+    outbound_id BIGINT,                          -- 供连接器 cursor 使用（= id，显式列出便于语义）
+    bind_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    chat_type TEXT NOT NULL,                     -- group | direct
+    kind TEXT NOT NULL DEFAULT 'reply',          -- reply | proactive（Phase 2/3 预留）
+    reply_to_client_msg_id TEXT,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',      -- pending | sent | failed | expired | suppressed
+    verified INTEGER DEFAULT 0,                  -- 连接器回读核实上屏（sent_unverified 从严计入熔断）
+    error TEXT,
+    expire_at TIMESTAMP,                         -- 过期放弃发送
+    metadata JSONB,                              -- 低置信人工草稿标记（draft/draft_reason）
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    sent_at TIMESTAMP,
+    acked_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_wechat_rpa_outbound_poll
+    ON wechat_rpa_outbound(bind_id, status, id);
 
 
 -- =================== SaaS 多租户补充表（子智能体定义 / 充值 / 桌面客户端）===================
@@ -5602,6 +5626,18 @@ SELECT 'rule_preset_' || md5(t.tenant_id || ':lead.captured'), t.tenant_id,
     'lead.captured', '留资通知', TRUE, '{"scope": "channel"}'::jsonb, 'kf_assignee', TRUE
 FROM tenants t WHERE t.status = 'active'
 ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
+    INSERT INTO notification_rules
+        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode,include_default_target)
+    SELECT 'rule_preset_' || md5(t.tenant_id || ':wechat_rpa.connector_offline'), t.tenant_id,
+        'wechat_rpa.connector_offline', '微信渠道连接器离线', TRUE, '{}'::jsonb, 'tenant_admins', TRUE
+    FROM tenants t WHERE t.status = 'active'
+    ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
+    INSERT INTO notification_rules
+        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode,include_default_target)
+    SELECT 'rule_preset_' || md5(t.tenant_id || ':wechat_rpa.account_offline'), t.tenant_id,
+        'wechat_rpa.account_offline', '微信账号掉线', TRUE, '{}'::jsonb, 'tenant_admins', TRUE
+    FROM tenants t WHERE t.status = 'active'
+    ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
 CREATE TABLE IF NOT EXISTS notification_preferences (
     scope_key TEXT,
     tenant_id TEXT,

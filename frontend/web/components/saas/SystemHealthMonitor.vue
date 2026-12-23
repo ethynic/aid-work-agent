@@ -350,6 +350,37 @@
 
       <!-- Runner 运行告警（原独立 Runner 告警页合并，2026-11-23；含运维配置折叠区） -->
       <SystemHealthRunnerAlerts id="runner-alerts" />
+
+      <!-- 微信 RPA 渠道告警（M5：告警扫描任务 60s 产出汇总，本页只读展示） -->
+      <div v-if="wrc && wrc.available" class="bg-white rounded-lg border border-default p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-lg font-semibold text-default">{{ $t('health.wechatRpa.title') }}</h2>
+          <span class="text-xs text-muted">{{ $t('health.wechatRpa.scannedAt', { t: wrc.scanned_at || '-' }) }}</span>
+        </div>
+        <div v-if="wrc.scan_stale" class="text-xs text-warning-700 mb-2">{{ $t('health.wechatRpa.scanStale') }}</div>
+        <div class="flex items-center gap-4 flex-wrap text-sm mb-3">
+          <span class="text-muted">{{ $t('health.wechatRpa.total') }}: <span class="text-default font-medium">{{ wrc.total }}</span></span>
+          <span :class="wrc.offline > 0 ? 'text-danger-600 font-medium' : 'text-muted'">{{ $t('health.wechatRpa.offline') }}: {{ wrc.offline }}</span>
+          <span :class="wrc.account_offline > 0 ? 'text-danger-600 font-medium' : 'text-muted'">{{ $t('health.wechatRpa.accountOffline') }}: {{ wrc.account_offline }}</span>
+          <span :class="wrc.drift > 0 ? 'text-warning-700 font-medium' : 'text-muted'">{{ $t('health.wechatRpa.drift') }}: {{ wrc.drift }}</span>
+          <span :class="wrc.circuit > 0 ? 'text-warning-700 font-medium' : 'text-muted'">{{ $t('health.wechatRpa.circuit') }}: {{ wrc.circuit }}</span>
+        </div>
+        <div v-if="wrc.bindings && wrc.bindings.length > 0" class="space-y-1.5">
+          <div v-for="b in wrcAlertBindings" :key="b.bind_id"
+            class="flex items-center justify-between gap-2 text-xs bg-canvas rounded-md border border-default px-3 py-2">
+            <div class="min-w-0">
+              <span class="text-default font-medium">{{ b.name || b.bind_id }}</span>
+              <span class="text-muted ml-2">{{ b.account_name || '-' }} · {{ b.tenant_id }}</span>
+            </div>
+            <div class="flex items-center gap-1.5 flex-shrink-0">
+              <BaseBadge v-for="(reason, key) in b.alerts" :key="key" intent="danger">
+                {{ $t(`health.wechatRpa.alerts.${key}`) }}
+              </BaseBadge>
+            </div>
+          </div>
+        </div>
+        <p v-else class="text-xs text-success-700">{{ $t('health.wechatRpa.allNormal') }}</p>
+      </div>
     </div>
   </div>
 </template>
@@ -444,6 +475,10 @@ const heavyToolsTitle = computed(() => {
 })
 const business = computed(() => overview.value?.snapshot?.business)
 const middleware = computed(() => overview.value?.snapshot?.middleware)
+// 微信 RPA 渠道段（M5）：告警扫描汇总经采集器并入快照；只展示在途告警绑定
+const wrc = computed(() => overview.value?.snapshot?.wechat_rpa)
+const wrcAlertBindings = computed(() =>
+  (wrc.value?.bindings || []).filter((b) => Object.keys(b.alerts || {}).length > 0))
 
 // ==================== 前端硬阈值（镜像 src/services/system_health/assessment.py THRESHOLDS） ====================
 const THRESHOLDS: Record<string, [number, number]> = {

@@ -412,6 +412,30 @@ def _collect_middleware_section() -> Dict[str, Any]:
     return section
 
 
+def _collect_wechat_rpa_section() -> Dict[str, Any]:
+    """wechat_rpa 渠道段（M5）：读告警扫描汇总（wrc_alert:summary，告警扫描任务
+    每 60s 刷新；本采集器只读不扫描，与 Runner 告警同形态）。
+
+    汇总缺失（扫描任务未运行/刚重启）时显式标注 scan_stale，不伪造全绿。
+    """
+    from src.channels.wechat_rpa.alerts import get_summary
+
+    summary = get_summary()
+    if not isinstance(summary, dict):
+        return {"available": False, "scan_stale": True}
+    return {
+        "available": True,
+        "scan_stale": False,
+        "total": summary.get("total", 0),
+        "offline": summary.get("offline", 0),
+        "account_offline": summary.get("account_offline", 0),
+        "drift": summary.get("drift", 0),
+        "circuit": summary.get("circuit", 0),
+        "scanned_at": summary.get("scanned_at"),
+        "bindings": (summary.get("bindings") or [])[:20],
+    }
+
+
 def collect_once(prev_snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """采集一轮全部指标，返回快照 dict（不写 Redis，写入由 run_collection_tick 负责）。"""
     snapshot: Dict[str, Any] = {"collected_at": datetime.now().isoformat(timespec="seconds")}
@@ -431,6 +455,7 @@ def collect_once(prev_snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, An
         ("system", _collect_system_section, True),
         ("business", _collect_business_section, False),
         ("middleware", _collect_middleware_section, False),
+        ("wechat_rpa", _collect_wechat_rpa_section, False),
     ):
         try:
             snapshot[name] = fn(prev_snapshot) if prev_needed else fn()

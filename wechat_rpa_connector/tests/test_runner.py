@@ -1,0 +1,153 @@
+"""BindRuntime 单测：自举详情应用、心跳载荷、响应配置下发消费、404 删除语义。
+
+不 spawn 真实监控器（local.db_storage 留空即跳过监控线程）。
+"""
+
+import time
+
+import pytest
+
+from connector.config import Settings
+from connector.platform_client import PlatformError
+from connector.runner import BindRuntime
+from connector.state import LocalState
+
+
+class FakeClient:
+    def __init__(self, detail=None, hb_resp=None, hb_fail_404=False):
+        self.detail = detail or {}
+        self.hb_resp = hb_resp or {}
+        self.hb_fail_404 = hb_fail_404
+        self.heartbeats = []
+        self.detail_calls = 0
+
+    def fetch_bind_detail(self, bind_id, token):
+        self.detail_calls += 1
+        return self.detail
+
+    def heartbeat(self, bind_id, token, payload):
+        if self.hb_fail_404:
+            raise PlatformError("deleted", status_code=404)
+        self.heartbeats.append(payload)
+        return self.hb_resp
+
+
+@pytest.fixture
+def env(tmp_path):
+    settings = Settings()
+    settings.data_dir = tmp_path / "data"
+    settings.ensure_dirs()
+    state = LocalState(tmp_path / "state.db")
+    yield settings, state
+    state.close()
+
+
+def _entry(**local):
+    return {"bind_id": "bind_a", "connector_token": "tok",
+            "local": dict(db_storage="", keys_file="", **local)}
+
+
+DETAIL = {
+    "bind_id": "bind_a",
+    "status": "active",
+    "config": {
+        "monitored_targets": [{"target_type": "group", "chat_name": "群1",
+                               "chat_id": "123@chatroom"}],
+        "trigger_mode": "mention_only",
+        "selkies_endpoint": "http://127.0.0.1:3101",
+    },
+}
+
+
+class TestDetail:
+    def test_apply(self, env):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, FakeClient(DETAIL))
+        rt.fetch_detail()
+        assert rt.trigger_mode == "mention_only"
+        assert [t["chat_id"] for t in rt.target_filter.targets] == ["123@chatroom"]
+        assert rt.disabled is False
+
+    def test_suspended_disables(self, env):
+        settings, state = env
+        d = dict(DETAIL, status="suspended")
+        rt = BindRuntime(_entry(), settings, state, FakeClient(d))
+        rt.fetch_detail()
+        assert rt.disabled is True
+
+
+class TestHeartbeat:
+    def _mk(self, env, client):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, client)
+        rt.fetch_detail()
+        return rt
+
+    def test_payload_shape(self, env):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        rt._send_heartbeat()
+        hb = client.heartbeats[0]
+        assert hb["account_wxid"] == "" or hb["account_wxid"]
+        for key in ("connector_version", "account_name", "account_wxid", "wechat_online",
+                    "targets_status", "recent_chats", "pending_buffer", "monitor"):
+            assert key in hb
+        assert hb["targets_status"][0]["target_id"] == "group:123@chatroom"
+        assert hb["monitor"]["restarts"] == 0
+
+    def test_response_consumption(self, env):
+        resp = {"ok": True,
+                "targets_updated": [{"target_type": "group", "chat_name": "新群",
+                                     "chat_id": "999@chatroom"}],
+                "poll_interval_sec": 120}
+        rt = self._mk(env, FakeClient(DETAIL, resp))
+        rt._send_heartbeat()
+        assert [t["chat_id"] for t in rt.target_filter.targets] == ["999@chatroom"]
+        assert rt.poll_interval_sec == 120
+
+    def test_disabled_flag_in_response(self, env):
+        rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "disabled": True}))
+        rt._send_heartbeat()
+        assert rt.disabled is True
+
+    def test_config_drift_pauses_sender(self, env):
+        """M5：心跳响应 config_drift=true 暂停发送 driver，解除后恢复。"""
+        rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "config_drift": True}))
+        rt._send_heartbeat()
+        assert rt.config_drift is True
+        assert rt.sender.paused is True
+        rt.client.hb_resp = {"ok": True, "config_drift": False}
+        rt._send_heartbeat()
+        assert rt.config_drift is False
+        assert rt.sender.paused is False
+
+    def test_disabled_pauses_sender(self, env):
+        rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "disabled": True}))
+        rt._send_heartbeat()
+        assert rt.sender.paused is True
+
+    def test_404_marks_deleted(self, env):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, FakeClient(DETAIL, hb_fail_404=True))
+        rt.fetch_detail()
+        with pytest.raises(PlatformError):
+            rt._send_heartbeat()
+        # 404 判定在心跳循环层
+        import threading
+        rt.stop_event.clear()
+        t = threading.Thread(target=rt._heartbeat_loop, daemon=True)
+        t.start()
+        deadline = time.time() + 2.0
+        while not rt.deleted and time.time() < deadline:
+            time.sleep(0.01)
+        rt.stop_event.set()
+        assert rt.deleted is True
+
+    def test_wechat_online_false_without_monitor(self, env):
+        rt = self._mk(env, FakeClient(DETAIL))
+        rt._send_heartbeat()
+        assert client_heartbeats(rt)[-1]["wechat_online"] is False
+
+
+def client_heartbeats(rt):
+    return rt.client.heartbeats

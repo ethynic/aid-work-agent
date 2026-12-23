@@ -135,6 +135,14 @@ class CacheKeys:
     # 企微绑定 OAuth state：wecom_bind_state:{state}（防 CSRF 随机值，TTL 5 分钟，回调一次性消费；
     # docs/system/wecom-app-task-notification-design.md §4.1）
     WECOM_BIND_STATE = "wecom_bind_state"
+    # 微信 RPA 渠道（wechat_rpa，设计 §5.4/§4.1；src/channels/wechat_rpa/）
+    WECHAT_RPA_IDEMPOTENT = "wrc_idem"   # wrc_idem:{bind_id}:{client_msg_id}（入站幂等预检 SETNX，TTL 300s；DB 主键 channel_message_dedup 为最终防线）
+    WECHAT_RPA_BIND_CONFIG = "wrc_bind"  # wrc_bind:{bind_id}（绑定配置短缓存，TTL≤心跳间隔 60s，token 轮换旧 token 失效窗口有界）
+    WECHAT_RPA_HEARTBEAT = "wrc_hb"      # wrc_hb:{bind_id}（心跳快照 JSON，TTL 300s；M5 掉线告警消费）
+    WECHAT_RPA_RECENT_CHATS = "wrc_chats"  # wrc_chats:{bind_id}（心跳 recent_chats 候选群清单，供管理后台 chat_id 回填，随心跳刷新 TTL 600s）
+    WECHAT_RPA_MERGE_WINDOW = "wrc_merge"  # wrc_merge:{bind_id}:{session_id}（同群 30s 合并窗口占坑 SETNX，TTL 35s；窗口到期统一判定，跳过期间消息由该轮一并覆盖）
+    WECHAT_RPA_RATE = "wrc_rate"           # wrc_rate:{bind_id}:{acct|grp|burst|circuit}:{key或桶}（M4 风控计数器：日限计数 TTL 2 天、突发桶 TTL 10min、熔断 TTL 30min；主动失效入口=绑定删除 delete_cached_pattern）
+    WECHAT_RPA_ALERT = "wrc_alert"         # wrc_alert:{bind_id}:state（M5 告警态 JSON：hb_miss/offline_cnt 计数 + 各告警项在途标记，TTL 2 天）；wrc_alert:summary（全体绑定告警汇总，供健康页采集器读取，TTL 150s）；主动失效入口=绑定删除 delete_cached_pattern
 
 
 # ============== 通用缓存函数 ==============

@@ -189,3 +189,7 @@ ext_package/
 .agents/skills/phased-dev-review/
 .claude/skills/dev-workflow/
 .workbuddy/
+
+# wechat_rpa_connector 本地数据（凭据/密钥/状态库，禁入库）
+wechat_rpa_connector/connector_data/
+wechat_rpa_connector/vendor/keytrap

@@ -1,0 +1,26 @@
+# wechat_rpa_connector compose 服务片段。
+# 与 wechat-selkies 部署在同一 compose 项目/主机（设计 §3.4）：
+#   1. 把本 service 段并入 selkies 的 docker-compose.yml（或 -f 叠加）
+#   2. connector_data 目录放 selkies 部署目录下，属主/权限 0700
+#   3. 环境变量差异值写服务器 .env（禁 export 覆盖纪律）
+#   4. 被动扫描 sidecar（一次性）单独跑，见 README「密钥提取」
+services:
+  wechat_rpa_connector:
+    build: ../wechat_rpa_connector
+    image: wechat_rpa_connector:latest
+    container_name: wechat_rpa_connector
+    restart: unless-stopped
+    volumes:
+      - ./connector_data:/data
+    environment:
+      - WRC_PLATFORM_BASE_URL=${WRC_PLATFORM_BASE_URL}
+      - WRC_LOG_LEVEL=${WRC_LOG_LEVEL:-INFO}
+    # 读路径访问 selkies 容器内的聊天库：聊天库文件经 selkies 的 config 卷暴露在本机
+    # 文件系统（db_storage 路径写进连接器引导文件 local.db_storage，直接读宿主路径，
+    # 不需要与 selkies 容器共享网络；desktop API 探活走宿主映射端口）
+    network_mode: bridge
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

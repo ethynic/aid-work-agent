@@ -1,0 +1,134 @@
+"""wechat_rpa 管线单测：token 校验、at_self 短路判定、渲染、敏感词、粗筛、合并窗口。
+
+LLM 判定与回答链路走 mock（单元层不调网关）。
+"""
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from src.channels.wechat_rpa.pipeline import (
+    coarse_filter,
+    is_sensitive,
+    mode_triggered,
+    render_reply,
+    resolve_chat_id,
+    try_acquire_merge_window,
+    verify_connector_token,
+    _parse_judge_content,
+)
+
+
+def _config(token="tok"):
+    import hashlib
+    return {"connector_token_hash": "sha256:" + hashlib.sha256(token.encode()).hexdigest()}
+
+
+class TestToken:
+    def test_ok(self):
+        assert verify_connector_token(_config(), "tok") is True
+
+    def test_wrong(self):
+        assert verify_connector_token(_config(), "bad") is False
+
+    def test_missing(self):
+        assert verify_connector_token({}, "tok") is False
+        assert verify_connector_token(_config(), "") is False
+
+
+class TestModeTriggered:
+    def test_mention_only(self):
+        assert mode_triggered("mention_only", True, "group") == (True, "at_self")
+        assert mode_triggered("mention_only", False, "group") == (False, "not_at_self")
+
+    def test_all(self):
+        assert mode_triggered("all", False, "group") == (True, "mode_all")
+
+    def test_direct_chat(self):
+        assert mode_triggered("mention_or_business", False, "direct") == (True, "direct_chat")
+
+    def test_group_no_at_needs_llm(self):
+        assert mode_triggered("mention_or_business", False, "group") is None
+
+    def test_group_at_self(self):
+        assert mode_triggered("mention_or_business", True, "group") == (True, "at_self")
+
+    def test_invalid_mode_fallback(self):
+        assert mode_triggered("bogus", True, "group") == (True, "at_self")
+
+
+class TestRender:
+    def test_group_at_sender(self):
+        out = render_reply("篮球鞋 159.9 元", "陆伟", "group")
+        assert out.startswith("@陆伟" + chr(0x2005))
+        assert chr(0x2005) in out
+        assert "159.9" in out
+
+    def test_direct_no_at(self):
+        assert render_reply("好的", "陆伟", "direct") == "好的"
+
+    def test_already_at(self):
+        assert render_reply("@陆伟 好", "陆伟", "group") == "@陆伟 好"
+
+
+class TestSensitive:
+    def test_words(self):
+        for w in ("退款", "投诉", "发票", "合同", "报价单"):
+            assert is_sensitive("关于%s的问题" % w)
+
+    def test_clean(self):
+        assert is_sensitive("篮球鞋多少钱") is False
+
+
+class TestCoarseFilter:
+    def test_self_message(self):
+        assert coarse_filter({"sender_wxid": "wx1", "text": "hi"}, "wx1") == "self_message"
+
+    def test_empty(self):
+        assert coarse_filter({"sender_wxid": "wx1", "text": "  "}, "wx0") == "empty_text"
+
+    def test_emoji(self):
+        assert coarse_filter({"sender_wxid": "wx1", "text": "😂🤣👍"}, "wx0") == "emoji_only"
+
+    def test_pass(self):
+        assert coarse_filter({"sender_wxid": "wx1", "text": "多少钱"}, "wx0") is None
+
+
+class TestResolveTarget:
+    def test_group(self):
+        assert resolve_chat_id("group:123@chatroom") == ("group", "123@chatroom")
+
+    def test_direct(self):
+        assert resolve_chat_id("direct:wxid_a") == ("direct", "wxid_a")
+
+    def test_no_prefix(self):
+        assert resolve_chat_id("123@chatroom") == ("group", "123@chatroom")
+
+
+class TestParseJudge:
+    def test_json(self):
+        assert _parse_judge_content('{"triggered": true, "reason": "产品咨询"}') == (True, "产品咨询")
+
+    def test_broken(self):
+        assert _parse_judge_content("not json") == (False, "parse_failed")
+
+
+class TestMergeWindow:
+    def test_setnx_once(self, monkeypatch):
+        from src.core import cache_utils
+        store = {}
+
+        class FakeRedis:
+            def make_key(self, prefix, rest):
+                return "%s:%s" % (prefix, rest)
+
+            def set_nx(self, key, value, ex=None):
+                if key in store:
+                    return False
+                store[key] = value
+                return True
+
+        monkeypatch.setattr("src.channels.wechat_rpa.pipeline.redis_client", FakeRedis())
+        assert try_acquire_merge_window("b1", "s1") is True
+        assert try_acquire_merge_window("b1", "s1") is False
+        assert try_acquire_merge_window("b1", "s2") is True
