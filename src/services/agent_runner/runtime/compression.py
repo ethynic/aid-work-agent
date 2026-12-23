@@ -3,8 +3,13 @@ from loguru import logger
 from src.config.settings import settings
 
 class CompressionCoordinator:
-    def __init__(self, source_type, repository=None):
+    def __init__(self, source_type, repository=None, source_override=None):
+        # source_type：压缩链路 source_type（web 型渠道会话恒为 'chat'）；
+        # source_override：渠道来源（runner identity.source，如 'wecom_proxy'），
+        # 用于命中 memory.mid_term.source_threshold_overrides 覆盖压缩触发阈值
+        # （web 型渠道会话的 source_type 不携带渠道语义，不能用它做覆盖匹配）
         self.source_type, self.event, self.repository = source_type, None, repository
+        self.source_override = source_override
 
     def _detect_source_type(self):
         return self.source_type
@@ -26,7 +31,7 @@ class CompressionCoordinator:
             source_type = self._detect_source_type()
             # O(1) 单行查询 + COUNT 查询，不做完整 IO
             should_compress, reason, session_meta = await compression_service.check_threshold(
-                session_id, source_type
+                session_id, source_type, source_override=self.source_override
             )
             if should_compress:
                 # 仅在需要压缩时才执行（compress_now 内部会读全部 messages）
@@ -34,7 +39,8 @@ class CompressionCoordinator:
                 import time as _time
                 _t0 = _time.perf_counter()
                 result = await compression_service.compress_now(
-                    session_id, source_type, session_meta, trigger_reason=reason
+                    session_id, source_type, session_meta, trigger_reason=reason,
+                    source_override=self.source_override
                 )
                 duration_ms = int((_time.perf_counter() - _t0) * 1000)
                 if result is not None:

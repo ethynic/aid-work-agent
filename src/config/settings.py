@@ -312,6 +312,18 @@ class SummaryLLMConfig(BaseModel):
     timeout_sec: int = 30
 
 
+class SourceThresholdOverride(BaseModel):
+    """按渠道来源覆盖压缩触发阈值（未配置的键继承全局值）。
+
+    key = runner identity.source（渠道来源，如 wecom_proxy）。注意 web 型渠道
+    会话在压缩链路的 source_type 恒为 'chat'（见 executor.py history_source），
+    禁止用 source_type 作 key，否则覆盖永远匹配不到。
+    """
+    token_threshold_ratio: Optional[float] = None    # None=继承全局比例阈值
+    token_threshold_absolute: Optional[int] = None   # None=继承全局绝对上限
+    message_count_threshold: Optional[int] = None    # None=继承全局消息数阈值
+
+
 class MidTermMemoryConfig(BaseModel):
     """中期记忆配置（会话内上下文压缩）
 
@@ -322,6 +334,9 @@ class MidTermMemoryConfig(BaseModel):
     token_threshold_ratio: float = 0.7       # token 主阈值：占模型上下文上限的比例
     token_threshold_absolute: int = 60000    # token 阈值绝对上限：有效阈值=min(比例阈值, 此值)，防大上限模型膨胀过晚才压缩；0=禁用
     message_count_threshold: int = 200       # 消息数兜底阈值（含工具消息）；缓存=0 时靠它兜底极端长会话
+    # 按渠道来源覆盖双阈值（2026-12-23）：监控类会话「少条数大消息」（单条 batch
+    # 消息 ~3.4k 字符），全局 200 条 / 256K 形成烧钱盲区（单轮轮首 15 积分）
+    source_threshold_overrides: Dict[str, SourceThresholdOverride] = Field(default_factory=dict)
     # 分段保留
     header_keep: int = 0                     # 头部保留消息数（0=开场消息一并压缩，避免摘要与开场原文的时序倒挂）
     tail_keep: int = 30                      # 尾部保留消息数（按工具链边界对齐）

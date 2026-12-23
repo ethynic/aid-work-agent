@@ -245,3 +245,44 @@ ORDER BY t.created_at, s.start_time;
   （约束拒绝属预期，失败方下轮重试；持续失败则需查压缩准入）。
 - 全部部署环境的 worker 容器（agent-runner-worker-N、agent1/agent3 同名容器）
   需重启生效；重启后抽查 log_error 表应开始出现 runner 模块来源的记录。
+
+
+## 9. 2026-12-23 agent2 复发调查：压缩双阈值盲区（方案 A 定版）
+
+### 9.1 现象
+
+agent2 测试服 10:35~10:52 企微代理监控会话 `wecom_proxy_62515183caf311bfe6166fc2`
+连续 8 轮（用户 2 问 + 6 个监控自动轮）每轮 14.7~17.0 积分，合计约 129 积分；
+正常轮内调用 99.9% 命中仅 0.4~0.6 积分，烧钱全部集中在轮首。
+
+### 9.2 根因（指纹实锤）
+
+1. —— 轮首前缀分歧：上一轮末 chain(209) vs 本轮首 chain(205) 公共前缀仅 2→
+   滑动窗口位移/消息集合变化使重建历史在第 2 条消息后分歧，Qiniu 前缀缓存对轮首
+   必然全冷。wire 回放（§7 修复）已验证逐字节正确（轮末 span m2 == wire_content
+   3450 字符），非回放缺陷。
+2. —— 压缩双阈值盲区（主因）：
+   - token 阈值 256K（12-17 裁决不下调）→152k 够不着；
+   - 消息数阈值 200 按活跃条数计→该会话单条 batch 消息 3.4k 字符
+     （约 790 token/条），烧钱期间活跃条数一直约 199，10:52 才过 201。
+3. —— 10:54 压缩触发（158857→22018 token，message_threshold(201/200)）
+   后轮次降到 0.3~0.5 积分→上下文规模是唯一变量。
+
+排查提示：obs_spans 非末次 llm_call span 是 summary_only（无全量 messages），
+要取轮内最后一次调用 span 才有完整输入可 diff。
+
+### 9.3 修复（方案 A，用户裁决：按来源覆盖阈值，全局 256K 不动）
+
+| 环节 | 文件 | 改动 |
+|---|---|---|
+| 覆盖配置 | `src/config/settings.py` | `SourceThresholdOverride` 模型 + `memory.mid_term.source_threshold_overrides`（key=runner identity.source；web 型渠道会话压缩链路 source_type 恒为 'chat'，禁止用 source_type 作 key） |
+| 阈值解析 | `src/memory/mid_term.py` | `_resolve_source_override` / `_message_count_threshold` 新增；`_effective_token_threshold` / `_eval_threshold` / `check_threshold` / `compress_now`（经济性闸门）/ `compress_session` 透传 `source_override` |
+| 协调器 | `src/services/agent_runner/runtime/compression.py` + `executor.py` | `CompressionCoordinator` 接收并透传 `source_override=identity.source` |
+| 配置 | `configs/config.yaml` | `wecom_proxy: token_threshold_absolute=100000, message_count_threshold=100` |
+| 测试 | `tests/unit/test_mid_term/test_check_threshold.py` 等 | 覆盖命中/未命中/缺省键继承/触发判定/协调器透传 10 新用例；修 2 个受影响的既有桩 |
+
+### 9.4 预期
+
+wecom_proxy 会话压缩后活跃约 32 条（约 2.2 万 token），按覆盖阈值 100K / 100 条，
+约 60~70 轮后触发压缩；触发轮一次性付全价约 8~10 积分，其余轮次轮首恢复前缀命中。
+后台扫描（background_scan）保持全局阈值，不适用覆盖（已停用）。

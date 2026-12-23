@@ -50,12 +50,12 @@ def _patch_compression_service_with_result(
     """patch compression_service，返回可配置的 CompressionResult-like MagicMock。"""
     fake_cs = MagicMock()
 
-    async def _check_threshold(session_id, source_type):
+    async def _check_threshold(session_id, source_type, *, source_override=None):
         if check_exc is not None:
             raise check_exc
         return (should_compress, trigger_reason, MagicMock(name="meta"))
 
-    async def _compress_now(session_id, source_type, meta, *, force=False, trigger_reason=""):
+    async def _compress_now(session_id, source_type, meta, *, force=False, trigger_reason="", source_override=None):
         if compress_exc is not None:
             raise compress_exc
         return MagicMock(

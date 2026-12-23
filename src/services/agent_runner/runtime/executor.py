@@ -271,7 +271,10 @@ class RuntimeExecution:
                                       session_kind=identity.session_kind)
         if isinstance(self.observer, CompatibilityObserver):
             self.observer.context_repository = self.history.reader
-        self.compression = CompressionCoordinator(history_source, self.history.reader)
+        # source_override 传渠道来源 identity.source（web 型渠道会话 history_source='chat'
+        # 不携带渠道语义），供 source_threshold_overrides 覆盖压缩触发阈值（2026-12-23）
+        self.compression = CompressionCoordinator(history_source, self.history.reader,
+                                                  source_override=identity.source)
         self.clarification = ClarificationStore(authorize_legacy=legacy_clarification_authorizer)
         self.prompt_sources = PromptSources(mode=resources.mode, subagent_config=resources.subagent_config,
             tenant_id=identity.tenant_id, skill_registry=resources.skill_registry,

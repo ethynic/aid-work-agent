@@ -135,9 +135,14 @@ async def test_run_background_compression_scan_threshold_respects_absolute_cap()
     fake_service._settings = MidTermMemoryConfig(
         token_threshold_ratio=0.7, token_threshold_absolute=60_000
     )
-    # 绑定真实方法验证公式（MagicMock 自动桩会掩盖 min 语义）
+    # 绑定真实方法验证公式（MagicMock 自动桩会掩盖 min 语义）；
+    # _resolve_source_override 也绑定真实方法，防止 MagicMock 自动桩返回
+    # 真值 override 导致覆盖分支误入（该测试只验证全局公式）
     fake_service._effective_token_threshold = MethodType(
         ContextCompressionService._effective_token_threshold, fake_service
+    )
+    fake_service._resolve_source_override = MethodType(
+        ContextCompressionService._resolve_source_override, fake_service
     )
     fake_service.scan_over_threshold_sessions = AsyncMock(return_value=[])
     fake_service.compress_session = AsyncMock()
