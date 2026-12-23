@@ -42,13 +42,20 @@ def log(*a):
         OUT.write(" ".join(str(x) for x in a) + "\n")
 
 def log_msg(obj):
-    """消息行：JSON 模式输出结构化 JSON（全量不截断），普通模式保持人类可读文本"""
+    """消息行：JSON 模式输出结构化 JSON（全量不截断），普通模式保持人类可读文本。
+
+    vendor 补丁 E（缓冲修复）：连接器以 `python -I` 启动本脚本，isolated mode 忽略
+    PYTHONUNBUFFERED，stdout 为 8KB 块缓冲——少量消息行永远攒不满缓冲，管道读端
+    （连接器 pump 线程）阻塞收不到任何行。每行写后显式 flush。
+    """
     if JSON_MODE:
         OUT.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        OUT.flush()
     else:
         ts = time.strftime("%H:%M:%S", time.localtime(obj.get("msg_ts") or 0))
         text = str(obj.get("text", "")).replace("\n", " ")[:150]
         OUT.write("[%s] %s | %s: %s\n" % (ts, obj.get("chat_name", ""), obj.get("sender_name", ""), text))
+        OUT.flush()
 
 # 近期会话与轮次状态（连接器心跳 recent_chats / doctor 诊断消费）
 seen_chats = {}   # chat_id -> {"chat_id","chat_name","chat_type","last_ts"}
