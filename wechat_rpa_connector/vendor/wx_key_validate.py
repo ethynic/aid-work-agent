@@ -110,7 +110,9 @@ def main():
         for h in hits:
             result["databases"][h] = key.hex()
         if hits:
-            print(f"key#{ki} {key.hex()} -> {len(hits)} 个库: {hits[:5]}{'...' if len(hits) > 5 else ''}")
+            # 契约：stdout 只输出 JSON 摘要（docstring 约定），进度行走 stderr
+            print(f"key#{ki} {key.hex()} -> {len(hits)} 个库: {hits[:5]}{'...' if len(hits) > 5 else ''}",
+                  file=sys.stderr)
     miss = [db["path"] for db in dbs if db["path"] not in result["databases"]]
     result["unmatched_dbs"] = miss
     print(json.dumps(result, ensure_ascii=False, indent=1))
