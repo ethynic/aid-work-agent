@@ -13,6 +13,7 @@
 | [sparse-checkout-工作区瘦身.md](./sparse-checkout-工作区瘦身.md) | 服务器 sparse-checkout 配置、回滚与踩坑 |
 | [web-push-agent2.md](./web-push-agent2.md) | agent2 Web Push 启用步骤 |
 | [myhongtao-image-proxy.md](./myhongtao-image-proxy.md) | 宏陶图片反向代理说明 |
+| [wechat-rpa-connector-72.md](./wechat-rpa-connector-72.md) | 微信 RPA 连接器部署（lan-72 wx1，含标准化步骤与踩坑） |
 | [济南诺度私有云部署.md](./济南诺度私有云部署.md) | 济南诺度混部私有云实例记录 |
 | [济南诺度私有云验收报告.md](./济南诺度私有云验收报告.md) | 济南诺度交付验收记录 |
 | [liaoyi/聊易私有云部署.md](./liaoyi/聊易私有云部署.md) | 聊易私有云（agent.0635easy.com）部署记录 |

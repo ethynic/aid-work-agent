@@ -42,12 +42,39 @@ def check(key, db):
     c = Cipher(algorithms.AES(key), modes.ECB())
     d = c.decryptor()
     p = bytes(a ^ b for a, b in zip(d.update(db["ct"]), db["iv"]))
-    return list(p[:8]) in OK_SETS
+    # 修复（本地补丁 D 同批）：原为 list(p[:8]) in OK_SETS——list 与 set 永不相等，判定恒 False
+    return set(p[:8]) in OK_SETS
 
 
 def load_keys(path):
     keys, seen = [], set()
-    for line in open(path):
+
+    # vendor 补丁 D（读取层兼容）：passive_scan_poc --json-out 输出
+    # {"databases": {db_path: hex}}（嵌套或平铺），keytrap 输出为文本行——两种都接受
+    raw = open(path).read().strip()
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("databases"), dict):
+                data = data["databases"]
+            if isinstance(data, dict):
+                values = list(data.values())
+            elif isinstance(data, list):
+                values = data
+            else:
+                values = []
+            for v in values:
+                if isinstance(v, str) and len(v) == 64 and v not in seen:
+                    try:
+                        keys.append(bytes.fromhex(v))
+                        seen.add(v)
+                    except ValueError:
+                        pass
+            return keys
+        except json.JSONDecodeError:
+            pass
+
+    for line in raw.splitlines():
         line = line.strip()
         k = None
         if "key=" in line:
@@ -83,7 +110,9 @@ def main():
         for h in hits:
             result["databases"][h] = key.hex()
         if hits:
-            print(f"key#{ki} {key.hex()} -> {len(hits)} 个库: {hits[:5]}{'...' if len(hits) > 5 else ''}")
+            # 契约：stdout 只输出 JSON 摘要（docstring 约定），进度行走 stderr
+            print(f"key#{ki} {key.hex()} -> {len(hits)} 个库: {hits[:5]}{'...' if len(hits) > 5 else ''}",
+                  file=sys.stderr)
     miss = [db["path"] for db in dbs if db["path"] not in result["databases"]]
     result["unmatched_dbs"] = miss
     print(json.dumps(result, ensure_ascii=False, indent=1))
