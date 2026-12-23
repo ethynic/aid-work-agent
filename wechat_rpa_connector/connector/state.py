@@ -52,6 +52,11 @@ CREATE TABLE IF NOT EXISTS ack_log (
     verified INTEGER NOT NULL DEFAULT 0,
     acked_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -186,3 +191,17 @@ class LocalState:
             row = self._conn.execute(
                 "SELECT status, verified FROM ack_log WHERE outbound_id=?", (outbound_id,)).fetchone()
         return tuple(row) if row is not None else None
+
+    # ---- 元数据（出站游标等）----
+
+    def get_meta(self, key):
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_meta(self, key, value):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+            self._conn.commit()

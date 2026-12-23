@@ -80,6 +80,20 @@ class _InMemoryFallback:
                 self._ttls[key] = time.time() + ex
             return True
 
+    def incr(self, key: str, amount: int = 1, ex: Optional[int] = None) -> int:
+        """原子自增（新建时设 TTL）。返回自增后的值。"""
+        with self._lock:
+            self._is_expired(key)
+            cur = self._data.get(key)
+            cur = int(cur) if isinstance(cur, (int, str)) else 0
+            cur += amount
+            self._data[key] = cur
+            self._types[key] = "string"
+            if ex is not None and ex > 0 and key not in self._ttls:
+                import time
+                self._ttls[key] = time.time() + ex
+            return cur
+
     def delete(self, key: str) -> int:
         with self._lock:
             existed = key in self._data
@@ -644,6 +658,20 @@ class RedisClient:
         except Exception as e:
             logger.warning(f"[Redis] srem 失败 [{key}:{member}]: {e}")
             return False
+
+    def incr(self, key: str, amount: int = 1, ex: Optional[int] = None) -> int:
+        """原子自增（新建时设 TTL）。Redis 不可用降级内存后端。"""
+        backend = self._get_backend()
+        try:
+            if hasattr(backend, "incr"):
+                result = backend.incr(key, amount)
+                if result == amount and ex is not None and ex > 0:
+                    backend.expire(key, ex)
+                return int(result)
+            raise RuntimeError("backend missing incr")
+        except Exception as e:
+            logger.warning(f"[Redis] incr 失败 [{key}]: {e}，降级内存")
+            return self._fallback.incr(key, amount, ex=ex)
 
     # ============== TTL 操作 ==============
 

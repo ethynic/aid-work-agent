@@ -53,8 +53,33 @@ class BindRuntime:
             status_file, settings.monitor_restart_backoff_max,
             settings.monitor_output_timeout_sec, on_message=self._ingest)
         self.buffer = InboundBuffer(state, client, settings, self.bind_id, self.token)
+        # 出站发送消费者（M3）：selkies desktop 配置在引导文件 local（连接器主机凭据）
+        self.sender = self._build_sender(settings, client)
         self.threads = []
         self.last_heartbeat_ok = False
+
+    def _build_sender(self, settings, client):
+        from .sender import OutboundSender
+        desktop = None
+        base = self.local.get("desktop_api_base") or ""
+        if base:
+            from .sender import SelkiesDesktop
+            desktop = SelkiesDesktop(base, self.local.get("selkies_user") or "",
+                                     self.local.get("selkies_password") or "")
+        return OutboundSender(self.state, client, settings, self.bind_id, self.token,
+                              self._resolve_chat_name, desktop=desktop)
+
+    def _resolve_chat_name(self, target_id: str) -> str:
+        """target_id → 会话名（RPA 搜索定位用）：绑定配置优先，监控器 seen_chats 兜底。"""
+        chat_id = target_id.split(":", 1)[-1]
+        for t in self.target_filter.targets:
+            if (t.get("chat_id") or "") == chat_id and t.get("chat_name"):
+                return t["chat_name"]
+        status = self.monitor.read_status_file() or {}
+        for c in status.get("chats") or []:
+            if c.get("chat_id") == chat_id:
+                return c.get("chat_name") or ""
+        return chat_id
 
     # ---- 自举与配置下发消费 ----
 
@@ -101,12 +126,16 @@ class BindRuntime:
                                              name="flush-%s" % self.bind_id, daemon=True))
         self.threads.append(threading.Thread(target=self._heartbeat_loop,
                                              name="hb-%s" % self.bind_id, daemon=True))
-        for t in self.threads[-2:]:
+        if self.sender.desktop is not None:
+            self.threads.append(threading.Thread(target=self.sender.run,
+                                                 name="send-%s" % self.bind_id, daemon=True))
+        for t in self.threads[-3:]:
             t.start()
 
     def stop(self):
         self.stop_event.set()
         self.monitor.stop()
+        self.sender.stop()
 
     # flusher：攒批 0.5s 粒度轮询；失败退避
     def _flusher_loop(self):
@@ -174,6 +203,11 @@ class BindRuntime:
                 "baseline_ready": bool(status.get("baseline_ready")),
                 "last_error": status.get("last_error"),
                 "rounds": status.get("rounds", 0),
+            },
+            "sender": {
+                "circuit_open": self.sender.circuit_open,
+                "consecutive_fail": self.sender.consecutive_fail,
+                **self.sender.stats,
             },
             "targets_status": self._targets_status(status),
             "recent_chats": (status.get("chats") or [])[:100],

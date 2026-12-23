@@ -31,7 +31,9 @@ def cmd_bootstrap(args) -> int:
         entry = bootstrap_mod.add(
             s.data_dir, args.bind_id, args.token,
             db_storage=args.db_storage, keys_file=args.keys_file,
-            account_wxid=args.account_wxid, account_name=args.account_name)
+            account_wxid=args.account_wxid, account_name=args.account_name,
+            desktop_api_base=args.desktop_api_base, selkies_user=args.selkies_user,
+            selkies_password=args.selkies_password)
         print("已保存绑定 %s（引导文件权限 0600）" % entry["bind_id"])
         return 0
     if args.op == "list":
@@ -127,6 +129,10 @@ def build_parser():
     badd.add_argument("--keys-file", default=None)
     badd.add_argument("--account-wxid", default=None)
     badd.add_argument("--account-name", default=None)
+    badd.add_argument("--desktop-api-base", default=None,
+                      help="selkies desktop API（如 https://127.0.0.1:3001/api/pelorus）")
+    badd.add_argument("--selkies-user", default=None)
+    badd.add_argument("--selkies-password", default=None)
     blist = bsub.add_parser("list")
     brem = bsub.add_parser("remove")
     brem.add_argument("--bind-id", required=True)

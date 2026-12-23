@@ -154,7 +154,8 @@ def write_audit_record(session_id: str, tenant_id: str, user_message: str,
 
 def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: str,
                      text: str, reply_to_client_msg_id: Optional[str],
-                     draft: bool = False, draft_reason: str = "") -> Optional[int]:
+                     draft: bool = False, draft_reason: str = "",
+                     status: str = "pending") -> Optional[int]:
     """写出站队列（设计 §5.2/§11）。draft=True 为低置信人工草稿，连接器轮询不可见。"""
     expire_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + REPLY_EXPIRE_SEC))
     # 只在草稿时写 draft 标记：轮询过滤按 metadata->>'draft' IS NULL 判定，
@@ -173,7 +174,7 @@ def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: st
                 " text, status, expire_at, metadata) VALUES (%s,%s,%s,%s,'reply',%s,%s,%s,%s,%s)"
                 " RETURNING id",
                 (bind_id, tenant_id, target_id, chat_type, reply_to_client_msg_id,
-                 text, "pending", expire_at, json.dumps(metadata, ensure_ascii=False)))
+                 text, status, expire_at, json.dumps(metadata, ensure_ascii=False)))
             row = cur.fetchone()
             if not row:
                 conn.rollback()
@@ -381,6 +382,17 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
 
     rendered = render_reply(reply_text, _last_sender_name(msg_ids), chat_type)
     target_id = ("group:%s" % chat_id) if chat_type == "group" else ("direct:%s" % chat_id)
+    # 风控计数与熔断（设计 §8.1，M4）：熔断/超限期间入站照常落库、只暂停回复，
+    # 恢复不补发（suppressed_rate_limit 落库标注）
+    from src.channels.wechat_rpa.rate_limit import SUPPRESS_RATE_LIMIT, check_and_count
+    limited = check_and_count(bind_id, chat_id)
+    if limited:
+        enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
+                         source_client_msg_id, status="suppressed")
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "suppressed_rate_limit"})
+        write_audit_record(session_id, tenant_id, question, "suppressed",
+                           limited.get("detail") or limited.get("reason") or "rate_limit")
+        return
     outbound_id = enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
                                    source_client_msg_id)
     update_messages_metadata(msg_ids, {"triggered": True, "answer": "queued",

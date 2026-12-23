@@ -74,7 +74,8 @@ def save(data_dir, entries) -> None:
 
 
 def add(data_dir, bind_id, connector_token, db_storage=None, keys_file=None,
-        account_wxid=None, account_name=None) -> dict:
+        account_wxid=None, account_name=None, desktop_api_base=None,
+        selkies_user=None, selkies_password=None) -> dict:
     entries = load(data_dir)
     entry = {
         "bind_id": bind_id,
@@ -84,6 +85,9 @@ def add(data_dir, bind_id, connector_token, db_storage=None, keys_file=None,
             "keys_file": keys_file or "",
             "account_wxid": account_wxid or "",
             "account_name": account_name or "",
+            "desktop_api_base": desktop_api_base or "",
+            "selkies_user": selkies_user or "",
+            "selkies_password": selkies_password or "",
         },
     }
     for i, e in enumerate(entries):
