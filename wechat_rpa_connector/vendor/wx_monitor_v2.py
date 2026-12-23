@@ -24,6 +24,10 @@ os.makedirs(SHM, exist_ok=True)
 
 DBROOT, KEYS_PATH = sys.argv[1], sys.argv[2]
 KEYS = json.load(open(KEYS_PATH))
+# vendor 补丁 C（读取层兼容）：passive_scan_poc --json-out 写出 {"databases": {...}}
+# 嵌套结构（vendor README 补丁 B），keytrap 文本转 JSON 为顶层平铺映射——两种都接受
+if isinstance(KEYS, dict) and isinstance(KEYS.get("databases"), dict):
+    KEYS = KEYS["databases"]
 OUT = open(sys.argv[3], "a", buffering=1) if len(sys.argv) > 3 else sys.stdout
 
 # ---- vendor 补丁：JSON 行输出 + 状态文件 ----
