@@ -1,7 +1,11 @@
 """摄入层：监控器 JSON 行 → 平台入站消息。含 at_self 解析（U+2005）与目标群过滤。"""
 
 import json
+import logging
 import re
+
+# 临时调试：摄入丢弃原因日志（定位 22:09 消息静默丢弃，修复后删除）
+log = logging.getLogger("wrc.ingest")
 
 # 微信 @ 渲染使用的特殊空格（设计 §5.1/§6.2）
 U2005 = "\u2005"
@@ -65,18 +69,31 @@ def message_from_monitor_obj(obj, account_name, account_wxid, target_filter,
     媒体占位由平台端落库，连接器不上报空消息。
     """
     if not isinstance(obj, dict) or obj.get("kind") != "msg":
+        # 临时调试：非 msg 对象
+        log.info("临时调试 ingest drop kind=%r chat_id=%r", obj.get("kind") if isinstance(obj, dict) else type(obj).__name__,
+                 obj.get("chat_id") if isinstance(obj, dict) else "")
         return None
     chat_id = obj.get("chat_id") or ""
     chat_name = obj.get("chat_name") or ""
     chat_type = obj.get("chat_type") or ("group" if chat_id.endswith("@chatroom") else "direct")
     if not target_filter.match(chat_id, chat_name):
+        # 临时调试：目标外群丢弃（监控对象=%r）
+        log.info("临时调试 ingest drop 目标外 chat_id=%r chat_name=%r targets=%r",
+                 chat_id, chat_name, [(t.get("chat_id"), t.get("chat_name")) for t in target_filter.targets])
         return None
     text = obj.get("text") or ""
     if not text.strip():
+        # 临时调试：空文本丢弃
+        log.info("临时调试 ingest drop 空文本 chat_id=%r local_type=%r", chat_id, obj.get("local_type"))
         return None
     local_id = obj.get("local_id")
     if local_id is None or not chat_id:
+        # 临时调试：缺 local_id/chat_id
+        log.info("临时调试 ingest drop 缺键 chat_id=%r local_id=%r", chat_id, local_id)
         return None
+    # 临时调试：成功摄入
+    log.info("临时调试 ingest ok chat_id=%r at_self=%r text_len=%s", chat_id,
+             parse_at_self(text, account_name, account_wxid), len(text))
     return {
         "client_msg_id": build_client_msg_id(chat_id, local_id),
         "target_id": build_target_id(chat_type, chat_id),

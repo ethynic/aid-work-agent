@@ -84,6 +84,9 @@ class MonitorSupervisor:
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
+                    # 临时调试：监控器行解析失败（定位 22:09 消息静默丢弃，修复后删除）
+                    log.warning("临时调试 monitor 行 JSON 解析失败 bind=%s line=%r",
+                                self.bind_id, raw[:120])
                     continue
                 if isinstance(obj, dict) and obj.get("kind") == "msg":
                     try:
