@@ -104,6 +104,11 @@ _REQUIRED_FIELDS = {
     # web_c（官网客服）：无第三方凭证，channel_secret 由服务端自动生成，
     # 其余键（enabled/greeting/identity_mode）为可选展示/行为配置
     "web_c": {},
+    # wechat_rpa（微信 RPA）：无第三方平台凭证；connector_token 哈希由服务端生成
+    # （config.connector_token_hash，明文只在创建绑定时显示一次），其余键
+    # （selkies_endpoint/monitored_targets/trigger_mode/rate_profile/account_wxid/
+    #  account_name/poll_interval_sec）由绑定配置页维护（M5），均可后补
+    "wechat_rpa": {},
 }
 
 _WECHAT_MP_CHANNEL_TYPE = "wechat_mp"

@@ -85,6 +85,7 @@ export default {
         dingtalk: 'DingTalk',
         feishu: 'Feishu',
         webC: 'Website Chat',
+        wechatRpa: 'WeChat (RPA)',
       },
 
       fields: {

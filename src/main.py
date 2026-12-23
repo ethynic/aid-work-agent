@@ -1751,6 +1751,7 @@ from src.saas.api import tenant_auth, tenant_mgmt, subscriptions
 from src.saas.api import channel_config, tenant_skills, channel_routes
 from src.saas.api import web_c
 from src.saas.api import web_c_customers
+from src.saas.api.wechat_rpa import router as wechat_rpa_router
 from src.saas.api import tenant_users, usage_reports, permissions, reply_styles, external_customers
 from src.saas.api import web_sessions
 from src.saas.api import context_compression_routes
@@ -1766,6 +1767,7 @@ app.include_router(tenant_skills.router)
 app.include_router(channel_routes.router)
 app.include_router(web_c.router)
 app.include_router(web_c_customers.router)
+app.include_router(wechat_rpa_router)
 app.include_router(tenant_users.router)
 app.include_router(usage_reports.router)
 app.include_router(usage_reports.public_router)

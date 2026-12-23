@@ -167,6 +167,7 @@ class ChannelFactory:
         "dingtalk": "src.channels.dingtalk.adapter.DingTalkAdapter",
         "feishu": "src.channels.feishu.adapter.FeishuAdapter",
         "web_c": "src.channels.web_c.adapter.WebCAdapter",
+        "wechat_rpa": "src.channels.wechat_rpa.adapter.WechatRpaAdapter",
     }
 
     @classmethod

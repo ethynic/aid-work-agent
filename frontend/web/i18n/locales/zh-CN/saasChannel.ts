@@ -88,6 +88,7 @@ export default {
         dingtalk: '钉钉',
         feishu: '飞书',
         webC: '官网客服',
+        wechatRpa: '微信（RPA）',
       },
 
       fields: {

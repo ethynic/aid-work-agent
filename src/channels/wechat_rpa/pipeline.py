@@ -1,0 +1,464 @@
+"""wechat_rpa 后台管线：触发判定 → 同群合并 → 委托数字员工 → 置信度分级 → 出站队列。
+
+设计依据 docs/design/weixin/wechat-rpa-channel-design.md §5.4/§6：
+- 入站同步收口后（API 层已落库），判定与回答全部在后台任务
+- 触发判定三模式（mention_only / mention_or_business / all），判定 LLM 独立落账
+  source_type='wechat_rpa_trigger'（2026-12-22 裁决单独计费）
+- 同群 30s 合并窗口：窗口占坑 SETNX，到期统一判定（窗口内多条合并一次 LLM 调用）
+- 判定结果（triggered + reason）落 channel_messages metadata；不触发/低置信
+  0 积分审计记录落 chat_records（source_type='wechat_rpa_audit'）
+- 回答走既有渠道调用链（ChannelRunnerAgent + SessionRecordManager，source_type='wechat_rpa'）
+- 置信度分级（§6.3）：敏感域词表命中 → 转人工草稿（outbound metadata.draft）；
+  其余自动进出站队列
+"""
+
+import asyncio
+import json
+import time
+import uuid
+from typing import Any, Dict, List, Optional
+
+from loguru import logger
+
+from src.core.cache_utils import CacheKeys, redis_client
+from src.db.database import get_db_connection
+from src.models.message import ChannelType
+
+# ---- 常量（设计 §6.4/§8.1）----
+MERGE_WINDOW_SEC = 30          # 刷屏合并窗口（实验验证值）
+MERGE_SETNX_TTL = MERGE_WINDOW_SEC + 5
+REPLY_EXPIRE_SEC = 600         # 出站回复过期放弃（10 分钟后不再发送）
+TRIGGER_MODES = ("mention_only", "mention_or_business", "all")
+# 敏感域词表（设计 §6.3，可配置——Phase 1 内置）
+SENSITIVE_WORDS = ("退款", "投诉", "发票", "合同", "报价单")
+U2005 = "\u2005"
+
+TRIGGER_PROMPT = """你是微信群消息触发判定器。判断这条用户消息是否是值得商家数字员工回复的「业务咨询/产品问题」。
+业务咨询示例：询问价格、规格、库存、售后、使用方法、购买流程等。
+不是业务咨询：纯寒暄、表情、刷屏重复、与商品/服务无关的闲聊。
+消息内容：
+{messages}
+只输出 JSON：{{"triggered": true/false, "reason": "一句话理由"}}"""
+
+
+def verify_connector_token(config: Dict[str, Any], token: str) -> bool:
+    """连接器 token 校验（设计 §4.1）：sha256 哈希比对，明文不落库。"""
+    import hashlib
+    stored = (config or {}).get("connector_token_hash") or ""
+    if not stored or not token:
+        return False
+    prefix = "sha256:"
+    if stored.startswith(prefix):
+        return hashlib.sha256(token.encode()).hexdigest() == stored[len(prefix):]
+    return False
+
+
+def is_sensitive(text: str) -> bool:
+    return any(w in (text or "") for w in SENSITIVE_WORDS)
+
+
+def render_reply(reply_text: str, sender_name: str, chat_type: str) -> str:
+    """回复渲染（设计 §6.2）：群聊 @提问者（U+2005 文字 @），平台端完成后下发。"""
+    text = reply_text or ""
+    if chat_type == "group" and sender_name and not text.startswith("@"):
+        return "@%s%s%s" % (sender_name, U2005, text)
+    return text
+
+
+def resolve_chat_id(target_id: str) -> tuple:
+    """target_id 'group:123@chatroom' -> (chat_type, chat_id)；兼容缺 target_type 前缀。"""
+    if ":" in target_id:
+        chat_type, chat_id = target_id.split(":", 1)
+        return chat_type, chat_id
+    return ("group" if target_id.endswith("@chatroom") else "direct"), target_id
+
+
+def coarse_filter(msg: Dict[str, Any], account_wxid: str) -> Optional[str]:
+    """零成本粗筛（设计 §6.4）：命中返回跳过原因，通过返回 None。"""
+    sender_wxid = msg.get("sender_wxid") or ""
+    if account_wxid and sender_wxid == account_wxid:
+        return "self_message"
+    text = (msg.get("text") or "").strip()
+    if not text:
+        return "empty_text"
+    # 短文本且全部为表情符号区段（U+1F000+）→ 纯表情
+    if len(text) <= 6 and all(ord(c) >= 0x1F000 for c in text):
+        return "emoji_only"
+    return None
+
+
+def mode_triggered(mode: str, at_self: bool, chat_type: str) -> Optional[tuple]:
+    """按 trigger_mode 短路判定。返回 (triggered, reason) 或 None（需 LLM 判定）。"""
+    if mode not in TRIGGER_MODES:
+        mode = "mention_or_business"
+    if mode == "all":
+        return (True, "mode_all")
+    if mode == "mention_only":
+        return (at_self, "at_self" if at_self else "not_at_self")
+    # mention_or_business：单聊默认全部回复（设计 §6.1）
+    if chat_type == "direct":
+        return (True, "direct_chat")
+    if at_self:
+        return (True, "at_self")
+    return None  # 群聊非 @ → LLM 判定
+
+
+# ---- 落库辅助 ----
+
+def update_messages_metadata(msg_ids: List[str], patch: Dict[str, Any]) -> None:
+    """判定结果合并进 channel_messages.metadata（审计「为什么回了/没回」）。"""
+    if not msg_ids:
+        return
+    placeholders = ",".join(["%s"] * len(msg_ids))
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            for mid in msg_ids:
+                cur.execute(
+                    "SELECT metadata FROM channel_messages WHERE message_id = %s", (mid,))
+                row = cur.fetchone()
+                meta = row[0] if row else None
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except (ValueError, TypeError):
+                        meta = None
+                merged = dict(meta) if isinstance(meta, dict) else {}
+                merged.update(patch)
+                cur.execute(
+                    "UPDATE channel_messages SET metadata = %s WHERE message_id = %s",
+                    (json.dumps(merged, ensure_ascii=False), mid))
+            conn.commit()
+    except Exception:
+        logger.opt(exception=True).error("wechat_rpa 判定结果落 metadata 失败: %s", msg_ids)
+
+
+def write_audit_record(session_id: str, tenant_id: str, user_message: str,
+                       verdict: str, reason: str) -> None:
+    """0 积分审计记录落 chat_records（不触发/转人工，「没回」可审计）。"""
+    try:
+        from src.db.models import ChatRecordDB
+        ChatRecordDB.create(
+            session_id=session_id,
+            tenant_id=tenant_id,
+            user_message="[微信触发判定] %s" % (user_message or "")[:200],
+            assistant_message=None,
+            source_type="wechat_rpa_audit",
+            credit_cost=0.0,
+            execution_details={"verdict": verdict, "reason": reason},
+            status="completed",
+        )
+    except Exception:
+        logger.opt(exception=True).debug("wechat_rpa 审计记录落库失败 session=%s", session_id)
+
+
+def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: str,
+                     text: str, reply_to_client_msg_id: Optional[str],
+                     draft: bool = False, draft_reason: str = "") -> Optional[int]:
+    """写出站队列（设计 §5.2/§11）。draft=True 为低置信人工草稿，连接器轮询不可见。"""
+    expire_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + REPLY_EXPIRE_SEC))
+    # 只在草稿时写 draft 标记：轮询过滤按 metadata->>'draft' IS NULL 判定，
+    # 正常回复若落 {"draft": false} 会被误过滤（2026-12-23 隔离库用例捕获）
+    metadata: Dict[str, Any] = {}
+    if draft:
+        metadata["draft"] = True
+        if draft_reason:
+            metadata["draft_reason"] = draft_reason
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO wechat_rpa_outbound "
+                "(bind_id, tenant_id, target_id, chat_type, kind, reply_to_client_msg_id,"
+                " text, status, expire_at, metadata) VALUES (%s,%s,%s,%s,'reply',%s,%s,%s,%s,%s)"
+                " RETURNING id",
+                (bind_id, tenant_id, target_id, chat_type, reply_to_client_msg_id,
+                 text, "pending", expire_at, json.dumps(metadata, ensure_ascii=False)))
+            row = cur.fetchone()
+            if not row:
+                conn.rollback()
+                return None
+            outbound_id = row[0]
+            # outbound_id 语义列 = id（显式落列，连接器 cursor 以此为准）
+            cur.execute("UPDATE wechat_rpa_outbound SET outbound_id = %s WHERE id = %s",
+                        (outbound_id, outbound_id))
+            conn.commit()
+            return outbound_id
+    except Exception:
+        logger.opt(exception=True).error("wechat_rpa 出站队列入队失败 bind=%s", bind_id)
+        return None
+
+
+# ---- 触发判定 ----
+
+async def llm_judge(question_messages: List[Dict[str, Any]]) -> tuple:
+    """LLM 业务判定（flash 级）。返回 (triggered, reason, usage)。
+
+    计费（billing_audit.md §3，2026-12-22 裁决）：判定 LLM 独立落账并计积分，
+    source_type='wechat_rpa_trigger'；调用点身份经参数显式传入。
+    """
+    lines = []
+    for m in question_messages:
+        lines.append("%s: %s" % (m.get("sender_name") or m.get("sender_wxid") or "?",
+                                 (m.get("text") or "")[:500]))
+    prompt = TRIGGER_PROMPT.format(messages="\n".join(lines)[:3000])
+    from src.llm.gateway import llm_gateway
+    response = await llm_gateway.chat(
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,
+        max_tokens=512,
+    )
+    usage = response.get("usage") if isinstance(response, dict) else None
+    content = response.get("content", "") if isinstance(response, dict) else ""
+    triggered, reason = _parse_judge_content(content)
+    # 独立落账（专用函数，条件 D；调用方保证 tenant_id/user_id/session_id 可信）
+    return triggered, reason, usage
+
+
+def _parse_judge_content(content: str) -> tuple:
+    try:
+        data = json.loads(content)
+        return bool(data.get("triggered")), str(data.get("reason", ""))[:100]
+    except (ValueError, TypeError):
+        # 模型输出非 JSON：从严不触发，避免误答
+        return False, "parse_failed"
+
+
+def record_trigger_billing(tenant_id: str, user_id: str, session_id: str,
+                            usage: Optional[dict], judge_messages: List[dict]) -> None:
+    """触发判定 LLM 计积分落账（source_type='wechat_rpa_trigger'）。
+
+    usage 缺失（网关异常/未返回用量）也落 0 费记录，保证判定可审计。
+    """
+    try:
+        from src.db.models import ChatRecordDB
+        from src.services.billing import calculate_credit_cost
+        prompt_tokens = (usage or {}).get("prompt_tokens", 0)
+        completion_tokens = (usage or {}).get("completion_tokens", 0)
+        try:
+            credit_cost = calculate_credit_cost(
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+        except Exception:
+            credit_cost = 0.0
+        ChatRecordDB.create(
+            session_id=session_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            user_message="[触发判定] %s" % (" | ".join(
+                (m.get("text") or "")[:60] for m in judge_messages[:3]))[:300],
+            total_token_count=prompt_tokens + completion_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            source_type="wechat_rpa_trigger",
+            credit_cost=credit_cost,
+            status="completed",
+        )
+    except Exception:
+        logger.opt(exception=True).error(
+            "wechat_rpa 触发判定计费落库失败 tenant=%s session=%s", tenant_id, session_id)
+
+
+# ---- 合并窗口与回答 ----
+
+def _merge_key(bind_id: str, session_id: str) -> str:
+    return redis_client.make_key(CacheKeys.WECHAT_RPA_MERGE_WINDOW, "%s:%s" % (bind_id, session_id))
+
+
+def try_acquire_merge_window(bind_id: str, session_id: str) -> bool:
+    """同群合并窗口占坑（设计 §6.4）：SETNX TTL 35s；未占到 = 已有判定在途。"""
+    return bool(redis_client.set_nx(_merge_key(bind_id, session_id), int(time.time()),
+                                    ex=MERGE_SETNX_TTL))
+
+
+def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[str, Any]]:
+    """取合并窗口内落库的本群 user 消息（channel_messages，metadata.client_msg_id 回带）。"""
+    start = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(window_start_ts))
+    rows: List[Dict[str, Any]] = []
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT message_id, content, metadata, created_at FROM channel_messages"
+                " WHERE session_id = %s AND role = 'user' AND created_at >= %s"
+                " ORDER BY created_at ASC LIMIT 50",
+                (session_id, start))
+            for r in cur.fetchall():
+                meta = r[2]
+                if isinstance(meta, str):
+                    try:
+                        meta = json.loads(meta)
+                    except (ValueError, TypeError):
+                        meta = {}
+                rows.append({
+                    "message_id": r[0], "text": r[1] or "", "metadata": meta or {},
+                    "created_at": r[3],
+                })
+    except Exception:
+        logger.opt(exception=True).error("wechat_rpa 合并窗口消息读取失败 session=%s", session_id)
+    return rows
+
+
+def _merge_question(messages: List[Dict[str, Any]]) -> str:
+    """窗口内多条触发消息合并为一次回答的问题文本（发送者前缀拼接）。"""
+    lines = []
+    for m in messages:
+        sender = (m.get("metadata") or {}).get("sender_name") or ""
+        text = m.get("text") or ""
+        lines.append("%s: %s" % (sender, text) if sender else text)
+    return "\n".join(lines)[:4000]
+
+
+async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
+                         chat_id: str, chat_type: str, question: str,
+                         msg_ids: List[str], source_client_msg_id: Optional[str] = None) -> None:
+    """委托数字员工回答 → 置信度分级 → 出站队列（设计 §6 管线下半段）。
+
+    计费：回答链路复用渠道既有通路（SessionRecordManager source_type='wechat_rpa'
+    主循环计费 + 工具内统一计费 + RAG embedding 条件累加），本函数不重复计费。
+    """
+    subagent_id = bind.get("subagent_type") or "main"
+    config = bind.get("config") or {}
+    bind_id = bind.get("config_id") or ""
+    account_wxid = config.get("account_wxid") or ""
+
+    # 积分余额拦截（复用渠道既有通路；不调智能体不计费）
+    from src.saas.services.credit_gate import check_tenant_credit_blocked
+    blocked = check_tenant_credit_blocked(tenant_id)
+    if blocked:
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "credit_blocked"})
+        write_audit_record(session_id, tenant_id, question, "credit_blocked", "积分余额不足，暂停回复")
+        return
+
+    from src.channels.runner_agent import ChannelRunnerAgent
+    from src.services.session_record import SessionRecordManager
+    # 群聊会话归属=绑定账号视角（设计 §6）
+    session_user_id = account_wxid or chat_id
+    agent = ChannelRunnerAgent(
+        source=ChannelType.WECHAT_RPA.value,
+        session_id=session_id,
+        channel_user_id=session_user_id,
+        channel_chat_id=chat_id,
+        profile_id=subagent_id,
+        config_id=bind_id,
+        tenant_id=tenant_id,
+    )
+    record_service = SessionRecordManager.start_record(
+        session_id=session_id,
+        user_id=session_user_id,
+        user_message=question,
+        tenant_id=tenant_id,
+        source_type=ChannelType.WECHAT_RPA.value,
+    )
+    # 用户消息已在入站同步路径落库，此处跳过用户消息重复落库（工具/回复照常落）
+    record_service.skip_save = True
+    reply_text = ""
+    try:
+        resp = await agent.process_message_sync(user_input=question, session_id=session_id)
+        reply_text = str(resp) if resp is not None else ""
+    except Exception as e:
+        logger.opt(exception=True).error("wechat_rpa 回答失败 bind=%s session=%s: %s",
+                                         bind_id, session_id, e)
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "error", "error": str(e)[:200]})
+        write_audit_record(session_id, tenant_id, question, "error", "回答执行失败")
+        return
+    finally:
+        SessionRecordManager.end_record()
+
+    reply_text = (reply_text or "").strip()
+    if not reply_text:
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "empty"})
+        write_audit_record(session_id, tenant_id, question, "empty_reply", "模型未返回内容")
+        return
+
+    # 置信度分级（设计 §6.3）：敏感域词表命中 → 转人工草稿；其余自动出队
+    if is_sensitive(question) or is_sensitive(reply_text):
+        enqueue_outbound(bind_id, tenant_id, "group:%s" % chat_id if chat_type == "group" else chat_id,
+                         chat_type, reply_text, source_client_msg_id,
+                         draft=True, draft_reason="sensitive")
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "draft_sensitive"})
+        write_audit_record(session_id, tenant_id, question, "draft", "敏感域转人工确认")
+        return
+
+    rendered = render_reply(reply_text, _last_sender_name(msg_ids), chat_type)
+    target_id = ("group:%s" % chat_id) if chat_type == "group" else ("direct:%s" % chat_id)
+    outbound_id = enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
+                                   source_client_msg_id)
+    update_messages_metadata(msg_ids, {"triggered": True, "answer": "queued",
+                                       "outbound_id": outbound_id})
+
+
+def _last_sender_name(msg_ids: List[str]) -> str:
+    """回复 @ 提问者取最后一条触发消息的发送者（需要时读取 metadata）。"""
+    if not msg_ids:
+        return ""
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT metadata FROM channel_messages WHERE message_id = %s", (msg_ids[-1],))
+            row = cur.fetchone()
+            meta = row[0] if row else None
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            return (meta or {}).get("sender_name") or ""
+    except Exception:
+        return ""
+
+
+# ---- 后台任务入口 ----
+
+async def delayed_merged_judgment(bind: Dict[str, Any], session_id: str, tenant_id: str,
+                                  chat_id: str, chat_type: str, window_start_ts: float,
+                                  anchor_msg: Dict[str, Any]) -> None:
+    """合并窗口到期统一判定（同群一次 LLM 调用）。由入站路径 create_task 调度。"""
+    await asyncio.sleep(MERGE_WINDOW_SEC)
+    try:
+        msgs = fetch_window_messages(session_id, window_start_ts)
+        if not msgs:
+            return
+        msg_ids = [m["message_id"] for m in msgs]
+        triggered, reason, usage = await llm_judge(msgs)
+        account_wxid = (bind.get("config") or {}).get("account_wxid") or ""
+        record_trigger_billing(tenant_id, account_wxid, session_id, usage, msgs)
+        if not triggered:
+            update_messages_metadata(msg_ids, {"triggered": False, "judge_reason": reason})
+            write_audit_record(session_id, tenant_id, _merge_question(msgs),
+                               "not_triggered", reason or "llm_not_business")
+            return
+        update_messages_metadata(msg_ids, {"triggered": True, "judge_reason": reason})
+        question = _merge_question(msgs)
+        await answer_session(bind, session_id, tenant_id, chat_id, chat_type, question,
+                             msg_ids, source_client_msg_id=anchor_msg.get("client_msg_id"))
+    except Exception:
+        logger.opt(exception=True).error(
+            "wechat_rpa 合并判定任务异常 bind=%s session=%s", bind.get("config_id"), session_id)
+
+
+async def schedule_judgment(bind: Dict[str, Any], msg: Dict[str, Any], session_id: str,
+                            tenant_id: str, chat_id: str, chat_type: str) -> None:
+    """入站路径调用（async，请求 p95 预算内只做模式短路判定与任务调度，无 LLM/落库等待）。
+
+    短路触发（at_self / all / direct）→ create_task 立即回答；
+    群聊非 @ → 合并窗口占坑，占到则调度到期统一判定任务。
+    """
+    verdict = mode_triggered(bind.get("config", {}).get("trigger_mode") or "mention_or_business",
+                             bool(msg.get("at_self")), chat_type)
+    if verdict is not None:
+        triggered, reason = verdict
+        if triggered:
+            update_messages_metadata([msg["message_id"]], {"triggered": True, "judge_reason": reason})
+            asyncio.create_task(
+                answer_session(bind, session_id, tenant_id, chat_id, chat_type,
+                               msg.get("text") or "", [msg["message_id"]],
+                               source_client_msg_id=msg.get("client_msg_id")))
+        else:
+            update_messages_metadata([msg["message_id"]], {"triggered": False, "judge_reason": reason})
+            write_audit_record(session_id, tenant_id, msg.get("text") or "",
+                               "not_triggered", reason)
+        return
+    # 群聊非 @：合并窗口占坑，窗口内多条由到期判定任务统一覆盖
+    window_start = time.time() - MERGE_WINDOW_SEC
+    if try_acquire_merge_window(bind.get("config_id") or "", session_id):
+        asyncio.create_task(
+            delayed_merged_judgment(bind, session_id, tenant_id, chat_id, chat_type,
+                                    window_start, msg))

@@ -464,6 +464,9 @@ class ChatRecordSourceType(str, Enum):
     KNOWLEDGE_EMBEDDING = "knowledge_embedding"
     BACKGROUND_LLM = "background_llm"
     WEB_C = "web_c"
+    WECHAT_RPA = "wechat_rpa"                # 微信（个人微信 RPA）回答对话
+    WECHAT_RPA_TRIGGER = "wechat_rpa_trigger"  # 微信触发判定 LLM 调用（2026-12-22 裁决单独计费）
+    WECHAT_RPA_AUDIT = "wechat_rpa_audit"    # 微信不触发/转人工 0 积分审计记录（"为什么没回"可审计）
 
     @classmethod
     def all_values(cls) -> list[str]:
@@ -494,6 +497,9 @@ class ChatRecordSourceType(str, Enum):
             self.DINGTALK: "钉钉",
             self.FEISHU: "飞书",
             self.WEB_C: "官网客服",
+            self.WECHAT_RPA: "微信",
+            self.WECHAT_RPA_TRIGGER: "微信触发判定",
+            self.WECHAT_RPA_AUDIT: "微信审计",
             self.REPORT_PERSONAL: "个人日报",
             self.REPORT_TEAM: "团队日报",
             self.REPORT_PERSONAL_WEEKLY: "个人周报",

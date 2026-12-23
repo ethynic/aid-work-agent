@@ -67,6 +67,19 @@ class _InMemoryFallback:
             else:
                 self._ttls.pop(key, None)
 
+    def set_nx(self, key: str, value: Any, ex: Optional[int] = None) -> bool:
+        """SET NX（占坑语义：已存在返回 False）。原子性由锁保证。"""
+        with self._lock:
+            self._is_expired(key)
+            if key in self._data:
+                return False
+            self._data[key] = value
+            self._types[key] = "string"
+            if ex is not None and ex > 0:
+                import time
+                self._ttls[key] = time.time() + ex
+            return True
+
     def delete(self, key: str) -> int:
         with self._lock:
             existed = key in self._data
@@ -483,6 +496,16 @@ class RedisClient:
             backend.set(key, raw, ex=ex)
         except Exception as e:
             logger.warning(f"[Redis] set 失败 [{key}]: {e}")
+
+    def set_nx(self, key: str, value: Any, ex: Optional[int] = None) -> bool:
+        """SET NX 占坑（已存在返回 False）；Redis 不可用降级内存后端，同 get/set 语义"""
+        backend = self._get_backend()
+        try:
+            raw = json.dumps(value, ensure_ascii=False, default=str)
+            return bool(backend.set(key, raw, ex=ex, nx=True))
+        except Exception as e:
+            logger.warning(f"[Redis] set_nx 失败 [{key}]: {e}，降级内存")
+            return self._fallback.set_nx(key, value, ex=ex)
 
     def delete(self, key: str) -> bool:
         """删除键"""

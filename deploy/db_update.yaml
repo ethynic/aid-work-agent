@@ -5315,3 +5315,28 @@
         updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
         PRIMARY KEY (tenant_id, device_id, wecom_account_id)
     );
+
+- datetime: "2026-12-23 10:00:00"
+  remark: "wechat_rpa 微信 RPA 渠道出站队列（设计 §11）：pending/sent/failed/expired + ACK 结果 + verified；metadata 承载低置信人工草稿标记"
+  statements: |
+    CREATE TABLE IF NOT EXISTS wechat_rpa_outbound (
+        id SERIAL PRIMARY KEY,
+        outbound_id BIGINT,
+        bind_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        chat_type TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'reply',
+        reply_to_client_msg_id TEXT,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        verified INTEGER DEFAULT 0,
+        error TEXT,
+        expire_at TIMESTAMP,
+        metadata JSONB,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        sent_at TIMESTAMP,
+        acked_at TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_wechat_rpa_outbound_poll
+        ON wechat_rpa_outbound(bind_id, status, id);
