@@ -373,7 +373,7 @@
               <span class="text-muted ml-2">{{ b.account_name || '-' }} · {{ b.tenant_id }}</span>
             </div>
             <div class="flex items-center gap-1.5 flex-shrink-0">
-              <BaseBadge v-for="(reason, key) in b.alerts" :key="key" intent="danger">
+              <BaseBadge v-for="(_, key) in b.alerts" :key="key" intent="danger">
                 {{ $t(`health.wechatRpa.alerts.${key}`) }}
               </BaseBadge>
             </div>

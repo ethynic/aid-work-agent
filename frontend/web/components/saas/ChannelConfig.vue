@@ -2647,8 +2647,8 @@ async function saveChannel(): Promise<boolean> {
       }
       // chat_id 未填的残留行剔除（手动添加未选择）
       const targets = wrcTargets.value.filter(x => x.chat_id.trim())
-      for (const t of targets) {
-        if (!t.chat_name.trim()) {
+      for (const target of targets) {
+        if (!target.chat_name.trim()) {
           formError.value = t('saasChannel.channelConfig.wechatRpa.targets.nameRequired')
           return false
         }
