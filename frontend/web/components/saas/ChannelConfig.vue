@@ -61,7 +61,7 @@
             <BaseButton v-if="ch.channel_type !== 'wecom_app_notify' && ch.channel_type !== 'wechat_rpa'" intent="ghost" size="sm" :disabled="verifying" @click="handleVerify(ch.config_id)">{{ $t('saasChannel.channelConfig.actions.verifyConnection') }}</BaseButton>
             <!-- 微信 RPA 绑定：详情（心跳/出站/草稿）+ 状态流转 -->
             <template v-if="ch.channel_type === 'wechat_rpa'">
-              <BaseButton intent="ghost" size="sm" @click="openWrcDetail(ch)">{{ $t('common.detail') }}</BaseButton>
+              <BaseButton intent="ghost" size="sm" @click="openWrcDetail(ch)">{{ $t('common.button.detail') }}</BaseButton>
               <BaseButton v-if="ch.status === 'draft'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'submit')">{{ $t('saasChannel.channelConfig.wechatRpa.status.submit') }}</BaseButton>
               <BaseButton v-else-if="ch.status === 'disabled'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'enable')">{{ $t('saasChannel.channelConfig.wechatRpa.status.enable') }}</BaseButton>
               <BaseButton v-else-if="ch.status !== 'deleted'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'disable')">{{ $t('saasChannel.channelConfig.wechatRpa.status.disable') }}</BaseButton>
