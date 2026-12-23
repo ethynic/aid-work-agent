@@ -650,6 +650,32 @@ class ChannelConfigDB:
             conn.commit()
             return cursor.rowcount > 0
 
+    # 绑定状态机合法值（M5，设计 §4.2；其余渠道恒为默认 active，不经过此方法）
+    WECHAT_RPA_STATUSES = ("draft", "pending", "active", "disabled", "deleted")
+
+    @staticmethod
+    def set_status(config_id: str, status: str) -> bool:
+        """更新绑定状态（wechat_rpa 状态机：draft→pending→active→disabled→deleted）。
+
+        仅接受合法枚举值；流转校验（哪个状态允许转到哪个）由 API 层负责，
+        本层只做值合法性拦截。
+        """
+        if status not in ChannelConfigDB.WECHAT_RPA_STATUSES:
+            logger.warning(f"set_status 拒绝非法状态 '{status}' (config_id={config_id})")
+            return False
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE tenant_channel_configs
+                SET status = %s, updated_at = CURRENT_TIMESTAMP
+                WHERE config_id = %s
+            """,
+                (status, config_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
     @staticmethod
     def delete(config_id: str) -> bool:
         """删除渠道配置。"""

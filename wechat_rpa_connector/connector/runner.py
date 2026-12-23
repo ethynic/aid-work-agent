@@ -39,6 +39,7 @@ class BindRuntime:
         self.trigger_mode = ""
         self.poll_interval_sec = settings.default_poll_interval_sec
         self.disabled = False
+        self.config_drift = False
         self.deleted = False
         self.stop_event = threading.Event()
 
@@ -228,6 +229,15 @@ class BindRuntime:
             self.poll_interval_sec = float(poll)
         if resp.get("disabled"):
             self.disabled = True
+        # 配置漂移（M5，设计 §4.2）：绑定进入漂移告警态期间不自动回复——
+        # 平台侧已门控回答管线，此处同步暂停发送 driver（漂移解除后下轮心跳自然恢复）
+        if resp.get("config_drift"):
+            if not self.config_drift:
+                log.warning("bind=%s 配置漂移：账号昵称与绑定配置不符，暂停发送直至核对", self.bind_id)
+            self.config_drift = True
+        else:
+            self.config_drift = False
+        self.sender.paused = bool(self.config_drift) or bool(self.disabled)
 
     def _wechat_online(self, status: dict) -> bool:
         if not self.monitor.alive():

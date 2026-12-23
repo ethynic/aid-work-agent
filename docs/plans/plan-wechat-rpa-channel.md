@@ -9,7 +9,7 @@
 | M2 | 平台端入站收口与消息管线 | ✅ 已开发（三接口+同步收口落库+判定管线；隔离库用例 4 绿；p95 联调待环境） | src/saas/api/wechat_rpa.py |
 | M3 | 回答与出站链路（置信度分级 → 出站队列 → RPA 发送 → ACK） | 🔧 部分完成（平台侧置信度/草稿/出站队列已随 M2 交付；连接器发送 driver+ACK 幂等+熔断已开发；wx2 真机收发验收待环境） | connector/sender.py |
 | M4 | 规模化调度与风控 | 🔧 部分完成（风控参数表 Redis 计数+熔断+suppressed 标注已交付；合并窗口即按群收敛；100 群压测脚本待 M6） | src/channels/wechat_rpa/rate_limit.py |
-| M5 | 运维告警与管理后台 | 📋 待开发 | — |
+| M5 | 运维告警与管理后台 | ✅ 已开发（告警扫描+通知双闸门+健康页段、绑定配置页+状态机+草稿确认、守护/升级脚本、协议告知文本；真机掉线演练与绑定页走查待环境） | src/channels/wechat_rpa/alerts.py |
 | M6 | 规模长跑验证与验收收口 | 📋 待开发 | — |
 
 设计依据：[wechat_rpa 渠道接入设计 V1.1](../design/weixin/wechat-rpa-channel-design.md)（读路径=WCDB 解密直读，2026-12-22）。外部输入：my_wechat 项目交付物 `passive_scan_poc.py` / `wx_monitor_v2.py` / `keytrap.c` / 探针脚本（[生产化交接 v2](../../../../my_wechat/docs/wechat-selkies-解密直读生产化交接-20261222-v2.md)）。本计划覆盖设计 §12 验收清单的工程化拆解；Phase 1 只做触发式回复，主动消息不实现（出站队列留 `kind=proactive` 字段）。

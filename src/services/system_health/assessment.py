@@ -69,6 +69,12 @@ THRESHOLDS: Dict[str, Dict[str, Any]] = {
     "business.error_rate_today": {"watch": 0.05, "critical": 0.15},
     "business.errors_last_hour": {"watch": 20, "critical": 100},
     "business.duration_p95_ms": {"watch": 60000, "critical": 120000},
+    # wechat_rpa 渠道（M5）：离线/掉线/漂移/熔断绑定数；掉线需人工手机确认，
+    # watch 级提示即可（告警触达已走通知规则，页面观察量不放大）
+    "wechat_rpa.offline": {"watch": 1, "critical": 3},
+    "wechat_rpa.account_offline": {"watch": 1, "critical": 3},
+    "wechat_rpa.drift": {"watch": 1, "critical": None},
+    "wechat_rpa.circuit": {"watch": 1, "critical": None},
 }
 
 _STATE_ORDER = {"normal": 0, "watch": 1, "critical": 2, "error": 3}
@@ -77,6 +83,7 @@ _GROUP_LABELS = {
     "system": "系统资源",
     "middleware": "中间件",
     "business": "业务面",
+    "wechat_rpa": "微信 RPA 渠道",
 }
 
 
@@ -188,6 +195,13 @@ def discretize(snapshot: Dict[str, Any]) -> Dict[str, str]:
             st = _discretize_one(biz.get(key), THRESHOLDS[f"business.{key}"], derived)
             if st:
                 states[f"business.{key}"] = st
+
+    wrc = snapshot.get("wechat_rpa") or {}
+    if wrc.get("available") and not wrc.get("scan_stale"):
+        for key in ("offline", "account_offline", "drift", "circuit"):
+            st = _discretize_one(wrc.get(key), THRESHOLDS[f"wechat_rpa.{key}"], derived)
+            if st:
+                states[f"wechat_rpa.{key}"] = st
 
     return states
 

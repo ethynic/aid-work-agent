@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from loguru import logger
 
-from src.core.cache_utils import CacheKeys, get_cached, set_cached
+from src.core.cache_utils import CacheKeys, delete_cached, get_cached, redis_client, set_cached
 from src.core.temp_logger import tlog
 from src.models.message import ChannelType
 from src.saas.db.channel_config_db import ChannelConfigDB
@@ -64,13 +64,17 @@ def _load_bind(bind_id: str, token: str) -> Dict[str, Any]:
     from src.channels.wechat_rpa.pipeline import verify_connector_token
     if not verify_connector_token(row.get("config") or {}, token):
         raise _AuthError(status_code=401, detail="token 校验失败")
-    if row.get("status") in ("disabled", "deleted"):
-        raise _AuthError(status_code=403, detail="绑定已停用")
+    if row.get("status") in ("disabled", "deleted", "draft"):
+        raise _AuthError(status_code=403, detail="绑定未启用")
     return row
 
 
+# 连接器可连接的状态（pending=待连接：token 已下发、等首次心跳核对后转 active）
+_CONNECTABLE_STATUSES = (None, "", "active", "enabled", "verified", "pending")
+
+
 def _require_enabled(row: Dict[str, Any]) -> None:
-    if row.get("status") not in (None, "", "active", "enabled", "verified"):
+    if row.get("status") not in _CONNECTABLE_STATUSES:
         raise _AuthError(status_code=403, detail="绑定未启用")
 
 
@@ -347,6 +351,7 @@ async def heartbeat(bind_id: str, request: Request):
         "account_wxid": body.get("account_wxid"),
         "wechat_online": bool(body.get("wechat_online")),
         "monitor": body.get("monitor") or {},
+        "sender": body.get("sender") or {},   # M5：发送 driver 观测（circuit_open 等），告警扫描消费
         "targets_status": body.get("targets_status") or [],
         "pending_buffer": body.get("pending_buffer"),
     }
@@ -364,11 +369,32 @@ async def heartbeat(bind_id: str, request: Request):
                        bind_id, expected_name, body["account_name"])
         snapshot["config_drift"] = True
         set_cached(CacheKeys.WECHAT_RPA_HEARTBEAT, bind_id, value=snapshot, ttl=HEARTBEAT_TTL)
-    disabled = row.get("status") not in (None, "", "active", "enabled", "verified")
+    disabled = row.get("status") not in _CONNECTABLE_STATUSES
+    # 待连接（pending）首次心跳核对（设计 §4.2）：微信在线且账号昵称与绑定配置
+    # 一致（或配置未填，首报回填）→ pending → active；漂移态保持 pending 等人工核对
+    activated = False
+    if row.get("status") == "pending" and snapshot["wechat_online"] and not drift:
+        try:
+            from src.saas.db.channel_config_db import ChannelConfigDB
+            if not (config.get("account_name") or "").strip() and snapshot.get("account_name"):
+                # 配置未填账号昵称：首报回填（此后作为漂移检测基准）
+                ChannelConfigDB.update_config_field(row["config_id"], "account_name",
+                                                    snapshot["account_name"])
+            elif not (config.get("account_wxid") or "").strip() and snapshot.get("account_wxid"):
+                ChannelConfigDB.update_config_field(row["config_id"], "account_wxid",
+                                                    snapshot["account_wxid"])
+            if ChannelConfigDB.set_status(row["config_id"], "active"):
+                activated = True
+                delete_cached(CacheKeys.WECHAT_RPA_BIND_CONFIG, bind_id)
+                logger.info("wechat_rpa 绑定已激活 bind=%s account=%s",
+                            bind_id, snapshot.get("account_name") or "")
+        except Exception:
+            logger.opt(exception=True).error("wechat_rpa 绑定 pending->active 失败 bind=%s", bind_id)
     return {
         "ok": True,
         "targets_updated": config.get("monitored_targets") or [],
         "poll_interval_sec": config.get("poll_interval_sec") or 60,
         "disabled": disabled,
         "config_drift": drift,
+        "activated": activated,
     }

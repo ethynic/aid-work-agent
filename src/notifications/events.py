@@ -190,9 +190,19 @@ class RunnerLongRunningParameters(StrictDTO):
     load_class: str | None = Field(default=None, max_length=8)
 
 
+class WechatRpaBindingAlertParameters(StrictDTO):
+    """wechat_rpa 绑定告警事件参数（M5，设计 §5.3）。
+
+    连接器离线（心跳连续 3 次超时）与账号掉线（wechat_online:false 持续）共用；
+    detail 为扫描侧补充说明（如连续失败次数/最近错误）。"""
+    bind_id: str = Field(min_length=1, max_length=128)
+    account_name: str = Field(default='', max_length=128)
+    account_wxid: str = Field(default='', max_length=128)
+    detail: str = Field(default='', max_length=200)
+
+
 class WecomAccountOfflineParameters(StrictDTO):
     """企微账号掉线推送事件参数（wecom-conversation 设计 §9.3，P77）。
-
     notify_rule_id 为账号配置选用的规则快照（wecom.account_alert 类型），
     展开阶段按 _expand_task_rule_snapshot 路由到规则下各外发目标；task_title
     为触发检测的目标所属任务标题；affected_task_titles 列同账号下运行中任务
@@ -298,6 +308,9 @@ EVENTS.register('leadgen.reply_intent',EventDefinition('leadgen_reply_intent',Le
 EVENTS.register('leadgen.daily_summary',EventDefinition('leadgen_daily_summary',LeadGenDailySummaryParameters,'leadgen_campaign'))
 EVENTS.register('lead.captured',EventDefinition('lead_captured',LeadCapturedParameters,'lead_capture_lead'))
 EVENTS.register('runner.long_running',EventDefinition('runner_long_running',RunnerLongRunningParameters,'runner_alert'))
+# wechat_rpa 绑定告警（M5，设计 §5.3）：连接器离线 / 账号掉线，租户级通知规则触达
+EVENTS.register('wechat_rpa.connector_offline',EventDefinition('wechat_rpa_connector_offline',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
+EVENTS.register('wechat_rpa.account_offline',EventDefinition('wechat_rpa_account_offline',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
 # 企微账号掉线推送（wecom-conversation 设计 §9.3，P77）：wecom.account_alert
 # 规则专用类型的唯一事件；规则类型本身不进 EVENTS、不参与事件级自动匹配，
 # 由账号配置经参数快照 notify_rule_id 走 _expand_task_rule_snapshot 路由。
@@ -453,6 +466,19 @@ def render_inbox_text(event_type, parameters, locale=None):
                       previous_captured_at=parameters['previous_captured_at'])
         body += _non_work_time_note(locale=locale)
         return (t('notifications.lead_captured.title', locale=locale), body)
+    if event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline'):
+        # wechat_rpa 绑定告警（M5）：站内信与外发共用同一文本；账号显示名缺失
+        # 回落 bind_id（与 wecom.account_offline 同口径）
+        prefix = 'wechat_rpa_connector_offline' if event_type == 'wechat_rpa.connector_offline' \
+            else 'wechat_rpa_account_offline'
+        account = (parameters.get('account_name')
+                   or parameters.get('account_wxid')
+                   or parameters['bind_id'])
+        body = t(f'notifications.{prefix}.body', locale=locale,
+                 account=account,
+                 detail=parameters.get('detail')
+                 or t(f'notifications.{prefix}.no_detail', locale=locale))
+        return (t(f'notifications.{prefix}.title', locale=locale), body)
     if event_type == 'wecom.account_offline':
         # 掉线推送（设计 §9.3）：站内信与外发共用同一文本；原因与恢复指引
         # 与页面 wecom.proxy.recovery.causes 同一套说辞，未知原因码回落通用

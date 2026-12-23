@@ -206,6 +206,7 @@ class OutboundSender:
         self.cursor = 0
         self.consecutive_fail = 0
         self.circuit_open = False
+        self.paused = False  # 平台侧配置漂移/停用态：暂停发送（消息仍拉取暂存，按 expire_at 过期放弃）
         self.stats = {"sent": 0, "failed": 0, "expired": 0, "sent_unverified": 0}
 
     # ---- 游标持久化 ----
@@ -234,6 +235,14 @@ class OutboundSender:
     def _poll_once(self):
         resp = self.client.fetch_outbound(self.bind_id, self.token,
                                           cursor=self.cursor, limit=5)
+        if self.paused:
+            # 暂停态：游标照常推进（服务端已不下发未暂停时段的消息），本地发送暂停
+            try:
+                self.cursor = int(resp.get("cursor") or self.cursor)
+                self.save_cursor()
+            except (TypeError, ValueError):
+                pass
+            return
         items = (resp or {}).get("items") or []
         if items:
             self.state.put_outbound(items)

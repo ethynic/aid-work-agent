@@ -142,6 +142,7 @@ class CacheKeys:
     WECHAT_RPA_RECENT_CHATS = "wrc_chats"  # wrc_chats:{bind_id}（心跳 recent_chats 候选群清单，供管理后台 chat_id 回填，随心跳刷新 TTL 600s）
     WECHAT_RPA_MERGE_WINDOW = "wrc_merge"  # wrc_merge:{bind_id}:{session_id}（同群 30s 合并窗口占坑 SETNX，TTL 35s；窗口到期统一判定，跳过期间消息由该轮一并覆盖）
     WECHAT_RPA_RATE = "wrc_rate"           # wrc_rate:{bind_id}:{acct|grp|burst|circuit}:{key或桶}（M4 风控计数器：日限计数 TTL 2 天、突发桶 TTL 10min、熔断 TTL 30min；主动失效入口=绑定删除 delete_cached_pattern）
+    WECHAT_RPA_ALERT = "wrc_alert"         # wrc_alert:{bind_id}:state（M5 告警态 JSON：hb_miss/offline_cnt 计数 + 各告警项在途标记，TTL 2 天）；wrc_alert:summary（全体绑定告警汇总，供健康页采集器读取，TTL 150s）；主动失效入口=绑定删除 delete_cached_pattern
 
 
 # ============== 通用缓存函数 ==============

@@ -44,6 +44,10 @@
             <BaseBadge :intent="ch.verified ? 'success' : 'warning'">
               {{ ch.verified ? $t('saasChannel.channelConfig.list.verified') : $t('saasChannel.channelConfig.list.unverified') }}
             </BaseBadge>
+            <!-- 微信 RPA 绑定：状态机徽章（草稿→待连接→启用→停用） -->
+            <BaseBadge v-if="ch.channel_type === 'wechat_rpa'" :intent="wrcStatusIntent(ch.status)">
+              {{ wrcStatusLabel(ch.status) }}
+            </BaseBadge>
             <BaseBadge v-if="ch.subagent_type" intent="info">
               🤖 {{ subagentTypeLabel(ch.subagent_type) }}
             </BaseBadge>
@@ -54,7 +58,14 @@
             <span v-if="ch.channel_type === 'wecom_kf'" class="text-sm text-muted mr-2 whitespace-nowrap">
               {{ $t('saasChannel.channelConfig.list.kfAccountsLabel') }}<span class="text-default">{{ kfAccountNamesJoined(ch.config_id) || $t('saasChannel.channelConfig.list.notAdded') }}</span>
             </span>
-            <BaseButton v-if="ch.channel_type !== 'wecom_app_notify'" intent="ghost" size="sm" :disabled="verifying" @click="handleVerify(ch.config_id)">{{ $t('saasChannel.channelConfig.actions.verifyConnection') }}</BaseButton>
+            <BaseButton v-if="ch.channel_type !== 'wecom_app_notify' && ch.channel_type !== 'wechat_rpa'" intent="ghost" size="sm" :disabled="verifying" @click="handleVerify(ch.config_id)">{{ $t('saasChannel.channelConfig.actions.verifyConnection') }}</BaseButton>
+            <!-- 微信 RPA 绑定：详情（心跳/出站/草稿）+ 状态流转 -->
+            <template v-if="ch.channel_type === 'wechat_rpa'">
+              <BaseButton intent="ghost" size="sm" @click="openWrcDetail(ch)">{{ $t('common.detail') }}</BaseButton>
+              <BaseButton v-if="ch.status === 'draft'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'submit')">{{ $t('saasChannel.channelConfig.wechatRpa.status.submit') }}</BaseButton>
+              <BaseButton v-else-if="ch.status === 'disabled'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'enable')">{{ $t('saasChannel.channelConfig.wechatRpa.status.enable') }}</BaseButton>
+              <BaseButton v-else-if="ch.status !== 'deleted'" intent="ghost" size="sm" :disabled="wrcStatusUpdating" @click="handleWrcTransition(ch, 'disable')">{{ $t('saasChannel.channelConfig.wechatRpa.status.disable') }}</BaseButton>
+            </template>
             <BaseButton intent="ghost" size="sm" @click="editChannel(ch)">{{ $t('common.button.edit') }}</BaseButton>
             <BaseButton intent="ghost" size="sm" @click="openAbusePolicy(ch)">{{ $t('saasChannel.channelConfig.actions.abuse') }}</BaseButton>
             <BaseButton intent="danger-ghost" size="sm" :disabled="deletingChannel" @click="handleDelete(ch.config_id)">{{ $t('common.button.delete') }}</BaseButton>
@@ -454,6 +465,81 @@
         </div>
 
         <!-- 公众号内容特有（WP13 主通道）：扫码绑定清单源（置顶主入口） -->
+        <!-- 微信 RPA 绑定（wechat_rpa）专属区块：触发模式 / 监控对象 / token / 协议告知 -->
+        <div v-if="form.channel_type === 'wechat_rpa'" class="mt-3 pt-3 border-t border-default space-y-3">
+          <div>
+            <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.label') }}</label>
+            <BaseSelect v-model="form.config.trigger_mode">
+              <option value="mention_only">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.mentionOnly') }}</option>
+              <option value="mention_or_business">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.mentionOrBusiness') }}</option>
+              <option value="all">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.all') }}</option>
+            </BaseSelect>
+            <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.hint') }}</p>
+          </div>
+
+          <!-- 监控对象列表（平台端维护；chat_id 从连接器心跳候选清单回填） -->
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-sm text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.targets.label') }}</label>
+              <div class="flex items-center gap-2">
+                <BaseButton intent="ghost" size="sm" :disabled="wrcRecentLoading" @click="loadWrcRecentChats(editingId || '')">{{ wrcRecentLoading ? $t('common.state.loading') : $t('saasChannel.channelConfig.wechatRpa.targets.refreshRecent') }}</BaseButton>
+                <BaseButton intent="ghost" size="sm" @click="addWrcTargetManual">{{ $t('saasChannel.channelConfig.wechatRpa.targets.addManual') }}</BaseButton>
+              </div>
+            </div>
+            <p class="text-xs text-muted mb-2">{{ $t('saasChannel.channelConfig.wechatRpa.targets.hint') }}</p>
+            <!-- 近期会话候选（连接器连接后才有数据） -->
+            <div v-if="wrcRecentChats.length > 0" class="mb-2 flex flex-wrap gap-1.5">
+              <button
+                v-for="chat in wrcRecentChats"
+                :key="chat.chat_id"
+                type="button"
+                class="text-xs px-2 py-1 rounded border border-default bg-canvas hover:bg-surface-hover text-default cursor-pointer"
+                :title="chat.chat_id"
+                @click="addWrcTargetFromRecent(chat)"
+              >+ {{ chat.chat_name || chat.chat_id }}</button>
+            </div>
+            <p v-else-if="wrcRecentStale" class="text-xs text-warning-700 mb-2">{{ $t('saasChannel.channelConfig.wechatRpa.targets.noRecent') }}</p>
+            <div v-for="(target, ti) in wrcTargets" :key="ti" class="flex items-center gap-2 mb-2">
+              <BaseSelect v-model="target.target_type" class="w-28 flex-shrink-0">
+                <option value="group">{{ $t('saasChannel.channelConfig.wechatRpa.targets.typeGroup') }}</option>
+                <option value="direct">{{ $t('saasChannel.channelConfig.wechatRpa.targets.typeDirect') }}</option>
+              </BaseSelect>
+              <BaseInput v-model="target.chat_name" :placeholder="$t('saasChannel.channelConfig.wechatRpa.targets.namePlaceholder')" class="flex-1" />
+              <BaseInput v-model="target.chat_id" :placeholder="$t('saasChannel.channelConfig.wechatRpa.targets.idPlaceholder')" class="flex-1 font-mono" />
+              <BaseButton intent="danger-ghost" size="sm" @click="removeWrcTarget(ti)">{{ $t('common.delete') }}</BaseButton>
+            </div>
+          </div>
+
+          <!-- 连接器 token：创建后一次性显示；编辑态支持轮换 -->
+          <div>
+            <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.channelConfig.wechatRpa.token.label') }}</label>
+            <div v-if="wrcTokenPlaintext" class="bg-warning-50 border border-warning-200 rounded-lg p-3">
+              <div class="flex items-center gap-2">
+                <code class="flex-1 bg-surface px-3 py-2 rounded text-sm text-warning-800 font-mono select-all break-all">{{ wrcTokenPlaintext }}</code>
+                <BaseButton intent="ghost" size="sm" @click="copyUrl(wrcTokenPlaintext, 'wrc-token')">{{ copied['wrc-token'] ? $t('saasChannel.channelConfig.actions.copied') : $t('saasChannel.channelConfig.actions.copy') }}</BaseButton>
+              </div>
+              <p class="mt-1.5 text-xs text-warning-700">{{ $t('saasChannel.channelConfig.wechatRpa.token.oneTimeHint') }}</p>
+            </div>
+            <div v-else class="flex items-center gap-2">
+              <code class="flex-1 bg-surface px-3 py-2 rounded text-sm text-muted font-mono">••••••••</code>
+              <BaseButton v-if="editingId" intent="secondary" size="sm" :disabled="wrcRotating" @click="handleRotateWrcToken">
+                {{ wrcRotating ? $t('saasChannel.channelConfig.wechatRpa.token.rotating') : $t('saasChannel.channelConfig.wechatRpa.token.rotate') }}
+              </BaseButton>
+            </div>
+            <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.token.hint') }}</p>
+          </div>
+
+          <!-- 服务协议风险告知（创建必勾；业务决策项 1） -->
+          <div v-if="!editingId" class="bg-danger-50 border border-danger-200 rounded-lg p-3 space-y-2">
+            <p class="text-sm font-medium text-danger-700">{{ $t('saasChannel.channelConfig.wechatRpa.agreement.title') }}</p>
+            <div class="text-xs text-danger-700 space-y-1 whitespace-pre-line">{{ $t('saasChannel.channelConfig.wechatRpa.agreement.body') }}</div>
+            <label class="flex items-start gap-2 text-xs text-default cursor-pointer">
+              <input v-model="wrcAgreed" type="checkbox" class="w-3.5 h-3.5 mt-0.5 rounded border-primary-200 text-primary-600 focus:ring-primary-500" />
+              <span>{{ $t('saasChannel.channelConfig.wechatRpa.agreement.checkbox') }}</span>
+            </label>
+          </div>
+        </div>
+
         <div v-if="form.channel_type === 'wechat_mp'" class="mt-3 pt-3 border-t border-default">
           <div class="bg-primary-50 border border-primary-200 rounded-lg p-4 space-y-3">
             <div class="flex items-center justify-between gap-2">
@@ -887,6 +973,13 @@
         @saved="toast.success(t('saasChannel.channelConfig.abuse.saved'))"
       />
     </BaseModal>
+
+    <!-- ==================== 微信 RPA 绑定详情弹窗（心跳/告警/出站/草稿） ==================== -->
+    <WechatRpaBindingDetail
+      v-model="showWrcDetail"
+      :config-id="wrcDetailConfigId"
+      @changed="loadChannels"
+    />
   </div>
 </template>
 
@@ -901,8 +994,9 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
-import { listChannels, createChannel, updateChannel, deleteChannel, verifyChannel, getAvailableSubagents, type SubagentOption, rotateWechatMpToken, rotateWebCSecret, listTenantUsers, listKfAccounts, createKfAccount, updateKfAccount, deleteKfAccount } from '@/api/saasTenant'
+import { listChannels, createChannel, updateChannel, deleteChannel, verifyChannel, getAvailableSubagents, type SubagentOption, rotateWechatMpToken, rotateWebCSecret, listTenantUsers, listKfAccounts, createKfAccount, updateKfAccount, deleteKfAccount, getWechatRpaRecentChats, transitionWechatRpaStatus, rotateWechatRpaToken } from '@/api/saasTenant'
 import AbusePolicyEditor from '@/components/saas/AbusePolicyEditor.vue'
+import WechatRpaBindingDetail from '@/components/saas/WechatRpaBindingDetail.vue'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 
 const route = useRoute()
@@ -1367,6 +1461,7 @@ const channelTypes = [
   { value: 'dingtalk', labelKey: 'saasChannel.channelConfig.channelTypes.dingtalk', icon: '' },
   { value: 'feishu', labelKey: 'saasChannel.channelConfig.channelTypes.feishu', icon: '' },
   { value: 'web_c', labelKey: 'saasChannel.channelConfig.channelTypes.webC', icon: '' },
+  { value: 'wechat_rpa', labelKey: 'saasChannel.channelConfig.channelTypes.wechatRpa', icon: '' },
 ]
 
 // 渠道类型显示名：常量存 i18n key，渲染时经 t() 解析（保持对语言切换响应）
@@ -1379,6 +1474,7 @@ function channelTypeLabel(type: string) {
     dingtalk: 'saasChannel.channelConfig.channelTypes.dingtalk',
     feishu: 'saasChannel.channelConfig.channelTypes.feishu',
     web_c: 'saasChannel.channelConfig.channelTypes.webC',
+    wechat_rpa: 'saasChannel.channelConfig.channelTypes.wechatRpa',
   }
   return map[type] ? t(map[type]) : type
 }
@@ -1439,6 +1535,12 @@ const channelFieldMap: Record<string, ChannelFieldDef[]> = {
     { key: 'greeting', labelKey: 'saasChannel.channelConfig.fields.labels.greeting', placeholderKey: 'saasChannel.channelConfig.fields.placeholders.webCGreeting', hintKey: 'saasChannel.channelConfig.fields.hints.greetingNote', location: '' },
     { key: 'title', labelKey: 'saasChannel.channelConfig.fields.labels.pageTitle', placeholderKey: 'saasChannel.channelConfig.fields.placeholders.webCTitle', hintKey: 'saasChannel.channelConfig.fields.hints.webCTitleNote', location: '' },
     { key: 'subtitle', labelKey: 'saasChannel.channelConfig.fields.labels.subtitle', placeholderKey: 'saasChannel.channelConfig.fields.placeholders.webCSubtitle', hintKey: 'saasChannel.channelConfig.fields.hints.webCSubtitleNote', location: '' },
+  ],
+  // wechat_rpa（微信 RPA 绑定）：selkies 端点与账号昵称为可编辑字段；
+  // trigger_mode 与 monitored_targets 走专属区块（见模板 wechatRpa 区块）
+  wechat_rpa: [
+    { key: 'selkies_endpoint', labelKey: 'saasChannel.channelConfig.wechatRpa.fields.selkiesEndpoint', placeholder: 'http://192.168.200.72:3101', hintKey: 'saasChannel.channelConfig.wechatRpa.fields.selkiesEndpointHint', location: '' },
+    { key: 'account_name', labelKey: 'saasChannel.channelConfig.wechatRpa.fields.accountName', placeholder: '', hintKey: 'saasChannel.channelConfig.wechatRpa.fields.accountNameHint', location: '' },
   ],
 }
 
@@ -1562,6 +1664,11 @@ function selectChannelType(type: string) {
   // 新建弹窗同样展示既有绑定）
   if (type === 'wechat_mp') {
     loadMpListSession()
+  }
+  // wechat_rpa：切入时重置协议勾选/token/监控对象（新建弹窗内来回切换防残留）
+  if (type === 'wechat_rpa') {
+    resetWrcState()
+    if (!form.value.config.trigger_mode) form.value.config.trigger_mode = 'mention_or_business'
   }
 }
 
@@ -2095,6 +2202,7 @@ function openAddChannel() {
   formInitialSnapshot.value = JSON.parse(JSON.stringify(form.value))
   resetWaitingIndicator()
   resetMpTokenState()
+  resetWrcState()
   showForm.value = true
 }
 
@@ -2106,11 +2214,134 @@ function editChannel(ch: any) {
   formInitialSnapshot.value = JSON.parse(JSON.stringify(form.value))
   loadWaitingIndicator(ch.config?.waiting_indicator)
   resetMpTokenState()
+  resetWrcState()
   showForm.value = true
   // WP13：公众号弹窗加载清单源绑定状态（扫码区块置顶主入口）
   if (ch.channel_type === 'wechat_mp') {
     loadMpListSession()
   }
+  // wechat_rpa：监控对象同步 + 加载近期会话候选（chat_id 回填数据源）
+  if (ch.channel_type === 'wechat_rpa') {
+    syncWrcTargetsFromConfig()
+    loadWrcRecentChats(ch.config_id)
+  }
+}
+
+// ==================== 微信 RPA 绑定（wechat_rpa，M5） ====================
+
+const wrcAgreed = ref(false)                       // 服务协议风险告知勾选（创建必勾）
+const wrcTokenPlaintext = ref('')                  // 连接器 token 明文（仅创建/轮换后一次性显示）
+const wrcStatusUpdating = ref(false)
+const wrcRotating = ref(false)
+// 监控对象列表（平台端维护，chat_id 由连接器心跳候选清单回填）
+const wrcTargets = ref<Array<{ target_type: string; chat_name: string; chat_id: string }>>([])
+const wrcRecentChats = ref<Array<{ chat_id: string; chat_name?: string; chat_type?: string }>>([])
+const wrcRecentLoading = ref(false)
+const wrcRecentStale = ref(false)
+const showWrcDetail = ref(false)
+const wrcDetailConfigId = ref('')
+
+function resetWrcState() {
+  wrcAgreed.value = false
+  wrcTokenPlaintext.value = ''
+  wrcTargets.value = []
+  wrcRecentChats.value = []
+  wrcRecentStale.value = false
+}
+
+function syncWrcTargetsFromConfig() {
+  const t = form.value.config.monitored_targets
+  wrcTargets.value = Array.isArray(t) ? t.map((x: any) => ({
+    target_type: x.target_type || (String(x.chat_id || '').endsWith('@chatroom') ? 'group' : 'direct'),
+    chat_name: x.chat_name || '',
+    chat_id: x.chat_id || '',
+  })) : []
+}
+
+async function loadWrcRecentChats(configId: string) {
+  wrcRecentLoading.value = true
+  try {
+    const res = await getWechatRpaRecentChats(configId)
+    wrcRecentChats.value = res.chats || []
+    wrcRecentStale.value = res.stale
+  } catch (e) {
+    console.error('加载近期会话失败:', e)
+    wrcRecentStale.value = true
+  } finally {
+    wrcRecentLoading.value = false
+  }
+}
+
+function addWrcTargetFromRecent(chat: { chat_id: string; chat_name?: string; chat_type?: string }) {
+  if (wrcTargets.value.some(x => x.chat_id === chat.chat_id)) return
+  wrcTargets.value.push({
+    target_type: chat.chat_type || (chat.chat_id.endsWith('@chatroom') ? 'group' : 'direct'),
+    chat_name: chat.chat_name || '',
+    chat_id: chat.chat_id,
+  })
+}
+
+function addWrcTargetManual() {
+  wrcTargets.value.push({ target_type: 'group', chat_name: '', chat_id: '' })
+}
+
+function removeWrcTarget(index: number) {
+  wrcTargets.value.splice(index, 1)
+}
+
+/** 绑定状态机流转（列表页按钮）：submit=启用待连接 / disable=停用 / enable=重新启用 */
+async function handleWrcTransition(ch: any, action: 'submit' | 'disable' | 'enable') {
+  if (wrcStatusUpdating.value) return
+  wrcStatusUpdating.value = true
+  try {
+    await transitionWechatRpaStatus(ch.config_id, action)
+    toast.success(t('saasChannel.channelConfig.wechatRpa.status.changed'))
+    await loadChannels()
+  } catch (e: any) {
+    toast.error(e.message || t('saasChannel.channelConfig.wechatRpa.status.changeFailed'))
+  } finally {
+    wrcStatusUpdating.value = false
+  }
+}
+
+async function handleRotateWrcToken() {
+  if (wrcRotating.value || !editingId.value) return
+  if (!confirm(t('saasChannel.channelConfig.wechatRpa.token.rotateConfirm'))) return
+  wrcRotating.value = true
+  try {
+    const res = await rotateWechatRpaToken(editingId.value)
+    if (res.connector_token_plaintext) {
+      wrcTokenPlaintext.value = res.connector_token_plaintext
+      toast.success(t('saasChannel.channelConfig.wechatRpa.token.rotated'))
+    }
+  } catch (e: any) {
+    toast.error(e.message || t('saasChannel.channelConfig.wechatRpa.token.rotateFailed'))
+  } finally {
+    wrcRotating.value = false
+  }
+}
+
+function openWrcDetail(ch: any) {
+  wrcDetailConfigId.value = ch.config_id
+  showWrcDetail.value = true
+}
+
+/** 绑定状态显示名与徽章色（草稿→待连接→启用→停用→删除） */
+const WRC_STATUS_LABEL_KEYS: Record<string, string> = {
+  draft: 'saasChannel.channelConfig.wechatRpa.status.draft',
+  pending: 'saasChannel.channelConfig.wechatRpa.status.pending',
+  active: 'saasChannel.channelConfig.wechatRpa.status.active',
+  disabled: 'saasChannel.channelConfig.wechatRpa.status.disabled',
+  deleted: 'saasChannel.channelConfig.wechatRpa.status.deleted',
+}
+function wrcStatusLabel(status: string) {
+  return status && WRC_STATUS_LABEL_KEYS[status] ? t(WRC_STATUS_LABEL_KEYS[status]) : t(WRC_STATUS_LABEL_KEYS.active)
+}
+function wrcStatusIntent(status: string): 'success' | 'warning' | 'neutral' | 'info' {
+  if (status === 'active' || status === 'enabled' || status === 'verified') return 'success'
+  if (status === 'pending') return 'info'
+  if (status === 'disabled') return 'warning'
+  return 'neutral'
 }
 
 // ==================== 官网客服（web_c）：签名密钥与集成代码 ====================
@@ -2408,6 +2639,25 @@ async function saveChannel(): Promise<boolean> {
         delete payload.config.callback_token
       }
     }
+    // wechat_rpa：监控对象随 config 保存；创建时必须勾选服务协议风险告知
+    if (form.value.channel_type === 'wechat_rpa') {
+      if (!editingId.value && !wrcAgreed.value) {
+        formError.value = t('saasChannel.channelConfig.wechatRpa.agreement.required')
+        return false
+      }
+      // chat_id 未填的残留行剔除（手动添加未选择）
+      const targets = wrcTargets.value.filter(x => x.chat_id.trim())
+      for (const t of targets) {
+        if (!t.chat_name.trim()) {
+          formError.value = t('saasChannel.channelConfig.wechatRpa.targets.nameRequired')
+          return false
+        }
+      }
+      payload.config.monitored_targets = targets
+      // 服务端拥有字段不随快照回传（token 哈希仅服务端维护）
+      delete payload.config.connector_token_hash
+      delete payload.config.connector_token
+    }
     let saved: any = null
     if (editingId.value) {
       saved = await updateChannel(editingId.value, payload as any)
@@ -2428,6 +2678,10 @@ async function saveChannel(): Promise<boolean> {
       mpCustomToken.value = ''
       mpCustomTokenError.value = ''
       mpSetupVisible.value = true
+    }
+    // wechat_rpa：连接器 token 仅创建响应返回一次明文，立即展示供复制进连接器引导
+    if (form.value.channel_type === 'wechat_rpa' && saved?.connector_token_plaintext) {
+      wrcTokenPlaintext.value = saved.connector_token_plaintext
     }
     // 保存后重拍快照，标记无未保存修改
     formInitialSnapshot.value = JSON.parse(JSON.stringify(form.value))

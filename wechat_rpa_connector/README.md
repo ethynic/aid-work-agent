@@ -89,6 +89,23 @@ python -m connector validate-keys --db-root <db_storage> --keys /out/keys_<wxid>
 compose 片段见 [deploy/wechat-rpa-connector.compose.yml](deploy/wechat-rpa-connector.compose.yml)，
 与 wechat-selkies 同 compose 项目；聊天库为文件级读取，不需要共享容器网络。
 
+### 守护脚本（M5，设计 §9.2）
+
+`scripts/wechat_guardian.sh`：宿主机常驻（或 systemd timer），周期探测 selkies 容器内
+微信进程 + desktop API；进程缺失立即拉起、desktop API 连续 3 次探测失败判定卡死后
+杀进程重新 launch，并打印「手机确认」提示。**不自动重启 selkies 容器**（避免误伤
+登录态）；容器异常属人工处置。配置项见脚本头部注释（SELKIES_CONTAINER /
+SELKIES_DESKTOP_API / SELKIES_LAUNCH_CMD 等全部走环境变量，差异写 .env）。
+
+### 更新脚本（M5，设计 §14）
+
+`deploy/update.sh`：以部署用户运行（禁 sudo/root）；更新前 .env 快照（仓库外保留
+10 份）；脚本不 export 任何 WRC_* 变量（.env 为唯一来源）；`compose build` +
+`up -d --force-recreate --no-deps` 只重建连接器服务，**不触碰 selkies 容器**。
+支持 `update.sh <远程分支名>` 直接切分支发布。改用 registry 镜像后把 build 步骤
+替换为 `compose pull`。
+
+
 ## 接口契约
 
 连接器 ↔ 平台端三接口 + 绑定详情拉取，报文以设计文档 §5 为准（平台端实现于

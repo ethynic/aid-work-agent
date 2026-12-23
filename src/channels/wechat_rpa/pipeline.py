@@ -457,6 +457,14 @@ async def schedule_judgment(bind: Dict[str, Any], msg: Dict[str, Any], session_i
                              bool(msg.get("at_self")), chat_type)
     if verdict is not None:
         triggered, reason = verdict
+        # 配置漂移门控（设计 §4.2）：账号昵称与绑定配置不符期间不自动回复
+        from .alerts import is_drift
+        if triggered and is_drift(bind.get("config_id") or ""):
+            update_messages_metadata([msg["message_id"]],
+                                     {"triggered": False, "judge_reason": "config_drift"})
+            write_audit_record(session_id, tenant_id, msg.get("text") or "",
+                               "not_triggered", "config_drift")
+            return
         if triggered:
             update_messages_metadata([msg["message_id"]], {"triggered": True, "judge_reason": reason})
             asyncio.create_task(

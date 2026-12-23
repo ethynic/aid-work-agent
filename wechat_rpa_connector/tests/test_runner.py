@@ -110,6 +110,22 @@ class TestHeartbeat:
         rt._send_heartbeat()
         assert rt.disabled is True
 
+    def test_config_drift_pauses_sender(self, env):
+        """M5：心跳响应 config_drift=true 暂停发送 driver，解除后恢复。"""
+        rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "config_drift": True}))
+        rt._send_heartbeat()
+        assert rt.config_drift is True
+        assert rt.sender.paused is True
+        rt.client.hb_resp = {"ok": True, "config_drift": False}
+        rt._send_heartbeat()
+        assert rt.config_drift is False
+        assert rt.sender.paused is False
+
+    def test_disabled_pauses_sender(self, env):
+        rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "disabled": True}))
+        rt._send_heartbeat()
+        assert rt.sender.paused is True
+
     def test_404_marks_deleted(self, env):
         settings, state = env
         rt = BindRuntime(_entry(), settings, state, FakeClient(DETAIL, hb_fail_404=True))

@@ -606,7 +606,7 @@ PostgreSQL（去重表）：
 
 ## 微信 RPA 渠道（wechat_rpa，2026-12-23）
 
-源文件：`src/saas/api/wechat_rpa.py`、`src/channels/wechat_rpa/pipeline.py`（设计 docs/design/weixin/wechat-rpa-channel-design.md §5.4）
+源文件：`src/saas/api/wechat_rpa.py`、`src/channels/wechat_rpa/pipeline.py`、`src/channels/wechat_rpa/alerts.py`、`src/channels/wechat_rpa/rate_limit.py`（设计 docs/design/weixin/wechat-rpa-channel-design.md §5.4/§8/§9）
 
 | 键前缀 | 模式 | TTL | 说明 | 主动失效 |
 |---|---|---|---|---|
@@ -615,3 +615,5 @@ PostgreSQL（去重表）：
 | `wrc_hb` | `wrc_hb:{bind_id}` | 300s | 连接器心跳快照 JSON（账号/在线/monitor 健康）；M5 掉线告警消费 | 心跳覆盖刷新 |
 | `wrc_chats` | `wrc_chats:{bind_id}` | 600s | 心跳 recent_chats 候选群清单，管理后台 chat_id 回填数据源 | 心跳覆盖刷新 |
 | `wrc_merge` | `wrc_merge:{bind_id}:{session_id}` | 35s | 同群 30s 合并判定窗口 SETNX 占坑；到期统一判定 | 自然过期 |
+| `wrc_rate` | `wrc_rate:{bind_id}:{acct\|grp\|burst\|circuit}:{key或桶}` | 10min~2天 | M4 风控计数器（日限计数 TTL 2 天、突发桶 TTL 10min、熔断 TTL 30min） | 绑定删除时 `delete_cached_pattern` |
+| `wrc_alert` | `wrc_alert:{bind_id}:state`、`wrc_alert:summary` | 2天 / 150s | M5 告警态（hb_miss/offline_cnt 计数 + 各告警项在途标记）；summary 为全体绑定汇总供健康页采集器读取 | 绑定删除/停用时 `delete_cached_pattern`；每轮扫描覆盖 |

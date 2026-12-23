@@ -194,3 +194,73 @@ class TestDedup:
             r3 = _persist_message(cur, "1@chatroom_2", "s1")
             conn.commit()
         assert (r1, r2, r3) == (True, False, True)
+
+
+class TestDraftLifecycle:
+    """M5 草稿人工确认闭环（设计 §6.3 / §12「低置信草稿人工确认闭环」）：
+
+    确认 = 清 draft 标记回 pending（连接器轮询可见）；丢弃 = status=discarded。
+    语句与 src/saas/api/wechat_rpa_admin.py 的 draft_confirm/draft_discard 同源。
+    """
+
+    def test_confirm_clears_draft_marker(self, wrc_tables):
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _enqueue(cur, 1, "草稿A", draft=True)
+            _enqueue(cur, 2, "正常回复")
+            conn.commit()
+            # 确认草稿 A：清除 draft/draft_reason 并打人工确认标记
+            cur.execute(
+                "UPDATE wechat_rpa_outbound"
+                " SET metadata = jsonb_set(metadata - 'draft' - 'draft_reason',"
+                "                         '{confirmed_by_manual}', 'true')"
+                " WHERE outbound_id = 1 AND bind_id = %s AND status = 'pending'"
+                "   AND metadata::jsonb->>'draft' IS NOT NULL", (BIND,))
+            assert cur.rowcount == 1
+            conn.commit()
+            cur.execute(
+                "SELECT metadata->>'confirmed_by_manual' AS confirmed, metadata->>'draft' AS draft_flag"
+                " FROM wechat_rpa_outbound WHERE outbound_id = 1")
+            row = cur.fetchone()
+            assert row["confirmed"] == 'true' and row["draft_flag"] is None
+            # 轮询口径：确认后可见，正常回复与确认草稿都取得到
+            cur.execute(
+                "SELECT outbound_id FROM wechat_rpa_outbound"
+                " WHERE bind_id = %s AND status = 'pending'"
+                "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
+                " ORDER BY id", (BIND,))
+            visible = [r["outbound_id"] for r in cur.fetchall()]
+        assert visible == [1, 2]
+
+    def test_discard_marks_discarded(self, wrc_tables):
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _enqueue(cur, 3, "草稿B", draft=True)
+            conn.commit()
+            cur.execute(
+                "UPDATE wechat_rpa_outbound SET status = 'discarded'"
+                " WHERE outbound_id = 3 AND bind_id = %s AND status = 'pending'"
+                "   AND metadata::jsonb->>'draft' IS NOT NULL", (BIND,))
+            assert cur.rowcount == 1
+            conn.commit()
+            cur.execute("SELECT status FROM wechat_rpa_outbound WHERE outbound_id = 3")
+            assert cur.fetchone()["status"] == 'discarded'
+            # 轮询不可见、ACK 也不再命中（status 过滤 pending）
+            cur.execute(
+                "SELECT COUNT(*) FROM wechat_rpa_outbound"
+                " WHERE bind_id = %s AND status = 'pending'", (BIND,))
+            assert cur.fetchone()["count"] == 0
+
+    def test_confirm_non_draft_noop(self, wrc_tables):
+        """正常回复（无 draft 标记）不能被确认/丢弃入口误伤。"""
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _enqueue(cur, 4, "正常回复")
+            conn.commit()
+            cur.execute(
+                "UPDATE wechat_rpa_outbound SET status = 'discarded'"
+                " WHERE outbound_id = 4 AND bind_id = %s AND status = 'pending'"
+                "   AND metadata::jsonb->>'draft' IS NOT NULL", (BIND,))
+            assert cur.rowcount == 0
+            cur.execute("SELECT status FROM wechat_rpa_outbound WHERE outbound_id = 4")
+            assert cur.fetchone()["status"] == 'pending'
