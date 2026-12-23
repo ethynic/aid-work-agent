@@ -47,7 +47,33 @@ def check(key, db):
 
 def load_keys(path):
     keys, seen = [], set()
-    for line in open(path):
+
+    # vendor 补丁 D（读取层兼容）：passive_scan_poc --json-out 输出
+    # {"databases": {db_path: hex}}（嵌套或平铺），keytrap 输出为文本行——两种都接受
+    raw = open(path).read().strip()
+    if raw.startswith("{"):
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict) and isinstance(data.get("databases"), dict):
+                data = data["databases"]
+            if isinstance(data, dict):
+                values = list(data.values())
+            elif isinstance(data, list):
+                values = data
+            else:
+                values = []
+            for v in values:
+                if isinstance(v, str) and len(v) == 64 and v not in seen:
+                    try:
+                        keys.append(bytes.fromhex(v))
+                        seen.add(v)
+                    except ValueError:
+                        pass
+            return keys
+        except json.JSONDecodeError:
+            pass
+
+    for line in raw.splitlines():
         line = line.strip()
         k = None
         if "key=" in line:
