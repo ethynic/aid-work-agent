@@ -1602,6 +1602,15 @@ def _job_filter_defaults(reqs: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return defaults
 
 
+def _inbound_reply_script_view(job_id: str, script: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """职位「主动应答」首条话术 → 对模型暴露的 {title, content, token}（正文原样，正文
+    只读不改）；token 是「职位 + strip 正文」的内容指纹，回复派发前据此核对。未配置返回 None。"""
+    if not script:
+        return None
+    return {"title": script.get("title"), "content": script.get("content"),
+            "token": recruiting_job_service.inbound_reply_script_token(job_id, script)}
+
+
 GREETING_RULES = """## 岗位自动打招呼补充规则
 - 跟进已招呼简历时用 boss_jobs_list(include_followups=true)，有 next_after_resume_id 则用 after_resume_id 继续。逐人 boss_read_chat(followup_resume_id=resume_id) 只读检查，禁止因只读请求发送申请。只有用户明确要求交换且核验 replied=true 后，才调用 boss_send_to(to=候选人姓名,followup_resume_id=resume_id,exchange=phone 或 wechat)，不传正文。两项均要求时按渠道依次调用，已申请或结果未知的渠道不重复，禁用或身份不符跳过。只报告申请状态，不声称已获得联系方式。
 - 以下卡片条件规则适用于本轮所有筛选，替代上文活跃度用页面 filters 的旧规则。职位 filter_defaults.age 和 filter_defaults.activity 均是普通条件，历史 vip_filters 仅为存储位置。用户当轮指令优先，不因这两项询问会员或跳过条件。仅对实际要设置的其他高级条件确认权益。
@@ -1632,7 +1641,9 @@ class BossJobsListTool(LocalToolProxyTool):
         "查询云端「职位管理」里的在招职位（status=active，暂停职位不返回）：每个职位返回 "
         "job_id/job_name/match_threshold/greeting_mode（immediate合格立即、ranked按分数降序、空为未配置，均需当次授权）/job_requirements（普通/VIP完整配置）及filter_defaults"
         "（ordinary/vip是页面筛选的执行默认值；activity 是卡片活跃度多选，在 boss_resume_batch 或 boss_open_detail 传，不走页面 VIP；age是年龄条件，不属于页面VIP筛选、不受会员状态影响，按设备能力在boss_resume_batch或boss_filter传age），"
-        "resume_count/matched_count（该职位简历数与匹配数）。先查boss_filter_options确认当前账号权益与精确选项，"
+        "resume_count/matched_count（该职位简历数与匹配数），以及 inbound_reply_script："
+        "该职位「主动应答」分类排序第一条话术（title/content/token 内容指纹），null 表示未配置"
+        "——牛人主动处理的开局提问卡据此带话术原文问用户。先查boss_filter_options确认当前账号权益与精确选项，"
         "将默认值和聊天覆盖合并，同维度只传一次；salary手填范围只能映射页面档位时须汇报实际范围。"
         "仅实际要设置其他高级条件且身份未知时询问用户，非VIP跳过高级条件并告知。"
         "并附与 jobs 同序的 data.options（key=job_id/label=job_name/description=要求与统计摘要）"
@@ -1674,6 +1685,10 @@ class BossJobsListTool(LocalToolProxyTool):
                 recruiting_job_service.list_jobs, tenant_id,
                 owner_user_id=resolve_owner_user_id(kwargs.get("_trusted_user_id")),
             )
+            # 各职位「主动应答」首条话术（2026-12-24 无人值守调整）：一次查询带全部职位，
+            # 供开局提问卡把话术原文问清；未配置的职位补 None
+            inbound_scripts = await asyncio.to_thread(
+                recruiting_job_service.first_inbound_reply_scripts, tenant_id)
         except Exception as e:  # noqa: BLE001 基础设施异常转用户可读文案，不把 psycopg2 原文抛给 LLM
             logger.opt(exception=True).error(f"后端日志：boss_jobs_list 查询职位库失败: {e}")
             return {"success": False, "code": "FAILED",
@@ -1690,6 +1705,8 @@ class BossJobsListTool(LocalToolProxyTool):
                 "filter_defaults": _job_filter_defaults(job.get("job_requirements")),
                 "resume_count": job.get("resume_count", 0),
                 "matched_count": job.get("matched_count", 0),
+                "inbound_reply_script": _inbound_reply_script_view(
+                    job["id"], inbound_scripts.get(job["id"])),
             }
             for job in jobs
             if job.get("status") == "active"
@@ -2077,7 +2094,9 @@ async def finalize_inbound_scan(kwargs, result):
     CLI 成功：按本租户本用户既有入库（source='boss_inbound' 且 boss_target 四元组全等，
     一条 SQL，不逐条查库）过滤已处理，按页面原顺序截取 limit 条；返回给模型的 data 只含
     { job_name, pending[{ name, time?, unread, candidate_ref }], total, processed, reply_script }，
-    reply_script 是该职位「主动应答」分类排序第一条话术原文（title/content），null=未配置；
+    reply_script 是该职位「主动应答」分类排序第一条话术原文（title/content/token，source=job），
+    未配置且模型传了 reply_script_content（开局提问卡的用户话术，派发前已校验）时为用户话术
+    （title=None、source=user，仅本次有效），两者皆无时为 null；
     boss_target 只用于服务端判定，绝不进模型上下文。
     """
     from .boss_visual_recovery import public_recovery_metadata
@@ -2120,13 +2139,20 @@ async def finalize_inbound_scan(kwargs, result):
     # 智能体据此把话术原文展示给用户并取得明确同意；null = 未配置，本次只筛选入库。
     # token 是「职位 + 正文」的内容指纹（评审修复问题 1）：回复派发前据此核对
     # 用户确认的话术未被编辑/换序（BossInboundReplyTool._dispatch_and_wait）。
+    # source=job/user（2026-12-24 无人值守调整）：职位已配置话术时原样返回并忽略用户
+    # 填写的 reply_script_content；未配置时使用开局提问卡里用户填写的话术（仅本次有效）。
     reply_script = None
     script = await asyncio.to_thread(recruiting_job_service.first_inbound_reply_script,
         kwargs.get("_trusted_tenant_id"), kwargs.get("job_id"))
     if script:
-        reply_script = {"title": script.get("title"), "content": script.get("content"),
+        reply_script = {**_inbound_reply_script_view(kwargs.get("job_id"), script),
+                        "source": "job"}
+    elif kwargs.get("reply_script_content"):
+        content = str(kwargs["reply_script_content"]).strip()
+        reply_script = {"title": None, "content": content,
                         "token": recruiting_job_service.inbound_reply_script_token(
-                            kwargs.get("job_id"), script)}
+                            kwargs.get("job_id"), {"content": content}),
+                        "source": "user"}
     prefix = f"{job_name}：" if job_name else ""
     if untouched:
         message = f"{prefix}待处理 {len(pending)} 人（列表共 {total} 条，已处理 {total - untouched} 条）"
@@ -3021,10 +3047,14 @@ class BossInboundScanTool(BossInboundToolBase):
         "本后台已处理过的牛人自动剔除不重复出现。"
         "job_id 传职位管理里的职位 ID，职位名须与 BOSS 沟通页职位下拉名一致；"
         "limit 为本次最多返回的待处理人数（按最近优先截取）。"
+        "reply_script_content 可选：该职位没有配置「主动应答」话术时传用户在开局提问卡里"
+        "填写的话术正文（1-2000 字，派发前校验，仅本次使用）；职位已配置时不要传。"
         "返回 pending 为空时说明当前没有待处理的牛人主动会话。"
-        "返回里的 reply_script 是该职位「主动应答」分类排序第一条话术原文（title/content），"
-        "为 null 表示该职位没有配置「主动应答」话术，本次只筛选入库、不回复；"
-        "把 reply_script 原文展示给用户并取得明确同意后，才对评分达标者调用 boss_inbound_reply。"
+        "返回里的 reply_script 是本轮确认的话术原文（title/content/token），"
+        "source=job 表示取自职位配置，source=user 表示用户本次填写（title 为 null），"
+        "为 null 表示没有可用话术，本次只筛选入库、不回复；"
+        "把 reply_script 原文展示给用户并取得明确同意后，才对评分达标者调用 boss_inbound_reply"
+        "（script_token 与 script_content 原样取自 reply_script）。"
         "拿到名单后对每人调用 boss_inbound_read 读取简历入库。"
         "扫描过程借用真实鼠标约 10-30 秒（选职位/选标签/列表回顶），期间勿动鼠标"
     )
@@ -3038,12 +3068,39 @@ class BossInboundScanTool(BossInboundToolBase):
             10, ge=1, le=50,
             description="本次最多返回的待处理人数，1-50，省略为 10",
         )
+        reply_script_content: Optional[str] = Field(
+            None, min_length=1, max_length=2000,
+            description="可选：职位未配置「主动应答」话术时，用户在开局提问卡里填写、"
+                        "达标后原样发送的话术正文（1-2000 字，仅本次使用）；职位已配置时不传",
+        )
+
+    def _validate_args(self, args: Dict[str, Any]) -> Optional[str]:
+        error = super()._validate_args(args)
+        if error:
+            return error
+        content = args.get("reply_script_content")
+        if content is None:
+            return None
+        text = str(content).strip()
+        if not text:
+            return "reply_script_content 不能为空白：请填写话术正文，或省略该参数"
+        if "{{" in text:
+            return "reply_script_content 含 {{ 占位符，不支持自动发送；请填写成品话术"
+        if len(text.encode("utf-16-le")) // 2 > _REPLY_SCRIPT_MAX_LENGTH:
+            return f"reply_script_content 超过 {_REPLY_SCRIPT_MAX_LENGTH} 字，不支持自动发送；请缩短"
+        return None
 
     async def execute(self, **kwargs) -> Dict[str, Any]:
         from .lifecycle import current_local_operation
         operation = current_local_operation()
         if operation is not None:
             from .domain_flow import execute_domain
+            # durable 阶段参数不含 reply_script_content（同 limit），派发前在这里校验模型入参
+            args_error = self._validate_args(
+                {key: value for key, value in kwargs.items() if not key.startswith("_")})
+            if args_error:
+                return {"success": False, "code": "INVALID_ARGS", "effect": "none",
+                        "message": f"{args_error}；未派发"}
             return await execute_domain(self, operation, kwargs)
         result = await super().execute(**kwargs)
         return await finalize_inbound_scan(kwargs, result)
@@ -3266,11 +3323,13 @@ class BossInboundReplyTool(BossInboundToolBase):
     """BOSS 牛人主动回复（外部写动作，boss-inbound-greeting 设计 §5.3/§6.4）：对达标的牛人主动
     简历原样发送「主动应答」话术并按渠道申请交换联系方式。
 
-    模型只提供 resume_id 与 exchange（缺省 both）；话术正文由服务端按简历关联职位的
-    「主动应答」分类解析，模型不能改写、不能向未达标简历发送。派发前解析（legacy 与 durable
-    两条流程都经过 _dispatch_and_wait）：能力声明 → 来源与处理记录 → 回复状态（每份至多回复
-    一次；unknown 交给预留判断）→ 达标 → 已关联职位且话术存在（正文为空或含 {{ 占位符拒绝），
-    任一不满足即拒绝且不建 invocation。回复状态的预留/回执写在 boss_followup.py。
+    模型提供 resume_id、exchange（缺省 both）、script_token，以及可选 min_score（本轮分数线）
+    与 script_content（开局确认的话术正文，2026-12-24 无人值守调整）；话术正文由服务端按指纹
+    核对后下发（script_content 缺省时按简历关联职位的「主动应答」分类解析），模型不能改写、
+    不能向未达标简历发送。派发前解析（legacy 与 durable 两条流程都经过 _dispatch_and_wait）：
+    能力声明 → 来源与处理记录 → 回复状态（每份至多回复一次；unknown 交给预留判断）→ 达标
+    → 已关联职位且话术存在（正文为空或含 {{ 占位符拒绝），任一不满足即拒绝且不建 invocation。
+    回复状态的预留/回执写在 boss_followup.py。
     """
 
     name = "boss_inbound_reply"
@@ -3278,13 +3337,17 @@ class BossInboundReplyTool(BossInboundToolBase):
     visual_recovery_policy = "observe_only"
     display_name = "BOSS 牛人主动回复"
     description = (
-        "对评分达标的「牛人主动」简历，在用户本机 BOSS 直聘沟通页按身份四元组唯一定位其会话，"
-        "原样发送该职位「主动应答」分类下的第一条话术（正文由服务端解析，不接受 message 输入），"
-        "随后按微信→电话顺序申请交换联系方式（真实写动作）。仅对来源为牛人主动、评分达标、"
-        "已关联职位且已配置「主动应答」话术的简历可用；每份简历至多回复一次。发送前再次核验"
+        "对达到本轮分数线的「牛人主动」简历，在用户本机 BOSS 直聘沟通页按身份四元组唯一定位其会话，"
+        "原样发送开局确认的话术（正文由服务端按指纹核对后下发，不接受 message 输入），"
+        "随后按微信→电话顺序申请交换联系方式（真实写动作）。仅对来源为牛人主动、"
+        "已关联职位的简历可用；每份简历至多回复一次。发送前再次核验"
         "牛人主动且我方未回复；非牛人主动（not_inbound）或我方已回复（already_replied）时不发送"
-        "任何内容。script_token 原样取自本轮 boss_inbound_scan 返回的 reply_script.token，"
-        "服务端据此核对话术未被改动，不一致时返回 REPLY_SCRIPT_CHANGED（须重新扫描并重新取得同意）。"
+        "任何内容。script_token 与 script_content 都原样取自本轮 boss_inbound_scan 返回的 "
+        "reply_script（title/content/token）：script_token 是内容指纹，script_content 是话术正文"
+        "——两者缺省时按该职位当前「主动应答」首条话术解析（兼容旧流程）。"
+        "min_score 可选：本轮分数线（0-100），传入后按 match_score≥min_score 判达标；"
+        "省略时沿用 match_status=matched 口径。指纹与带回话术不一致时返回 REPLY_SCRIPT_CHANGED"
+        "（该简历不回复，带回的话术与开局确认的不一致）。"
         "任一步结果未知即停止后续步骤（渠道记 unknown/skipped），绝不重复输入或盲发。"
         "借用真实鼠标约 10-30 秒，期间勿动鼠标"
     )
@@ -3298,6 +3361,16 @@ class BossInboundReplyTool(BossInboundToolBase):
         script_token: str = Field(
             ..., pattern=r'^[a-f0-9]{64}$',
             description="原样取自本轮 boss_inbound_scan 返回的 reply_script.token",
+        )
+        script_content: Optional[str] = Field(
+            None, min_length=1, max_length=2000,
+            description="原样取自本轮 boss_inbound_scan 返回的 reply_script.content"
+                        "（开局确认的话术正文，服务端按指纹核对后原样发送）；省略时按该职位当前话术解析",
+        )
+        min_score: Optional[int] = Field(
+            None, ge=0, le=100,
+            description="本轮分数线（0-100）：传入后按 match_score≥min_score 判达标；"
+                        "省略时沿用 match_status=matched 口径",
         )
         exchange: Literal['both', 'wechat', 'phone'] = Field(
             'both',
@@ -3352,27 +3425,50 @@ class BossInboundReplyTool(BossInboundToolBase):
         status = record["boss_followup"]
         if status.get("reply_status") == "sent":
             return _reply_blocked("该简历已回复过（每份简历至多回复一次），未派发")
-        if record["match_status"] != "matched":
+        min_score = args.get("min_score")
+        if min_score is not None:
+            # 2026-12-24 无人值守调整：本轮分数线由开局提问卡确认，按分数判定达标
+            # （match_score 在库里为 INT，空表示未评分），不再看 match_status
+            score = record.get("match_score")
+            if score is None or score < min_score:
+                return _reply_blocked(
+                    f"该简历评分未达到本轮分数线（分数：{score if score is not None else '未评分'}，"
+                    f"分数线：{min_score}），不自动回复；只对达到本轮分数线的牛人主动简历回复")
+        elif record["match_status"] != "matched":
             return _reply_blocked(
                 f"该简历未达标（match_status={record.get('match_status') or '未评分'}），"
                 "不自动回复；只对达标（matched）的牛人主动简历回复")
         job_id = record.get("job_id")
         if not job_id:
             return _reply_blocked("该简历未关联职位，无法定位「主动应答」话术；请先在简历库完成职位关联")
-        script = await asyncio.to_thread(
-            recruiting_job_service.first_inbound_reply_script, tenant_id, str(job_id))
-        if script is None:
-            return _reply_blocked("该职位未配置「主动应答」话术；请先在职位管理里配置后再回复")
-        # 用户确认的话术不可被替换（评审修复问题 1）：派发前按当前首条话术重算指纹，与扫描
-        # 返回给用户确认的 token 比对。失配说明话术被编辑/换序或简历已改绑职位，拒绝本次回复
-        # （只影响这份简历，不建 invocation、不预留、不扣费），由智能体重新扫描、重新展示
-        # 当前话术并重新取得同意。
-        expected_token = recruiting_job_service.inbound_reply_script_token(str(job_id), script)
-        if args.get("script_token") != expected_token:
-            return _reply_blocked(
-                "该职位的『主动应答』话术或简历职位已变化，与用户确认的不一致，未发送；"
-                "请重新执行 boss_inbound_scan，展示当前话术并重新取得同意", REPLY_SCRIPT_CHANGED)
-        content = (script.get("content") or "").strip()
+        script_content = args.get("script_content")
+        if script_content is not None:
+            # 2026-12-24 无人值守调整：话术正文随扫描返回经 script_content 带回（开局确认的
+            # 那份），派发前按「职位 + strip 正文」重算指纹核对，一致即原样下发——不再读取
+            # 职位当前话术，处理途中同事改话术不影响本轮。
+            content = str(script_content).strip()
+            expected_token = recruiting_job_service.inbound_reply_script_token(
+                str(job_id), {"content": content})
+            if args.get("script_token") != expected_token:
+                return _reply_blocked(
+                    "带回的话术与开局确认的不一致（指纹核对失败），未发送；"
+                    "该简历本轮不回复，继续处理其余简历并在结束时如实说明",
+                    REPLY_SCRIPT_CHANGED)
+        else:
+            script = await asyncio.to_thread(
+                recruiting_job_service.first_inbound_reply_script, tenant_id, str(job_id))
+            if script is None:
+                return _reply_blocked("该职位未配置「主动应答」话术；请先在职位管理里配置后再回复")
+            # 用户确认的话术不可被替换（评审修复问题 1）：派发前按当前首条话术重算指纹，与扫描
+            # 返回给用户确认的 token 比对。失配说明话术被编辑/换序或简历已改绑职位，拒绝本次回复
+            # （只影响这份简历，不建 invocation、不预留、不扣费），由智能体重新扫描、重新展示
+            # 当前话术并重新取得同意。
+            expected_token = recruiting_job_service.inbound_reply_script_token(str(job_id), script)
+            if args.get("script_token") != expected_token:
+                return _reply_blocked(
+                    "该职位的『主动应答』话术或简历职位已变化，与用户确认的不一致，未发送；"
+                    "请重新执行 boss_inbound_scan，展示当前话术并重新取得同意", REPLY_SCRIPT_CHANGED)
+            content = (script.get("content") or "").strip()
         if not content or "{{" in content:
             return _reply_blocked(
                 "「主动应答」话术正文为空或含 {{ 占位符，不支持自动发送；"

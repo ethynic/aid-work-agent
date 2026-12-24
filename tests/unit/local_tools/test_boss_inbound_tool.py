@@ -282,7 +282,8 @@ class TestScanPostprocessing:
                          "candidate_ref": "boss-inbound-v1:1730000000000:王五"}],
             "total": 3,
             "processed": 1,
-            "reply_script": {**script, "token": inbound_reply_script_token(JOB_ID, script)},
+            "reply_script": {**script, "source": "job",
+                             "token": inbound_reply_script_token(JOB_ID, script)},
         }
         lookup.assert_called_once_with("tenant_inbound", JOB_ID)
         serialized = json.dumps(result, ensure_ascii=False)
@@ -341,6 +342,131 @@ class TestScanPostprocessing:
         assert result["success"] is False and result["code"] == "RESUME_PAYLOAD_INVALID"
         assert "reply_script" not in (result.get("data") or {})
         lookup.assert_not_called()
+
+
+# ============== reply_script_content（2026-12-24 无人值守调整） ==============
+
+
+class TestReplyScriptContent:
+    """用户在开局提问卡填写的话术随 scan 传入（reply_script_content）：仅派发前校验、
+    结果后处理时使用；职位已配置话术时忽略，未配置且未传时仍为 null。"""
+
+    def test_input_model_optional_with_bounds(self):
+        assert BossInboundScanTool.InputModel(job_id=JOB_ID).reply_script_content is None
+        assert BossInboundScanTool.InputModel(
+            job_id=JOB_ID, reply_script_content=" 您好 ").reply_script_content == " 您好 "
+        with pytest.raises(ValidationError):
+            BossInboundScanTool.InputModel(job_id=JOB_ID, reply_script_content="")
+        with pytest.raises(ValidationError):
+            BossInboundScanTool.InputModel(job_id=JOB_ID, reply_script_content="长" * 2001)
+
+    def test_validate_args_rejects_blank_placeholder_and_overlong_utf16(self):
+        """派发前校验：空白 / {{ 占位符 / 超 2000 UTF-16 码元拒绝；2000 字与缺省通过"""
+        tool = BossInboundScanTool()
+        assert tool._validate_args({"job_id": JOB_ID}) is None
+        assert tool._validate_args({"job_id": JOB_ID, "reply_script_content": None}) is None
+        assert tool._validate_args({"job_id": JOB_ID, "reply_script_content": "  "}) is not None
+        assert tool._validate_args(
+            {"job_id": JOB_ID, "reply_script_content": "你好{{name}}"}) is not None
+        # 码元口径（与 _REPLY_SCRIPT_MAX_LENGTH 一致）：1900 汉字 + 60 emoji =
+        # 1960 码点（码点计数不超限）但 2020 码元（超限）——必须拒绝
+        mixed = "长" * 1900 + "😀" * 60
+        assert tool._validate_args({"job_id": JOB_ID, "reply_script_content": mixed}) is not None
+        assert tool._validate_args(
+            {"job_id": JOB_ID, "reply_script_content": "长" * 2000}) is None
+
+    def test_description_mentions_reply_script_content(self):
+        assert "reply_script_content" in BossInboundScanTool.description
+
+    async def test_phase_args_exclude_reply_script_content(self):
+        """reply_script_content 与 limit 同口径：不进 durable 阶段参数（resolve_phase_arguments 不变）"""
+        with patch("src.services.recruiting_resume_service._lookup_job_id",
+                   return_value=("uuid", "虚构职位")):
+            phase, failure = await BossInboundScanTool().derive_phase_arguments(
+                _kwargs(job_id=JOB_ID, reply_script_content="您好，方便聊聊吗"))
+        assert failure is None
+        assert {k: v for k, v in phase.items() if not k.startswith("_")} == {"job_name": "虚构职位"}
+
+    async def test_unconfigured_job_with_user_script_returns_source_user(self):
+        """职位未配置话术且传了 reply_script_content：reply_script 为用户话术
+        （title=None、正文去首尾空白、token=职位+正文的指纹、source=user）"""
+        from src.services.recruiting_job_service import inbound_reply_script_token
+        fake = _cli_success(_scan_payload([_item("刘草威")]))
+        lookup = MagicMock(return_value=None)
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)), \
+             patch("src.local_tools.boss_followup.filter_processed_targets", return_value=[]), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_script", lookup):
+            result = await BossInboundScanTool().execute(
+                **_kwargs(job_id=JOB_ID, reply_script_content=" 您好，方便聊聊吗 "))
+        assert result["success"] is True
+        assert result["data"]["reply_script"] == {
+            "title": None, "content": "您好，方便聊聊吗",
+            "token": inbound_reply_script_token(JOB_ID, {"content": "您好，方便聊聊吗"}),
+            "source": "user"}
+
+    async def test_configured_job_ignores_user_script_and_marks_source_job(self):
+        """职位已配置话术：忽略 reply_script_content，reply_script 照旧并标 source=job"""
+        from src.services.recruiting_job_service import inbound_reply_script_token
+        script = {"title": "主动开场", "content": "您好"}
+        fake = _cli_success(_scan_payload([_item("刘草威")]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)), \
+             patch("src.local_tools.boss_followup.filter_processed_targets", return_value=[]), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_script",
+                   MagicMock(return_value=script)):
+            result = await BossInboundScanTool().execute(
+                **_kwargs(job_id=JOB_ID, reply_script_content="用户自己写的话术"))
+        assert result["data"]["reply_script"] == {
+            "title": "主动开场", "content": "您好", "source": "job",
+            "token": inbound_reply_script_token(JOB_ID, script)}
+
+    async def test_unconfigured_without_user_script_keeps_null(self):
+        """未配置且未传 → reply_script 仍为 null"""
+        fake = _cli_success(_scan_payload([_item("刘草威")]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)), \
+             patch("src.local_tools.boss_followup.filter_processed_targets", return_value=[]), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_script",
+                   MagicMock(return_value=None)):
+            result = await BossInboundScanTool().execute(**_kwargs(job_id=JOB_ID))
+        assert result["data"]["reply_script"] is None
+
+    async def test_durable_branch_rejects_invalid_script_content_before_dispatch(self):
+        """durable：reply_script_content 校验不通过不派发（execute_domain 不进入）"""
+        from src.local_tools import domain_flow
+        operation = object()
+        with patch("src.local_tools.lifecycle.current_local_operation",
+                   return_value=operation), \
+             patch.object(domain_flow, "execute_domain", new=AsyncMock()) as execute_domain:
+            for bad in ("  ", "你好{{name}}", "长" * 1900 + "😀" * 60):
+                result = await BossInboundScanTool().execute(
+                    **_kwargs(job_id=JOB_ID, reply_script_content=bad))
+                assert result["success"] is False and result["code"] == "INVALID_ARGS", bad
+                assert "未派发" in result["message"]
+        execute_domain.assert_not_awaited()
+
+    async def test_durable_branch_passes_valid_script_content_to_domain(self):
+        """durable：校验通过后照常进入 execute_domain（阶段推导与后处理不变）"""
+        from src.local_tools import domain_flow
+        operation = object()
+        kwargs = _kwargs(job_id=JOB_ID, reply_script_content="您好，方便聊聊吗")
+        with patch("src.local_tools.lifecycle.current_local_operation",
+                   return_value=operation), \
+             patch.object(domain_flow, "execute_domain",
+                          new=AsyncMock(return_value={"success": True})) as execute_domain:
+            result = await BossInboundScanTool().execute(**kwargs)
+        assert result == {"success": True}
+        execute_domain.assert_awaited_once()
 
 
 # ============== boss_inbound_read skipped 处理 ==============

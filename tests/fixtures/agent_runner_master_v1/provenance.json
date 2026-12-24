@@ -1,6 +1,6 @@
 {
-  "commit": "6867faed36f9710d1c558362631df81d2680d687",
-  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at 6867faed36f9710d1c558362631df81d2680d687)",
+  "commit": "15b5f1bf54dc6b3d01f119f8a88be1c4233a713d",
+  "purpose": "Frozen real master inputs for cross-server-upgrade recovery, no client IO (runtime_manifest.py frozen at 10b57975 for the legacy hash algorithm; SUBAGENT.md re-frozen at 15b5f1bf54dc6b3d01f119f8a88be1c4233a713d)",
   "files": {
     "runtime_manifest.py": {
       "source": "src/services/agent_runner/runtime_manifest.py",
@@ -8,8 +8,8 @@
     },
     "recruiting-operator/SUBAGENT.md": {
       "source": "subagents/recruiting-operator/SUBAGENT.md",
-      "sha256": "3b35e5ad4f0c9c34111ac41f6942f0ab70bae90a1a5f2dcdcda881636e6013bc"
+      "sha256": "ccfd0b66e6c3cdb9e6d9fbc7c7b93131afd132cf78f27ea1fc5d9ac9ad298b17"
     }
   },
-  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix), 2026-12-18 for the inbound-greeting work (plan-boss-inbound-greeting.md Phase 4), and 2026-12-19 for the review fixes: recruiting-operator gains boss_inbound_scan/read/reply and the inbound-greeting workflow, which takes the auto-reply script from boss_inbound_scan's reply_script and calls boss_inbound_reply only after the user explicitly approves job + verbatim script + send-and-exchange; the 2026-12-19 refresh adds passing reply_script.token through as script_token and re-running boss_inbound_scan + re-consent on REPLY_SCRIPT_CHANGED. runtime_manifest.py frozen bytes unchanged."
+  "note": "SUBAGENT.md refreshed 2026-12-09 (BOSS age routing fix), 2026-12-18 for the inbound-greeting work (plan-boss-inbound-greeting.md Phase 4), and 2026-12-19 for the review fixes: recruiting-operator gains boss_inbound_scan/read/reply and the inbound-greeting workflow, which takes the auto-reply script from boss_inbound_scan's reply_script and calls boss_inbound_reply only after the user explicitly approves job + verbatim script + send-and-exchange; the 2026-12-19 refresh adds passing reply_script.token through as script_token and re-running boss_inbound_scan + re-consent on REPLY_SCRIPT_CHANGED. runtime_manifest.py frozen bytes unchanged. 2026-12-24: inbound flow reworked to ask everything in one upfront ask_user card (job / threshold / script / post-threshold action / limit) and then run unattended — reply uses min_score for the round's threshold and brings the script shown in that card back via script_content (fingerprint-checked; later job-script edits do not affect the round), unknown channel results get a readonly recheck with a stop after 2 unresolved candidates."
 }

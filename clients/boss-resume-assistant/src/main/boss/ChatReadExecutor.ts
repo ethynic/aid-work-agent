@@ -99,6 +99,42 @@ export function isTimeRowText(text: string): boolean {
   return /^(?:\d{2}-\d{2}|\d{1,2}月\d{1,2}日|今天|昨天)?(?: ?\d{1,2}:\d{2})?$/.test(t)
 }
 
+/**
+ * 交换申请系统提示的关键词识别（2026-12-24 真机：电话成功提示「请求交换联系方式已发送」、
+ * 微信「请求交换微信已发送」都在 item-system 行，旧逐字白名单认不出电话文案，被误报为
+ * 「结果未知」打断流程）。页面文案以后还可能变，识别以结构（system 行）为准、关键词为辅，
+ * 导出供测试与 followup 点击后判定共用。
+ */
+/** 渠道词：提到「手机/电话/联系方式」算电话，「微信」算微信（一句话可同时属于两个渠道） */
+const CHANNEL_WORDS: Record<'phone' | 'wechat', readonly string[]> = {
+  phone: ['手机', '电话', '联系方式'],
+  wechat: ['微信'],
+}
+/** 已发出词：成功回执的说法（「已向对方发起/发送」是 2026-12-15 白名单既有句式，缺「已发起」连写） */
+const SENT_WORDS = ['已发送', '已提交', '已申请', '已发起', '已交换', '成功',
+  '已向对方发起', '已向对方发送'] as const
+/** 未发出词：失败/限流的说法；「未成功」等否定说法含「成功」子串，必须先于已发出词判定 */
+const NOT_SENT_WORDS = ['失败', '频繁', '稍后再试', '稍后重试', '上限', '限制', '无法', '不支持', '未成功'] as const
+
+/** 这条系统提示提到哪些渠道的交换/联系方式申请（含「交换」或「申请」且提到渠道词） */
+export function exchangeChannelsOf(text: string): Array<'phone' | 'wechat'> {
+  if (!text.includes('交换') && !text.includes('申请')) return []
+  return (['phone', 'wechat'] as const).filter(channel =>
+    CHANNEL_WORDS[channel].some(word => text.includes(word)))
+}
+
+/** 关键词分类：refused=含未发出词（优先判定——「未成功」含「成功」子串，含否定说法不能落到已发出词）；
+ *  sent=含已发出词且不含未发出词；null=两类词都不匹配 */
+export function exchangeNoticeKind(text: string): 'sent' | 'refused' | null {
+  if (NOT_SENT_WORDS.some(word => text.includes(word))) return 'refused'
+  return SENT_WORDS.some(word => text.includes(word)) ? 'sent' : null
+}
+
+/** 该渠道的已发出交换回执（count 判定：会话里已有该渠道回执就不再点） */
+export function isChannelSentReceipt(text: string, channel: 'phone' | 'wechat'): boolean {
+  return exchangeChannelsOf(text).includes(channel) && exchangeNoticeKind(text) === 'sent'
+}
+
 export interface TextNode {
   nodeIndex: number
   text: string
@@ -551,15 +587,14 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
   if (replied && ((!knownReply && !friends.length) || !friends.every(n=>sameAvatar(n,false)))) {
     throw new ChatReadError('对方消息与原候选人身份不一致')
   }
-  const count = (channel: '电话' | '微信') => messages.filter(m=>m.sender === 'system' && [
-    '已发送换'+channel+'申请','已发送交换'+channel+'申请','你已向对方发起交换'+channel+'请求',
-    '已向对方发送交换'+channel+'请求','已交换'+channel,'请求交换'+channel+'已发送',
-    ...(channel === '电话' ? ['请求交换手机已发送','请求交换手机号已发送','请求交换手机号码已发送'] : []),
-  ].includes(m.text)).length
-  const counts = { phone:count('电话'), wechat:count('微信') }
+  const count = (channel: 'phone' | 'wechat') =>
+    messages.filter(m=>m.sender === 'system' && isChannelSentReceipt(m.text,channel)).length
+  const counts = { phone:count('phone'), wechat:count('wechat') }
   const confirmed = (['phone','wechat'] as const).filter(key=>counts[key]>0)
   const confirmations = exchange ? counts[exchange] : 0
-  const observation = { replied, confirmations, confirmed }
+  // 系统提示原文留在本机（点击后的新增提示判定用）；返回服务端的数据绝不带消息文字/头像/联系方式
+  const systemNotices = messages.filter(m=>m.sender === 'system').map(m=>m.text)
+  const observation = { replied, confirmations, confirmed, systemNotices }
   if (!exchange || !replied || confirmations) return observation
   const groups = nodes('operate-exchange-left')
   if (groups.length !== 1) return observation
@@ -578,10 +613,9 @@ export function inspectGreeting(snapshot: DomSnapshot, target: Omit<GreetingTarg
   const questions = nodes('text',prompt)
   if (questions.length !== 1 || ctx.parents?.get(questions[0]!) !== prompt) return observation
   const question = text(questions[0]!)
-  // 真机（2026-12-22）：电话浮层文案是「确定与对方交换手机吗？」，文案嵌在 span.text 下的
-  // span.phone-tip（text 取子树文本，层级不影响）。其余写法是 2026-12-15 未核对的推测，保留。
-  const labels = exchange === 'phone' ? ['手机','电话','手机号','手机号码'] : ['微信']
-  if (!labels.some(label=>question === '确定与对方交换'+label+'吗？')) return observation
+  // 题干按关键词识别（2026-12-24）：电话「确定与对方交换手机吗？」嵌在 span.phone-tip（text 取
+  // 子树文本，层级不影响），真机还见到「联系方式」写法；文案可能再变，含「交换」+本渠道词即认。
+  if (!question.includes('交换') || !CHANNEL_WORDS[exchange].some(word=>question.includes(word))) return observation
   const boxes = nodes('btn-box',prompt)
   const primary = nodes('boss-btn-primary',prompt)
   if (boxes.length !== 1 || primary.length !== 1 || ctx.parents?.get(boxes[0]!) !== prompt

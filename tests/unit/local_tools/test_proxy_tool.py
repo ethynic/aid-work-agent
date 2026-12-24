@@ -126,20 +126,24 @@ class TestBossJobsListCloudMode:
         )
         with patch("src.local_tools.proxy_tool.recruiting_job_service.list_jobs",
                    return_value=jobs) as mock_list, \
+             patch("src.services.recruiting_job_service.first_inbound_reply_scripts",
+                   return_value={}) as mock_scripts, \
              patch("src.local_tools.proxy_tool.resolve_owner_user_id", return_value=None), \
              patch(f"{REPO}.list_devices") as mock_devices, \
              patch(f"{REPO}.create_invocation") as mock_create:
             result = await BossJobsListTool().execute(**_kwargs())
         assert result["success"] is True
         mock_list.assert_called_once_with(TENANT, owner_user_id=None)
+        mock_scripts.assert_called_once_with(TENANT)
         mock_devices.assert_not_called()
         mock_create.assert_not_called()
-        # paused 过滤：只返回 active
+        # paused 过滤：只返回 active；未配置「主动应答」话术 → inbound_reply_script 为 null
         assert result["data"]["jobs"] == [
             {"job_id": "job-1", "job_name": "PHP开发工程师（Laravel）", "status": "active",
              "match_threshold": 70, "job_requirements": {"experience": "3-5年"},
              "filter_defaults": {"ordinary": {"filters": [{"label": "经验要求", "options": ["3-5年"]}]}, "vip": {}},
-             "resume_count": 3, "matched_count": 1},
+             "resume_count": 3, "matched_count": 1,
+             "inbound_reply_script": None},
         ]
         assert "PHP开发工程师（Laravel）" in result["message"]
 
@@ -151,11 +155,42 @@ class TestBossJobsListCloudMode:
                         "match_threshold": 75, "job_requirements": None,
                         "resume_count": 0, "matched_count": 0},
                    )), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_scripts",
+                   return_value={}), \
              patch("src.local_tools.proxy_tool.resolve_owner_user_id", return_value=None):
             result = await BossJobsListTool().execute(**_kwargs())
         assert result["success"] is True
         assert result["data"]["jobs"] == []
         assert "职位管理" in result["message"]
+
+    async def test_active_jobs_carry_inbound_reply_script_with_token(self):
+        """2026-12-24 无人值守调整：每个在招职位附 inbound_reply_script
+        （「主动应答」首条话术 title/content/token），供开局提问卡一次问清"""
+        import uuid as uuid_module
+
+        from src.services.recruiting_job_service import inbound_reply_script_token
+        job_id = str(uuid_module.uuid4())
+        script = {"job_id": job_id, "title": "主动开场", "content": "您好，方便聊聊吗"}
+        jobs = self._jobs(
+            {"id": job_id, "job_name": "PHP开发工程师（Laravel）", "status": "active",
+             "match_threshold": 70, "job_requirements": None,
+             "resume_count": 0, "matched_count": 0},
+        )
+        with patch("src.local_tools.proxy_tool.recruiting_job_service.list_jobs",
+                   return_value=jobs), \
+             patch("src.services.recruiting_job_service.first_inbound_reply_scripts",
+                   return_value={job_id: script}), \
+             patch("src.local_tools.proxy_tool.resolve_owner_user_id", return_value=None):
+            result = await BossJobsListTool().execute(**_kwargs())
+        assert result["success"] is True
+        item = result["data"]["jobs"][0]
+        assert item["inbound_reply_script"] == {
+            "title": "主动开场", "content": "您好，方便聊聊吗",
+            "token": inbound_reply_script_token(job_id, script),
+        }
+
+    def test_description_mentions_inbound_reply_script(self):
+        assert "inbound_reply_script" in BossJobsListTool.description
 
     async def test_infra_error_returns_failed(self):
         """职位库查询异常 → FAILED 用户可读文案，不抛 psycopg2 原文"""

@@ -23,15 +23,16 @@
 
 ## 3. 用户流程
 
-1. 用户点提示按钮，或直接说「帮我筛选主动打招呼的牛人」。
-2. 智能体确认职位。租户有多个职位时必须让用户选定，不能默认取第一个。
-3. `boss_inbound_scan`：在沟通页选好职位和「牛人发起」，返回待处理名单，以及该职位「主动应答」话术原文。后台已有处理记录的会话不出现在名单里。
-4. 智能体把话术原文展示给用户，说明「达标即原样发送，并申请交换微信、电话」，取得用户的明确同意。职位没有配置「主动应答」话术，或用户没有明确同意时，只筛选入库、不回复，也不替用户默认同意。
-5. 对名单逐人调用 `boss_inbound_read`：打开会话，核验确属牛人主动且我方未回复，再读在线简历，识别、评分、入库，来源记为「牛人主动」。我方已回复过的直接跳过，不读简历、不扣费。
-6. 评分达标的调用 `boss_inbound_reply`：原样发送「主动应答」话术，然后申请交换微信、申请交换电话。每份简历至多回复一次。
-7. 智能体汇总：入库 N 份、达标 M 份、已回复 K 人、跳过及失败原因。
+2026-12-24 起改为「开局一次问清、之后全自动」（见 §11）：处理开始前用一张 `ask_user` 提问卡把所有决定一次问完（职位、达标分数线、话术、达标后怎么处理、本次最多处理几人），作答后不再提问，跑到汇总为止；用户点「忽略」或某题未答时只筛选入库、不回复。下面的步骤按提问完成后的一次运行描述：
 
-扫描与读取入库不需要第 4 步的同意。回复的同意在一次运行内确认一次，其后达标者自动回复，不逐人再问。话术原文取自扫描结果，智能体没有其他途径读到它。
+1. 用户点提示按钮，或直接说「帮我筛选主动打招呼的牛人」。
+2. 智能体先 `boss_jobs_list` 查职位库（各职位 `match_threshold` 与 `inbound_reply_script`），再发提问卡；租户有多个职位时由用户选定，只有一个在招职位时直接使用并在卡片说明里写出职位名。
+3. `boss_inbound_scan`：在沟通页选好职位和「牛人发起」，返回待处理名单，以及本轮确认的话术原文 `reply_script`（职位配置的为 `source: job`；职位未配置且用户在提问卡填写了话术时为用户话术，`source: user`）。后台已有处理记录的会话不出现在名单里。
+4. 对名单逐人调用 `boss_inbound_read`：打开会话，核验确属牛人主动且我方未回复，再读在线简历，识别、评分、入库，来源记为「牛人主动」。我方已回复过的直接跳过，不读简历、不扣费。
+5. `match_score` 达到本轮分数线的简历调用 `boss_inbound_reply`：原样发送开局确认的话术（`script_token`/`script_content` 原样取自提问卡里展示的那份话术，服务端按指纹核对），然后按提问卡选择的渠道申请交换微信、电话。每份简历至多回复一次。未达到分数线的只入库。
+6. 智能体汇总：入库 N 份、达标 M 份、已回复 K 人、微信与电话各自的申请结果、需要人工核对的清单。
+
+开局提问卡展示的话术取自 `boss_jobs_list` 返回的 `inbound_reply_script`，扫描返回同一份（用户在第 3 题填写的话术则由扫描签发指纹，即 `reply_script`，`source: user`）；回复带回的是提问卡里展示的那一份，处理途中同事修改职位话术不影响本轮（§6.4）。
 
 ## 4. 页面事实与操作约束
 
@@ -55,7 +56,7 @@
 
 ### 5.1 boss_inbound_scan（只读，借用真实鼠标）
 
-入参：`job_name`（职位名）。`limit` 是服务端工具的入参，CLI 不截断。
+入参：`job_name`（职位名）。`limit` 与 `reply_script_content`（职位未配置话术时用户在提问卡填写的话术，仅本次使用）是服务端工具的入参，CLI 不截断，也不进 durable 阶段参数；`reply_script_content` 在派发前校验（去首尾空白后非空、不含 `{{`、按 UTF-16 码元计不超过 2000，与 `boss_inbound_reply` 的话术长度上限同口径），不通过不派发。
 
 步骤：
 
@@ -89,7 +90,7 @@
 
 ### 5.3 boss_inbound_reply（写，external_effect）
 
-入参由服务端组装，模型不直接提供正文：`followup: { resume_id, name, job, account, avatar }`、`message`（话术原文）、`exchange`（`both`、`wechat`、`phone`，默认 `both`）。另有 `dry_run`（默认 `false`，服务端不下发，只在 CLI 联调时使用）。
+入参由服务端组装，模型不直接提供正文：`followup: { resume_id, name, job, account, avatar }`、`message`（话术原文）、`exchange`（`both`、`wechat`、`phone`，默认 `both`）。另有 `dry_run`（默认 `false`，服务端不下发，只在 CLI 联调时使用）。`message` 取开局确认的话术：2026-12-24 起优先用模型经 `script_content` 带回的正文（服务端按指纹核对，§6.1），带回时即使职位话术已被修改也按带回正文发送。
 
 定位靠身份四元组，不用 `candidate_ref`：引用 30 分钟就过期，回复可能发生在读取之后很久。
 
@@ -117,9 +118,9 @@
 
 | 工具 | 模型入参 | 说明 |
 |---|---|---|
-| `boss_inbound_scan` | `job_id`、`limit`（1–50，默认 10） | 校验职位属于本租户，取职位名下发 CLI。结果里去掉 `boss_target`，只给模型 `pending[]: { name, time?, unread?, candidate_ref }`、`processed` 数量，以及 `reply_script`：该职位「主动应答」分类按加载顺序第一条的标题、正文与 `token`（`sha256(规范 job_id + '\n' + strip 正文)`，用户确认的是「这个职位 + 这段正文」），没有配置时为 `null` |
+| `boss_inbound_scan` | `job_id`、`limit`（1–50，默认 10）、`reply_script_content`（可选，1–2000 字） | 校验职位属于本租户，取职位名下发 CLI。结果里去掉 `boss_target`，只给模型 `pending[]: { name, time?, unread?, candidate_ref }`、`processed` 数量，以及 `reply_script`：该职位「主动应答」分类按加载顺序第一条的标题、正文与 `token`（`sha256(规范 job_id + '\n' + strip 正文)`，用户确认的是「这个职位 + 这段正文」），并标 `source: job`；职位未配置且模型传了 `reply_script_content` 时为用户话术（`title` 为 `null`、`source: user`，token 按同一口径、仅本次有效），两者皆无时为 `null`。`reply_script_content` 只在派发前校验、结果后处理时使用，不进 CLI 参数与 durable 阶段参数（与 `limit` 同做法） |
 | `boss_inbound_read` | `job_id`、`name`、`candidate_ref` | 下发 CLI。成功且带简历图时走 6.3；`skipped` 时返回 `INBOUND_SKIPPED` 与原因 |
-| `boss_inbound_reply` | `resume_id`、`script_token`、`exchange`（默认 `both`） | `script_token` 原样取自本轮 `boss_inbound_scan` 返回的 `reply_script.token`，只在派发前比对，不进 CLI 入参；服务端按 6.4 解析身份与话术后下发，模型不接触正文 |
+| `boss_inbound_reply` | `resume_id`、`script_token`、`exchange`（默认 `both`）、`min_score`（可选，0–100）、`script_content`（可选，1–2000 字） | `script_token` 与 `script_content` 都原样取自开局提问卡里向用户展示的那份话术（职位配置的话术是 `boss_jobs_list` 返回的该职位 `inbound_reply_script`，用户填写的话术是本轮 `boss_inbound_scan` 返回的 `reply_script`；token 是指纹，content 是开局确认的正文），只在派发前消费，不进 CLI 入参；`script_content` 传入时服务端按「简历关联职位 + strip 正文」重算指纹核对，一致即按带回正文下发（不再读取职位当前话术），不一致返回 `REPLY_SCRIPT_CHANGED`；`min_score` 传入时按 `match_score ≥ min_score` 判达标（库里为 INT，空为未评分），省略时沿用 `match_status = matched` 口径。服务端按 6.4 解析身份与话术后下发，模型不能改写正文 |
 
 `job_id` 对应的职位名必须与沟通页职位下拉里的职位名一致。这是现有筛选简历链路的同一约定：职位库的职位名与 BOSS 职位名相同。不一致时扫描会报找不到职位并列出可选项。
 
@@ -145,8 +146,8 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 派发前（`_dispatch_and_wait`，与招呼跟进的解析块并列）：
 
 1. 取简历行，要求 `source = 'boss_inbound'`、`boss_followup` 含 `inbound_at`、`boss_target` 四元组完整。否则拒绝。同时要求原会话职位与简历当前职位一致（`boss_target->>'job' = job_name`；评审修复 2026-12-19：改绑过职位的简历旧达标结果、新职位话术、旧会话三者错位，拒绝自动回复并提示核对简历），预留的加锁查询按同一条件收紧，解析通过后、入队前被改绑同样拦下。
-2. 要求评分状态为达标。否则拒绝，提示未达标不回复。
-3. 要求简历已关联职位，且该职位话术库「主动应答」分类下按既有加载顺序（`sort_order`、`created_at`）的第一条存在。没有则拒绝，提示先去职位管理配置。正文为空或含 `{{` 也拒绝，主动应答不支持占位符。派发前把当前首条话术按 §6.1 的口径重算 `token` 与模型入参 `script_token` 比对（评审修复 2026-12-19）：失配返回 `REPLY_SCRIPT_CHANGED`，说明扫描展示与回复派发之间话术被编辑/换序（或简历改绑职位），与用户确认的不一致，不发送、不建 invocation，由智能体重新扫描、重新展示当前话术并重新取得同意，只暂停这一份简历的回复。
+2. 要求达标。2026-12-24 起模型传 `min_score`（本轮分数线，由开局提问卡确认）时按 `match_score ≥ min_score` 判定，分数为空或低于分数线拒绝，拒绝文案带实际分数与本轮分数线；未传 `min_score` 时沿用评分状态 `matched` 口径（兼容旧指引与进行中的任务）。
+3. 要求简历已关联职位，且话术可用。2026-12-24 起模型传 `script_content`（开局确认的话术正文）时，服务端按「简历关联职位 + strip 正文」重算 `token` 与 `script_token` 比对，一致即按带回正文原样下发，不再读取职位当前话术——处理途中同事编辑或换序职位话术不影响本轮；失配返回 `REPLY_SCRIPT_CHANGED`（含义随之变化：带回的话术与开局确认的不一致，该简历本轮不回复、不建 invocation，智能体继续处理其余人并在结束时说明，不再要求重新扫描）。未传 `script_content` 时走既有路径：要求职位话术库「主动应答」分类下按既有加载顺序（`sort_order`、`created_at`）的第一条存在，没有则拒绝提示先去职位管理配置；正文为空或含 `{{` 拒绝（主动应答不支持占位符）；派发前把当前首条话术按 §6.1 口径重算 `token` 与 `script_token` 比对（评审修复 2026-12-19），失配返回 `REPLY_SCRIPT_CHANGED`，由智能体重新扫描、重新展示当前话术并重新取得同意，只暂停这一份简历的回复。带回正文同样拒绝空正文、`{{` 与超过 2000 UTF-16 码元。
 4. 回复状态检查见下。通过后组装 CLI 入参，清单未声明 `boss_inbound_reply` 的设备不派发，提示升级 BOSS 插件。调用绑定设备已验签插件的清单摘要，做法与招呼跟进的交换申请相同。
 
 预留与回执写在 `boss_followup.py`，与 `_BOUND` 并列一个 `_INBOUND` 条件（`source = 'boss_inbound'` 且含 `inbound_at`）：
@@ -155,7 +156,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 回执（`write_result` 事务内）：消息 `sent` 时写 `reply_status = 'sent'`、`reply_at`，并写一条出站沟通记录，内容为话术原文。调用失败但 `confirmed_items` 含已确认的发送事实（消息发出后、后续步骤失败）时同样按 `sent` 记录，做法与招呼跟进读 `confirmed_items` 一致。终态回执 `effect = none` 时写 `not_sent`，允许之后重试：这包括 CLI 核验不过，也包括设备领取后在输入前失败。其余保持 `unknown`。
 - 渠道：回执明确给出的状态直接落库，`requested`、`disabled`、`not_sent` 各写各的；`skipped`（本次没轮到）写 `not_sent`；`unknown` 或未给出时保持预留时的 `unknown`。渠道状态是单次回执里的事实，不看整体 `effect`：消息发出后某渠道禁用时整体是 `applied`，该渠道仍是 `disabled`。
 
-`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时据此比对意图（经 `intent_matches`：`script_token` 只是服务端派发前校验入参，不进 CLI 入参与已绑定调用的保存参数，也不参与投影，恢复比对前剔除，评审修复 2026-12-19）。话术在下发时解析并固化进已绑定的调用，之后修改话术不影响进行中的这次调用，恢复时也不会重新解析。
+`original_intent` 把保存的 CLI 入参投影回模型入参 `{ resume_id, exchange }`，恢复时据此比对意图（经 `intent_matches`：`script_token`、`min_score`、`script_content` 只是服务端派发前消费的入参，不进 CLI 入参与已绑定调用的保存参数，也不参与投影，恢复比对前剔除——含显式 `None`，`normalize_provided_parameters` 会把显式传入的可选字段连 `None` 一起带上；评审修复 2026-12-19，2026-12-24 扩到新入参）。话术在下发时解析并固化进已绑定的调用，之后修改话术不影响进行中的这次调用，恢复时也不会重新解析。
 
 `boss_inbound` 的简历不进入招呼跟进与轮询：`_BOUND`、`boss_poll` 都限定 `source = 'boss'` 且有已确认的招呼记录。
 
@@ -183,7 +184,7 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 简历读取失败或姓名门不过：不入库、不扣费。因为没有产生记录，下次扫描仍在名单内。
 - 牛人未开放在线简历：返回 `no_online_resume`，不入库。
 - 模型不能改写话术，也不能向未达标的简历发送。
-- 「用户已对话术明确同意」只存在于对话里，服务端拿不到这个事实，靠智能体指引约束。服务端兜底的是范围：即使智能体没等同意就调用，发出去的也只是该职位话术库里的原文，对象只限于达标的牛人主动简历，每份至多一次。
+- 「用户已对话术明确同意」只存在于对话里，服务端拿不到这个事实，靠智能体指引约束（2026-12-24 起由开局提问卡一次确认）。服务端兜底的是范围：即使智能体没等同意就调用，发出去的也只是扫描返回并经指纹核对的原文（职位配置话术，或用户自己在提问卡填写的话术），不是模型现编的内容；对象只限于达标的牛人主动简历，每份至多一次。
 - 「我方已回复」只认带文字的我方消息。只发过图片或卡片的会话会被当作未回复，回复前会再核验一次，核验不过不发送。
 - 所有点击都是真实鼠标，执行期间用户不能动鼠标，沿用既有规则。用户也不能按住 Ctrl：真实滚轮遇到 Ctrl 会改变页面缩放，输入守卫随即拒绝后续输入并报 `UI_CHANGED`（无副作用，浮层照常关闭），重新调用即可。缩放变化后拼接图宽度跟着变（100% 时 1460，90% 时 1314），不需要特殊处理。
 - 不点击右上角账号区，定位时按类名排除 `top-profile-logout`。
@@ -205,3 +206,16 @@ legacy 路径（`_execute_legacy`）与 durable 路径（`execute_domain` → `r
 - 恢复契约测试逐工具校验：CLI 工具定义的入参形状能接受各自的调用参数，且不丢键、不改值。
 - 前端：来源标签、话术分类、提示按钮的组件测试与构建。
 - 真机：只读部分（扫描、读取）在用户已登录的 BOSS 页面验证；写动作部分单独取得授权后验证。
+
+## 11. 2026-12-24 无人值守调整
+
+客户使用时常不在电脑旁，原流程「扫描 → 展示话术 → 等同意 → 逐人读取 → 逐人回复」中的中途提问会让任务长时间卡住。本次把交互收敛为「开局一次问清、之后全自动」，服务端只加可选入参，缺省行为不变（兼容旧指引与进行中的任务）：
+
+- **开局一张提问卡**（智能体行为约定，改在招聘智能体指引 `SUBAGENT.md`）：处理开始前用内置 `ask_user`（最多 5 题）一次问清职位（选项带各职位话术原文，来自 `boss_jobs_list` 新增的 `inbound_reply_script` 字段）、达标分数线（职位默认 `match_threshold` / 60 / 70 / 80，可自填）、话术（仅候选职位里有未配置话术时问，自由文本，留空则只筛选入库）、达标后怎么处理（回复并申请微信+电话 / 只申请微信 / 只申请电话 / 只筛选入库）、本次最多处理几人（10/20/50）。作答后不再提问，跑到汇总；点「忽略」或某题未答时只筛选入库、不回复。
+- **用户填写话术随扫描传入**：`boss_inbound_scan` 新增可选 `reply_script_content`（1–2000 字，派发前校验：去首尾空白非空、不含 `{{`、按 UTF-16 码元计 ≤2000，与回复侧话术上限同口径）。职位未配置「主动应答」话术且传了该入参时，扫描结果的 `reply_script` 返回用户话术（`title` 为 `null`、`source: user`、token 按同一指纹口径，仅本次有效）；职位已配置时忽略该入参（`source: job`），两者皆无时仍为 `null`。`reply_script_content` 不进 CLI 参数与 durable 阶段参数（与 `limit` 同做法）。
+- **话术经 `script_content` 带回并按指纹核对**：`boss_inbound_reply` 新增可选 `script_content`，与 `script_token` 一样原样取自开局提问卡里向用户展示的那份话术（职位配置的话术是 `boss_jobs_list` 返回的该职位 `inbound_reply_script`；用户填写的话术是 `boss_inbound_scan` 返回的 `reply_script`）。服务端按「简历关联职位 + strip 正文」重算指纹比对，一致即按带回正文下发，不再读取职位当前话术——处理途中同事编辑/换序职位话术不影响本轮。失配返回 `REPLY_SCRIPT_CHANGED`，含义从「须重新扫描并重新取得同意」变为「带回的话术与开局确认的不一致，该简历本轮不回复，继续处理其余人，结束时如实说明」。缺省（不传 `script_content`）时完全走既有路径（读取职位当前首条话术并核对指纹）。
+- **本轮分数线 `min_score`**：`boss_inbound_reply` 新增可选 `min_score`（0–100）。传入后按 `match_score ≥ min_score` 判达标（`resolve_inbound` 随行取 `match_score`，库里为 INT，空为未评分），不再看 `match_status`；未达标的拒绝文案带实际分数与本轮分数线。省略时沿用 `match_status = matched` 口径。
+- **恢复契约**：`script_token`、`min_score`、`script_content` 都是派发前消费的入参，不进 CLI 入参与 `original_intent` 投影，恢复意图比对（`intent_matches`）前统一剔除（含显式 `None`），durable 恢复不会因带这些入参误判 `LOCAL_PHASE_INTENT_CHANGED`。
+- **渠道结果未知的只读复核与熔断**（智能体行为约定）：回复的某渠道返回 unknown 或 `EXECUTION_UNKNOWN` 时不重试、不点击，先 `boss_open_chat` 切到该会话再 `boss_read_chat` 只读读取，按我方最后一条消息之后的系统提示判断该渠道是否已申请；复核后仍未发出的连续 2 人即停止回复（其余只读取入库），结束时说明原因。
+- `boss_jobs_list` 每个 `data.jobs[]` 附 `inbound_reply_script`（`title`/`content`/`token`，取该职位「主动应答」排序第一条，未配置为 `null`），服务层一次查询取全租户各职位首条（`first_inbound_reply_scripts`），不逐职位开连接。
+- 指引变更同步冻结夹具：`tests/fixtures/agent_runner_master_v1/recruiting-operator/SUBAGENT.md` 与 `provenance.json` 的 `sha256` 同步刷新（升级恢复用例保持同指纹），`commit`/`purpose` 字段待提交后补记。

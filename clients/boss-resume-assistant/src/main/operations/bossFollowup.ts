@@ -1,6 +1,6 @@
 import { BusinessOperationState, withBusinessRecovery } from '../boss/BusinessOperationState.js'
 import { ChatOpenExecutor } from '../boss/ChatOpenExecutor.js'
-import { greetingBadge, inspectGreeting } from '../boss/ChatReadExecutor.js'
+import { greetingBadge, inspectGreeting, exchangeNoticeKind } from '../boss/ChatReadExecutor.js'
 import type { ClickPoint } from '../boss/domSnapshot.js'
 import { FILTER_SNAPSHOT_OPTIONS, viewportOf } from '../boss/FilterSetter.js'
 import type { GreetingTarget } from '../boss/LoadedCandidateNavigation.js'
@@ -24,6 +24,15 @@ export interface FollowupEvidence {
 
 function inViewport(point: ClickPoint, viewport: ReturnType<typeof viewportOf>) {
   return point.x >= 0 && point.y >= 0 && point.x < viewport.width && point.y < viewport.height
+}
+
+/**
+ * 新增系统提示认不出时只在插件本机日志（stderr，经 providerManager 落 runtime.log）留提示文字，
+ * 供页面文案变化后排障；绝不放进返回服务端的数据。与 bossContext 的 [boss-op] 行同通道同截断口径。
+ */
+function logUnrecognizedNotices(exchange: Exchange, notices: string[]): void {
+  const joined = notices.join('｜')
+  process.stderr.write(`[boss-op] 交换申请回执未能识别 channel=${exchange} 提示=${joined.length > 200 ? `${joined.slice(0, 200)}…` : joined}\n`)
 }
 
 export async function checkFollowup(session: BossSession, ctx: OpContext, target: Followup, exchange?: Exchange,
@@ -66,8 +75,12 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
     if (Date.now() >= evidence.expires_at) return { message:'跟进时间已过，未操作',
       data:{replied,status:'not_sent'},effect:'none' as const }
     if (ctx.signal.aborted) throw new CodedOperationError('CANCELLED','操作已取消')
+    // 点击交换按钮前记录系统提示条数作为基线；点「确定」后以基线之后新增的系统提示为页面
+    // 已给出结果的依据（2026-12-24 真机：电话回执「请求交换联系方式已发送」，文案按关键词分类）。
+    const baselineNotices = observed.systemNotices.length
     await state.input(()=>session.click(point,viewport),true)
     let confirmationClicked = false
+    let unrecognizedNotices: string[] = []
     let polls = 0
     while (polls < 6 && !ctx.signal.aborted) {
       polls++
@@ -80,7 +93,18 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
         state.confirmed({ exchange }, '原会话新增本渠道交换确认')
         return { message:'已确认发送交换申请',data:{replied,status:'requested'},effect:'applied' as const }
       }
-      if (confirmationClicked) continue
+      if (confirmationClicked) {
+        // 新增提示按关键词分类（未发出词优先）：全部带未发出词 → 本次申请未发出（登记
+        // notSubmitted 零效果，不重试）；其余继续轮询，认不出的提示只留本机日志。
+        const fresh = result.systemNotices.slice(baselineNotices)
+        const kinds = fresh.map(text=>exchangeNoticeKind(text))
+        if (fresh.length && kinds.every(kind=>kind === 'refused')) {
+          state.notSubmitted('页面系统提示本次交换申请未发出')
+          return { message:'页面提示本次交换申请未发出，未重试',data:{replied,status:'not_sent'},effect:'none' as const }
+        }
+        unrecognizedNotices = fresh.filter((text,i)=>kinds[i] === null)
+        continue
+      }
       if (evidence.sent && result.confirmed.some(key=>!evidence.sent!.includes(key))) break
       if (!('confirmPoint' in result) || !result.confirmPoint) continue
       if (ctx.signal.aborted || Date.now() >= evidence.expires_at) break
@@ -91,6 +115,7 @@ export async function checkFollowup(session: BossSession, ctx: OpContext, target
       confirmationClicked = true
       polls = 0 // Even a late prompt needs a full post-click receipt check.
     }
+    if (unrecognizedNotices.length) logUnrecognizedNotices(exchange,unrecognizedNotices)
     throw new CodedOperationError('EXECUTION_UNKNOWN','已尝试点击，未核实申请发送，请人工核对，不重复操作')
   })
 }

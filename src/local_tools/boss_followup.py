@@ -52,12 +52,19 @@ def valid_target(target, *, recommendation=True):
             and all(re.fullmatch('[a-f0-9]{64}', target[k]) for k in digests))
 
 
+# boss_inbound_reply 的派发前专用模型入参：只在派发时消费（校验/指纹/分数线），不进 CLI
+# 入参与 original_intent 投影，恢复意图比对前剔除（含显式 None——normalize_provided_parameters
+# 会把显式传入的可选字段连 None 一起带上，剔除兜底避免恢复误判 LOCAL_PHASE_INTENT_CHANGED）
+_REPLY_PRECHECK_ONLY_KEYS = ('script_token', 'min_score', 'script_content')
+
+
 def intent_matches(tool, saved, arguments):
     """恢复时的意图比对（original_intent 的恢复入口）：boss_inbound_reply 的模型入参含
-    script_token（派发前校验用，不进 CLI 入参与 original_intent 投影），比对前剔除；
-    其余工具照旧逐键比较。"""
+    script_token/min_score/script_content（派发前消费，不进 CLI 入参与 original_intent 投影），
+    比对前剔除；其余工具照旧逐键比较。"""
     if tool == 'boss_inbound_reply' and isinstance(arguments, dict):
-        arguments = {key: value for key, value in arguments.items() if key != 'script_token'}
+        arguments = {key: value for key, value in arguments.items()
+                     if key not in _REPLY_PRECHECK_ONLY_KEYS}
     return original_intent(tool, saved) == arguments
 
 
@@ -135,10 +142,11 @@ def resolve_inbound(tenant, user, rid):
     非牛人主动来源、缺 inbound_at 处理记录或身份四元组不完整时返回 None；
     四元组有效但简历已关联职位且其当前职位名（改绑时回填 canonical job_name）与原会话
     职位不一致时返回 {'job_mismatch': True}，由调用方拒绝；job_name 为空（未关联/清除
-    关联）不判失配，由调用方走既有的「未关联职位」拒绝。"""
+    关联）不判失配，由调用方走既有的「未关联职位」拒绝。match_score 供 min_score
+    分数线判定（2026-12-24 无人值守调整；库里为 INT，空表示未评分）。"""
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute(f"""SELECT boss_target, boss_followup, match_status, job_id, job_name
+        cursor.execute(f"""SELECT boss_target, boss_followup, match_status, match_score, job_id, job_name
             FROM bs_recruiting_operator_resumes WHERE {_INBOUND} AND id=%s""", (tenant, user, rid))
         row = cursor.fetchone()
     if not row or not valid_target(row['boss_target'], recommendation=False):

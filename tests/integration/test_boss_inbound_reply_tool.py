@@ -674,6 +674,132 @@ class TestScriptToken:
         assert parsed.script_token == "b" * 64
 
 
+# ============== min_score 与 script_content（2026-12-24 无人值守调整） ==============
+
+
+class TestMinScoreAndScriptContent:
+    """开局一次问清（真实简历行与话术行）：min_score 为本轮分数线（分数达标即可派发，
+    不看 match_status）；script_content 为开局确认话术（服务端按指纹核对后原样下发，
+    职位话术中途被改不影响本轮）。缺省时行为与现在完全一致。"""
+
+    def _dispatch(self, tenant_id, user_id, args):
+        tool = BossInboundReplyTool()
+        device = {"id": "dev-x", "selected": True, "status": "active",
+                  "capabilities_json": {"provider_id": "ai.aidwork.boss-recruiting",
+                                        "declared_tools": {"boss-recruiting": ["boss_inbound_reply"]},
+                                        "plugin_manifest_digests": {"boss-recruiting": "sha256:" + "c" * 64}}}
+        with patch("src.local_tools.proxy_tool._declares_inbound_tool", return_value=True), \
+             patch.object(LocalToolProxyTool, "_dispatch_and_wait",
+                          new=AsyncMock(return_value={"success": True, "data": {}})) as base:
+            result = _call(tool._dispatch_and_wait(tenant_id, user_id, None, device, args, None))
+        return result, base
+
+    def test_min_score_reached_dispatches_despite_pending_status(self, tenant_user):
+        """match_score=82 ≥ min_score=70 即派发，即使 match_status 不是 matched"""
+        from src.db.database import get_db_connection
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"], match_status="pending")
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT match_score, match_status FROM bs_recruiting_operator_resumes "
+                           "WHERE id=%s AND tenant_id=%s", (rid, tenant_id))
+            row = dict(cursor.fetchone())
+        assert row["match_score"] == 82 and row["match_status"] == "pending"
+        result, base = self._dispatch(tenant_id, user_id,
+                                      {"resume_id": rid, "min_score": 70,
+                                       "script_token": _script_token(job["id"])})
+        assert result["success"] is True, result.get("message")
+        assert base.await_args.args[5]["message"] == SCRIPT
+
+    def test_min_score_not_reached_rejected_with_scores(self, tenant_user):
+        """低于分数线拒绝，文案带实际分数与本轮分数线；不传 min_score 仍按 match_status"""
+        from src.db.database import get_db_connection
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE bs_recruiting_operator_resumes SET match_score=60 "
+                           "WHERE id=%s AND tenant_id=%s", (rid, tenant_id))
+            conn.commit()
+        result, base = self._dispatch(tenant_id, user_id,
+                                      {"resume_id": rid, "min_score": 70,
+                                       "script_token": _script_token(job["id"])})
+        assert result["success"] is False and result["code"] == "REPLY_NOT_ALLOWED"
+        assert "60" in result["message"] and "70" in result["message"]
+        assert base.await_count == 0
+        # 对照：不传 min_score 且 match_status=matched → 照常派发（分数 60 不参与判定，行为不变）
+        result, base = self._dispatch(tenant_id, user_id,
+                                      {"resume_id": rid, "script_token": _script_token(job["id"])})
+        assert result["success"] is True, result.get("message")
+
+    def test_script_content_sends_brought_back_script_ignoring_current_job_script(
+        self, tenant_user
+    ):
+        """带回旧话术：职位话术事后被同事改掉，指纹一致仍按旧话术下发，不读职位当前话术"""
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        old_token = _script_token(job["id"], SCRIPT)
+        script = recruiting_job_service.first_inbound_reply_script(tenant_id, job["id"])
+        recruiting_job_service.update_script(tenant_id, script["id"], content="同事改后的新话术")
+        result, base = self._dispatch(tenant_id, user_id,
+                                      {"resume_id": rid, "script_token": old_token,
+                                       "script_content": SCRIPT})
+        assert result["success"] is True, result.get("message")
+        cli_args = base.await_args.args[5]
+        assert cli_args["message"] == SCRIPT
+        assert "script_content" not in json.dumps(cli_args)
+
+    def test_script_content_works_for_unconfigured_job(self, tenant_user):
+        """职位未配置话术：script_content 是唯一话术来源，指纹一致即派发"""
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id, "虚构无话术职位", script=None)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        result, base = self._dispatch(
+            tenant_id, user_id,
+            {"resume_id": rid, "script_token": _script_token(job["id"], "您好，方便聊聊吗"),
+             "script_content": "您好，方便聊聊吗"})
+        assert result["success"] is True, result.get("message")
+        assert base.await_args.args[5]["message"] == "您好，方便聊聊吗"
+
+    def test_script_content_mismatch_rejected_without_invocation(self, tenant_user):
+        """带回话术与开局确认指纹不一致（话术被改）→ REPLY_SCRIPT_CHANGED，
+        文案说明带回的话术与开局确认的不一致、未发送；不建 invocation、不预留"""
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        script = recruiting_job_service.first_inbound_reply_script(tenant_id, job["id"])
+        recruiting_job_service.update_script(tenant_id, script["id"], content="同事改后的新话术")
+        result, base = self._dispatch(
+            tenant_id, user_id,
+            {"resume_id": rid, "script_token": _script_token(job["id"], "同事改后的新话术"),
+             "script_content": SCRIPT})
+        assert result["success"] is False and result["code"] == "REPLY_SCRIPT_CHANGED"
+        assert "不一致" in result["message"] and "未发送" in result["message"]
+        assert base.await_count == 0 and _invocation_count(tenant_id) == 0
+        assert "reply_status" not in _followup_of(tenant_id, rid)
+
+    def test_sent_receipt_records_script_content_body(self, tenant_user):
+        """script_content 派发后的回执：出站沟通记录正文=带回话术（预留→回执全链路）"""
+        tenant_id, user_id = tenant_user
+        job = _create_job_with_script(tenant_id)
+        rid = _create_inbound_resume(tenant_id, user_id, job["id"])
+        user_script = "用户开局填写、本次使用的话术"
+        device = _create_device(tenant_id, user_id)
+        args = {"followup": {**_target(), "resume_id": rid}, "message": user_script,
+                "exchange": "both"}
+        invocation = _create_invocation(tenant_id, user_id, device, args)
+        _receipt(invocation, tenant_id, device, True,
+                 data={"replied": True, "message": "sent", "wechat": "requested",
+                       "phone": "requested"}, effect="applied")
+        followup = _followup_of(tenant_id, rid)
+        assert followup["reply_status"] == "sent"
+        logs = _comm_logs(tenant_id, rid)
+        assert len(logs) == 1 and logs[0]["content"] == user_script
+
+
 # ============== 改绑职位（评审修复问题 2：B 岗话术不得发给 A 岗会话） ==============
 
 

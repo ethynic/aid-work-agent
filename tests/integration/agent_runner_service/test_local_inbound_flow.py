@@ -226,8 +226,48 @@ def test_actual_inbound_scan_returns_reply_script(workers, recruiting_domain, se
     assert result['success'] is True
     assert result['data']['pending'] == []
     token = recruiting_job_service.inbound_reply_script_token(job['id'], {'content': REPLY_SCRIPT})
-    assert result['data']['reply_script'] == {'title': '主动开场', 'content': REPLY_SCRIPT, 'token': token}
+    assert result['data']['reply_script'] == {'title': '主动开场', 'content': REPLY_SCRIPT,
+                                              'token': token, 'source': 'job'}
     assert 'boss_target' not in json.dumps(result, ensure_ascii=False)
+    assert not workers.provider.errors
+
+
+def test_actual_inbound_scan_with_user_reply_script_content_marks_source_user(
+        workers, recruiting_domain, service_database):
+    """durable scan 带用户话术（2026-12-24 无人值守调整）：职位未配置「主动应答」话术时，
+    模型入参 reply_script_content（开局提问卡第 3 题的答案）随结果后处理成为
+    reply_script（title=None、source=user、token=职位+正文指纹）；不进 durable 阶段参数。"""
+    actor, _profile = recruiting_domain
+    job_name = '虚构无话术职位-' + uuid.uuid4().hex[:8]
+    job = recruiting_job_service.create_job(actor.tenant_id, job_name=job_name)
+    user_script = '您好，看了您的经历很匹配，方便联系吗'
+    arguments = {'job_id': job['id'], 'limit': 5, 'reply_script_content': f'  {user_script} '}
+    marker = workers.provider.register(
+        tool_reply('boss_inbound_scan', arguments, call_id='user-script-scan-call'),
+        Reply(content='fictional-user-script-scan-output'))
+    steps = [{'tool_name': 'boss_inbound_scan', 'result': {
+        'success': True, 'effect': 'none',
+        'data': {'selection': {'job': job_name, 'label': '牛人发起'}, 'items': []}}}]
+    capabilities = declared_inbound_device(workers, 'boss_inbound_scan')
+    with ScriptedDesktop(workers, actor, steps, capabilities=capabilities) as desktop:
+        desktop.allow_claim(0)
+        accepted = accept(workers.api, actor, marker)
+        process, _ = workers.start()
+        desktop.claimed(0)
+        desktop.allow_result(0)
+        desktop.completed(0)
+        workers.assert_clean_exit(process)
+    finished = terminal(service_database, accepted['runner_id'])
+    assert finished['status'] == 'completed' and finished['settlement_status'] == 'settled'
+    result = decoded(finished['checkpoint'])['execution']['tools']['user-script-scan-call']['result']
+    assert result['success'] is True
+    token = recruiting_job_service.inbound_reply_script_token(job['id'], {'content': user_script})
+    assert result['data']['reply_script'] == {'title': None, 'content': user_script,
+                                              'token': token, 'source': 'user'}
+    # reply_script_content 不进 durable 阶段参数（与 limit 同口径，阶段=CLI 参数）
+    bound = service_database.rows(
+        'SELECT arguments_json FROM local_tool_invocations WHERE session_id=%s', (actor.session_id,))
+    assert decoded(bound[0]['arguments_json']) == {'job_name': job_name}
     assert not workers.provider.errors
 
 
@@ -317,6 +357,82 @@ def test_actual_inbound_reply_binds_cli_args_records_receipt_and_blocks_second(
     assert second['success'] is False and second['code'] == 'REPLY_NOT_ALLOWED'
     assert '至多回复一次' in second['message']
     assert len(bound) == 1
+    assert not workers.provider.errors
+
+
+def test_actual_inbound_reply_with_min_score_and_script_content_recovers_and_sends_old_script(
+        workers, recruiting_domain, service_database):
+    """开局一次问清后的全自动回复（2026-12-24 无人值守调整，跨 attempt 恢复）：min_score
+    为本轮分数线（match_score 达标即派发，match_status 不再参与），script_content 为开局
+    确认的话术——职位话术中途被同事改掉仍按带回旧话术下发；恢复预检按 intent_matches
+    剔除 script_token/min_score/script_content 比对，不误判 LOCAL_PHASE_INTENT_CHANGED；
+    出站沟通记录正文=旧话术。"""
+    from .test_local_invocation_recovery import interrupted
+    from .test_worker_recovery import control
+    actor, _profile = recruiting_domain
+    from src.services import recruiting_resume_service
+    candidate = '虚构全自动' + uuid.uuid4().hex[:12]
+    job_name = '虚构主动职位-' + uuid.uuid4().hex[:8]
+    job = recruiting_job_service.create_job(actor.tenant_id, job_name=job_name)
+    created = recruiting_job_service.create_script(actor.tenant_id, job['id'], category='主动应答',
+                                                   title='主动开场', content=REPLY_SCRIPT)
+    assert created is not None
+    token = recruiting_job_service.inbound_reply_script_token(job['id'], {'content': REPLY_SCRIPT})
+    target = {'name': candidate, 'job': job_name, 'account': 'aa' * 32, 'avatar': 'bb' * 32}
+    stored = recruiting_resume_service.create_resume_record(
+        actor.tenant_id, actor.user_id, candidate_name=candidate, job_name=job_name,
+        job_id=job['id'], source='boss_inbound', boss_target=target,
+        boss_followup={'inbound_invocation': 'fixture-inbound'})
+    # 评分 82 达到 min_score=70，但 match_status 不是 matched：只有按本轮分数线判定才可回复
+    service_database.rows("UPDATE bs_recruiting_operator_resumes SET match_status='pending', "
+                          "match_score=82 WHERE id=%s AND tenant_id=%s",
+                          (stored['id'], actor.tenant_id))
+    # 同事中途改掉职位话术：本轮以开局确认的 script_content 为准
+    recruiting_job_service.update_script(actor.tenant_id, created['id'], content='同事改后的话术')
+    arguments = {'resume_id': stored['id'], 'script_token': token,
+                 'min_score': 70, 'script_content': REPLY_SCRIPT}
+    marker = workers.provider.register(
+        tool_reply('boss_inbound_reply', arguments, call_id='auto-reply-call'),
+        Reply(content='fictional-auto-reply-final-output'))
+    steps = [{'tool_name': 'boss_inbound_reply', 'result': {
+        'success': True, 'effect': 'applied',
+        'data': {'replied': True, 'message': 'sent', 'wechat': 'requested', 'phone': 'requested'}}}]
+    capabilities = declared_inbound_device(workers, 'boss_inbound_reply')
+    with ScriptedDesktop(workers, actor, steps, capabilities=capabilities) as desktop:
+        desktop.allow_claim(0)
+        accepted = accept(workers.api, actor, marker)
+        process, _ = workers.start()
+        desktop.claimed(0)  # 原调用已绑定，桌面尚未回执 → 中断
+        stopped = interrupted(workers, service_database, accepted, process, hard=True)
+        desktop.allow_result(0)  # 桌面补回执，原调用落 succeeded
+        desktop.completed(0)
+        control(workers.api, actor, accepted['runner_id'], 'resume')
+        second, _ = workers.start()
+        workers.assert_clean_exit(second)
+        finished = terminal(service_database, accepted['runner_id'])
+    assert finished['status'] == 'completed' and finished['attempt'] == stopped['attempt'] + 1
+
+    # 阶段参数恰为 CLI 入参：message=开局确认的旧话术（非职位当前话术），新入参不进 CLI 入参
+    bound = service_database.rows(
+        'SELECT tool_name, arguments_json FROM local_tool_invocations WHERE session_id=%s',
+        (actor.session_id,))
+    assert len(bound) == 1 and bound[0]['tool_name'] == 'boss_inbound_reply'
+    assert decoded(bound[0]['arguments_json']) == {
+        'followup': {**target, 'resume_id': stored['id']},
+        'message': REPLY_SCRIPT, 'exchange': 'both'}
+
+    # 回执落库：reply_status=sent、出站沟通记录一条且正文=旧话术
+    rows = service_database.rows(
+        'SELECT boss_followup FROM bs_recruiting_operator_resumes WHERE id=%s', (stored['id'],))
+    followup = decoded(rows[0]['boss_followup'])
+    assert followup['reply_status'] == 'sent' and followup['reply_at']
+    logs = service_database.rows(
+        'SELECT direction, channel, content FROM bs_recruiting_operator_resume_comm_logs '
+        'WHERE resume_id=%s AND tenant_id=%s ORDER BY id', (stored['id'], actor.tenant_id))
+    assert logs == [{'direction': 'out', 'channel': 'boss', 'content': REPLY_SCRIPT}]
+    fees = service_database.rows(
+        'SELECT model, credit_cost FROM client_usage_logs WHERE tenant_id=%s', (actor.tenant_id,))
+    assert fees == [{'model': 'boss_inbound_reply', 'credit_cost': Decimal('1.00')}]
     assert not workers.provider.errors
 
 
@@ -470,7 +586,8 @@ def test_actual_inbound_scan_recovers_after_interrupt(
     assert result['success'] is True
     token = recruiting_job_service.inbound_reply_script_token(job['id'], {'content': REPLY_SCRIPT})
     assert result['data']['job_name'] == job_name and result['data']['pending'] == []
-    assert result['data']['reply_script'] == {'title': '恢复开场', 'content': REPLY_SCRIPT, 'token': token}
+    assert result['data']['reply_script'] == {'title': '恢复开场', 'content': REPLY_SCRIPT,
+                                              'token': token, 'source': 'job'}
     # 接续原调用：scan 的 durable 调用不计费，也不新建 invocation
     invocations = service_database.rows(
         'SELECT tool_name,state FROM local_tool_invocations WHERE session_id=%s', (actor.session_id,))
