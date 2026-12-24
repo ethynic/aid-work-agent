@@ -10,10 +10,11 @@
 | Phase 3 | 文档与索引 | ✅ 完成（2026-12-24） | 删 4 份文档，现行与历史文档按计划改写；指向已删文档和已删客户端源码的 markdown 链接为零 |
 | Phase 4 | 独立测试与主控评审 | ✅ 完成（2026-12-24） | 独立验证三轮，均用基线 worktree（`e32f2dc65`）对照：无库与库模式失败集都不超出基线，应用导入与全量收集 18047 项无 error，隔离库集成 25 过；TS 各包类型检查与测试全过，agent-tool-runtime 全量连续三次绿。按结论修复 1 个漏删引用（悬空联测改跳过）、补信任根回归测试、修 R24 跨进程互斥测试的时序竞争；主控评审无 P0/P1 |
 | Phase 5 | 按用户裁决收尾：归档解码准备代码、移除兼容性保留项、补删文档与测试 | ✅ 完成（2026-12-25） | 归档 21 个文件与 `e32f2dc65` 的 blob 全部一致；登记表加载校验通过（25 个根）；TS 各包类型检查与测试全过（shared core 283、agent-tool-runtime 394 过 1 跳过、packaging 14/14、agent-desktop 143/143）；Python 无库 2278 过、6 个失败与基线相同；连接器 126 过；独立验证与主控评审无 P0/P1 |
+| 合并 | 合入 master 与分支清理 | ✅ 完成（2026-12-25） | 整合提交 `296f2f1b0` 上复验：应用导入通过、连接器 128 过、服务端无库 2278 过且 6 个失败与合并前相同；4 个已并入 master 的 CLI 分支（本地及 origin、github）与 4 个 worktree 删除，见「合并登记」 |
 
 **遗留事项**：
 
-1. 用户已于 2026-12-25 确认合并；合并与推送结果由主控者后续登记（改动在分支 `feat/remove-weixin-cli`，worktree `C:/repos/aid-work-agent-remove-weixin-cli`）。
+1. 用户 2026-12-25 确认后合并 master 并推送，见「合并登记」；部署未授权，未执行。`codex/weixin-agent-promo` 有 4 个未合并提交（微信 Agent 业务功能，不是 CLI 本体），未删除，待用户裁决。
 2. 无真实用户安装过旧微信插件；开发与测试机若留有旧微信插件或未上传的微信读取回执，升级前自行清理。
 3. 第 ④ 层接入 `wechat_rpa_connector` 另行立项（`docs/ideas.md` 渠道集成分区）。
 4. 与本次无关的预存失败：库模式下 `tests/unit/weixin_marketing/test_trusted_manifest_consistency.py::test_runtime_boss_tools_cover_catalog_device_tools`（服务端 catalog 的 boss 含 `boss_inbound_scan/read/reply`，而 Runtime `BOSS_TOOLS` 没有，该断言早于 2026-12-20 的声明驱动派发机制）；无库模式下另有数据分析和 provider 结构校验共 6 个环境或存量失败；agent-tool-runtime 的 `v2WritePath.test.ts` R20 用例偶发毫秒级时序 flake（本轮未改该文件）。
@@ -56,7 +57,7 @@
 
 ## 硬性约束
 
-- 在独立 worktree `C:/repos/aid-work-agent-remove-weixin-cli`（分支 `feat/remove-weixin-cli`，基于 `origin/master` `e32f2dc65`）上开发；用户 2026-12-25 确认合并 master，部署未授权。
+- 在独立 worktree `C:/repos/aid-work-agent-remove-weixin-cli`（分支 `feat/remove-weixin-cli`，基于 `origin/master` `e32f2dc65`）上开发；用户 2026-12-25 确认合并 master 并推送，部署未授权。
 - 不动新实现：`wechat_rpa_connector/`、`src/channels/wechat_rpa/`、`src/saas/api/wechat_rpa*.py`、`src/notifications/wechat_rpa_producer.py`、`frontend/web/components/saas/WechatRpaBindingDetail.vue`。
 - 不动第 ④ 层：`src/weixin_conversation/`、`src/weixin_marketing/`、`src/tools/weixin/`、`src/local_tools/weixin_{friends,summary,tracking,tracking_schedule}.py`、`src/session_tasks/`、`src/desktop_automation/`、`frontend/web/components/weixinConversation|weixinMarketing/`、`frontend/web/api/weixin{Agent,Marketing}.ts` 及其测试，只加说明。
 - 勿误删无关微信模块：`clients/wechat-souyisou-rpa/` 与协会客户端的搜一搜脚本、`src/wechat_mp/`（公众号）、`src/social_media/connectors/wechat_official|wechat_channels/`、`clients/wecom-cli/`。
@@ -145,3 +146,7 @@ Phase 5 验证（独立测试子智能体对未提交改动执行，主控者评
 - `recoverPairing` 对带 `v2Send` 的 pending 事务拒绝、只含 `entry` 的接受；`runtime-startup-check.ps1` 的 `Valid-DeviceConfig` 对同两份配置返回同样结果。
 - 当前 Runtime 没有产生旧微信读取回执的路径：`runtimeHost.ts` 对 `sessionTasks` 只打日志不启动引擎，会话引擎无生产 import；服务端三道拦截（`catalog.py`、`repository.py`、`operation_result.py`）完好。
 - 失败归类：Python 6 个失败在 `f281f4e90` 基线 worktree 上逐一复现（5 个 provider 结构校验缺 `ZHIPU_API_KEYS`/`DEEPSEEK_API_KEYS`，1 个数据分析）；agent-tool-runtime 全量首跑出现 1 次 `v2WritePath.test.ts` 的毫秒级时序 flake，该文件本轮未改，随后全量与单文件复跑均通过。
+
+合并登记（2026-12-25）：用户确认合并 master 并推送，部署未授权。master 自分支基点前进 1 个提交（`9f41d1e7f`，连接器退出执行器），与本分支改动无文件重叠；先把它合入分支得到整合提交 `296f2f1b0`，并在其上复验：`import src.main` 通过；连接器 128 个测试全过（含 master 新增的 2 个）；服务端无库批次 2278 过、6 个失败与合并前相同。整合只改了 master 那 2 个连接器文件，其余部分相对已验证的分支尖端 `53637b2c1` 逐字节一致，TS 与前端测试结果沿用；其后分支只增加文档提交。合入 master 使用 `--no-ff` 合并，合并提交的树与本分支尖端一致。
+
+分支与 worktree 清理：删除本地分支 `feat/weixin-cli-decode-prep`（`8ed27e256`）、`codex/weixin-input-reliability`（`5b274c278`）、`codex/weixin-send-confirmation`（`20606e649`）、`codex/weixin-send-confirmation-release`（`b506318ef`），均已并入 master；前两个在 origin 与 github 上的远程分支一并删除。删除 worktree `aid-work-agent-weixin-decode-prep`、`aid-work-agent-weixin-input-reliability`、`aid-work-agent-weixin-master-merge`、`.codex/worktrees/weixin-send-confirmation-release`，删除前核对均为无未提交改动的工作区，目录里只有构建产物。本任务的分支 `feat/remove-weixin-cli` 与 worktree 在合并推送后删除。未删除 `codex/weixin-agent-promo`：4 个未合并提交、106 个文件，属微信 Agent 业务功能而非 CLI 本体。

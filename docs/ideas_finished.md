@@ -392,7 +392,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
-| 20261224-2159 | 删除 Windows 微信 CLI（weixin-cli） | ✅ 已完成开发（待合并 master）：删除 Windows 微信 CLI 及其 Runtime 接线、好友视觉端点；微信业务功能保留待接入新连接器。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-weixin-cli-removal.md) |
+| 20261224-2159 | 删除 Windows 微信 CLI（weixin-cli） | ✅ 已完成开发（2026-12-25 合并 master）：删除 Windows 微信 CLI 及其 Runtime 接线、好友视觉端点；微信业务功能保留待接入新连接器。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-weixin-cli-removal.md) |
 | 20261123-1341 | 微信客服渠道回复流程精简 | ✅ 已完成开发，验收通过：含表格或超长回复只发 md；旅行社行程直发 Word、报价直发 Excel，减少重复内容与消息条数。 | [设计](channel/wecom_kf/wecom_kf_concise_reply_flow.md) | [计划](plans/plan-wecom-kf-concise-reply-flow.md) |
 | 20261119-1700 | 渠道媒体识别开关（ASR/图片，四渠道租户可配） | ✅ 已完成开发，验收通过：渠道配置 asr_enabled（默认开）/image_recognition_enabled（默认关）两开关，关闭后不下载不识别；工厂注入 adapter.media_switches；12 单测绿+前端构建过；视频识别无链路不做（用户裁决）。 | — | — |
 | 20261116-1130 | 官网客服渠道（web_c，C 端 Web 聊天，立项条目） | ✅ 已完成开发，验收通过：功能已随 20261116-1430 条目交付上线（租户官网按钮/iframe 嵌入、签名/匿名双身份、附件与留资）。 | [设计](system/web-c-channel-design.md) | — |
