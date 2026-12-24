@@ -77,6 +77,7 @@ export default {
         text: '请确认填写的是授权码而不是登录密码。首次使用需要先在 QQ 邮箱设置中开启 IMAP/SMTP 服务。',
         helpLink: '查看获取步骤',
       },
+      outboundWarning: '个人邮箱发大量开发信容易被对方拦截或直接进垃圾箱（共享发信通道、新账号信誉低、海外到达率差），每日发信量上限也低。获客外发建议使用公司域名邮箱，并配齐 SPF、DKIM、DMARC 记录。',
     },
     '163': {
       tileHint: '填账号和授权码',
@@ -97,6 +98,7 @@ export default {
         text: '请确认填写的是授权码而不是登录密码。首次使用需要先在 163 邮箱设置中开启 IMAP/SMTP 服务。',
         helpLink: '查看获取步骤',
       },
+      outboundWarning: '个人邮箱发大量开发信容易被对方拦截或直接进垃圾箱（共享发信通道、新账号信誉低、海外到达率差），每日发信量上限也低。获客外发建议使用公司域名邮箱，并配齐 SPF、DKIM、DMARC 记录。',
     },
     outlook: { tileHint: '后续接入' },
     icloud: { tileHint: '后续接入' },

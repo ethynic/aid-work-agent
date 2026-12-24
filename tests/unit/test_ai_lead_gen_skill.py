@@ -1283,3 +1283,180 @@ def test_hook_library_register_recommend_record_loop(hook_lib_env, capsys):
     assert st["sent"] == 30 and st["replies"] == 3
     assert st["market"] == "DE" and st["segment"] == "agency"
     assert "agency" in data["segments"] and "DE" in data["markets"]
+
+
+# ---------- recipient_check 收件域名 MX 硬闸（2026-12-24） ----------
+
+def test_recipient_check_copies_identical():
+    """双技能一致副本（同 email_rules.py 惯例）：两侧 byte 级相同。"""
+    a = (SKILL_DIR / "recipient_check.py").read_bytes()
+    b = (SENDER_SKILL_DIR / "recipient_check.py").read_bytes()
+    assert hashlib.sha256(a).hexdigest() == hashlib.sha256(b).hexdigest()
+
+
+def _fake_dns_responses(table):
+    """按 (name, qtype) 查表返回 _dns_query_udp 约定结果；未命中 = 有 MX（默认放行）。"""
+    def fake(name, qtype, resolver, timeout=8):
+        if (name, qtype) in table:
+            return table[(name, qtype)]
+        if qtype == "MX":
+            return ([f"10 mx.{name}"], "")
+        return ([], "")
+    return fake
+
+
+def test_recipient_check_statuses(monkeypatch):
+    import recipient_check as rc
+    table = {
+        ("good.com", "MX"): (["10 mx.good.com"], ""),
+        ("afall.com", "A"): (["1.2.3.4"], ""),
+        ("dead.com", "MX"): ([], ""),          # NODATA
+        ("dead.com", "A"): ([], ""),           # NODATA
+        ("dead.com", "AAAA"): ([], ""),        # NODATA
+        ("nxd.com", "MX"): ([], "NXDOMAIN"),
+        ("slow.com", "MX"): ([], "DNS 超时"),
+    }
+    monkeypatch.setattr(rc, "_dns_query_udp", _fake_dns_responses(table))
+    assert rc.probe_domain("good.com")["status"] == "ok"
+    assert rc.probe_domain("afall.com")["status"] == "ok"        # A fallback
+    assert rc.probe_domain("dead.com")["status"] == "invalid"    # 全 NODATA
+    assert rc.probe_domain("nxd.com")["status"] == "invalid"     # NXDOMAIN
+    assert rc.probe_domain("slow.com")["status"] == "unknown"    # 故障 fail-open
+    assert rc.recipient_invalid("a@dead.com") is True
+    assert rc.recipient_invalid("a@slow.com") is False           # 宁退信不误杀
+    assert rc.recipient_invalid("no-domain") is True             # 域名格式无效
+    assert rc.recipient_invalid("a@sub.slow.com") is False       # fake 默认放行（未命中 = 有 MX）
+
+
+def test_recipient_check_cache_hit(monkeypatch, tmp_path):
+    import recipient_check as rc
+    calls = {"n": 0}
+
+    def counting(name, qtype, resolver, timeout=8):
+        calls["n"] += 1
+        return ([], "")
+    monkeypatch.setattr(rc, "_dns_query_udp", counting)
+    cache = str(tmp_path / "mx_cache.json")
+    assert rc.probe_domain("dead.com", cache_path=cache)["status"] == "invalid"
+    before = calls["n"]
+    assert rc.probe_domain("dead.com", cache_path=cache)["status"] == "invalid"
+    assert calls["n"] == before, "缓存命中不再打 DNS"
+
+
+def test_recipient_check_domain_block_flow(tmp_path):
+    import recipient_check as rc
+    unsub = tmp_path / "unsubscribed.csv"
+    assert rc.domain_blocked("x@blocked.io", unsub) is False
+    assert rc.record_bounce_and_maybe_block(tmp_path, "blocked.io", unsub_path=unsub) is False
+    assert rc.record_bounce_and_maybe_block(tmp_path, "blocked.io", unsub_path=unsub) is True
+    assert rc.domain_blocked("x@blocked.io", unsub) is True
+    assert rc.record_bounce_and_maybe_block(tmp_path, "blocked.io", unsub_path=unsub) is False  # 已拉黑不重复写行
+
+
+def test_add_contact_mx_gate_blocks_invalid_domain(monkeypatch, tmp_path):
+    """MX 硬闸：域名无效的联系人拒收入库，公司 lead 保留。"""
+    import recipient_check as rc
+    monkeypatch.setattr(rc, "_dns_query_udp",
+                        _fake_dns_responses({("dead.io", "MX"): ([], "NXDOMAIN")}))
+    conn = FakeConn()
+    conn.cur.fetchone_queue.append(campaign_row())
+    conn.cur.fetchall_queue.append([(1, "Acme Ltd")])
+    conn.cur.fetchall_queue.append([])
+    conn.cur.fetchall_queue.append([])
+    monkeypatch.setattr(lead_db, "get_conn", lambda: conn)
+    monkeypatch.setattr(lead_db, "campaign_dir", lambda t, c: tmp_path)
+    monkeypatch.setattr(lead_db, "load_target_config", lambda p: {})
+    f = tmp_path / "contacts.json"
+    f.write_text(json.dumps([
+        {"name": "Dead", "email": "dead@dead.io", "company": "Acme Ltd",
+         "email_source": "official_site", "confidence": "high"},
+        {"name": "Alive", "email": "alive@acme.com", "company": "Acme Ltd",
+         "email_source": "official_site", "confidence": "high"},
+    ]), encoding="utf-8")
+    args = type("A", (), {"json_file": str(f), "campaign_id": 7})()
+    assert lead_db.cmd_add_contact(args) == 0
+    params_list = [p for s, p in conn.cur.executed
+                   if s.startswith("INSERT INTO bs_ai_lead_gen_contacts")]
+    assert len(params_list) == 1 and params_list[0][6] == "alive@acme.com"
+
+
+def test_is_bounce_mail_features():
+    assert reply_monitor.is_bounce_mail(
+        {"from_addr": "postmaster@qq.com", "subject": "随便"}) is True
+    assert reply_monitor.is_bounce_mail(
+        {"from_addr": "someone@x.com",
+         "subject": "来自qq.com的退信 很抱歉您发送的邮件被退回"}) is True
+    assert reply_monitor.is_bounce_mail(
+        {"from_addr": "someone@x.com",
+         "subject": "Undeliverable: [EXT]:5 weeks saved"}) is True
+    assert reply_monitor.is_bounce_mail(
+        {"from_addr": "client@lendlease.com",
+         "subject": "RE: 5 weeks saved on wet-area fit-out"}) is False
+
+
+def test_resolve_bounce_target_via_email_id_and_body_fallback(tmp_path):
+    conn = FakeConn()
+    # email_id 归因：JOIN 查询返回 (email, contact_id)
+    conn.cur.fetchone_queue.append(("k@dead.io", 33))
+    addr, cid = reply_monitor._resolve_bounce_target(
+        conn.cur, {"email_id": 9}, "", {}, "sender@me.com")
+    assert addr == "k@dead.io" and cid == 33
+    # 正文提取兜底：命中联系人、排除发件邮箱自身
+    addr2, cid2 = reply_monitor._resolve_bounce_target(
+        conn.cur, None, "无法发送到 dead@x.io；From: sender@me.com",
+        {"dead@x.io": {"contact_id": 44}}, "sender@me.com")
+    assert addr2 == "dead@x.io" and cid2 == 44
+
+
+def test_cmd_dry_run_mx_gate_flags(monkeypatch, capsys, tmp_path):
+    """dry-run 对无效域名输出 BLOCK flag（不发送），正常域名不受影响。"""
+    import recipient_check as rc
+    monkeypatch.setattr(rc, "_dns_query_udp",
+                        _fake_dns_responses({("dead.io", "MX"): ([], "NXDOMAIN")}))
+    cfg = {"_mx_cache_path": str(tmp_path / "c.json"),
+           "_unsub_path": str(tmp_path / "unsub.csv")}
+    items = [
+        {"to": "a@dead.io", "subject_a": "Subject A line", "subject_b": "Subject B line",
+         "body": "hello", "confidence": "high", "email_source": "official_site",
+         "email_relevance": "relevant"},
+        {"to": "a@ok.io", "subject_a": "Subject A line", "subject_b": "Subject B line",
+         "body": "hello", "confidence": "high", "email_source": "official_site",
+         "email_relevance": "relevant"},
+    ]
+    send_emails.cmd_dry_run(items, cfg, {}, [], {})
+    out = capsys.readouterr().out
+    assert "a@dead.io" in out and "invalid domain" in out
+    assert "a@ok.io" in out
+
+
+def test_save_unsubscribed_merges_disk_rows(tmp_path, capsys):
+    """P1 回归：内存 dict 快照重写不得抹掉运行中途 append 的 domain:xxx 行。"""
+    import csv
+    unsub_dir = tmp_path
+    path = unsub_dir / "unsubscribed.csv"
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["email", "date", "reason"])
+        w.writeheader()
+        w.writerow({"email": "domain:blocked.io", "date": "2026-12-24",
+                    "reason": "domain_hard_bounces"})
+    # 内存快照只含 email 行（load 时的旧状态，无 domain 行）
+    send_emails.save_unsubscribed(unsub_dir, {
+        "bounce@x.com": {"email": "bounce@x.com", "date": "2026-12-24",
+                         "reason": "bounce_hard"}})
+    rows = list(csv.DictReader(open(path, encoding="utf-8-sig", newline="")))
+    keys = {r["email"] for r in rows}
+    assert "domain:blocked.io" in keys, "运行中途 append 的整域拉黑行不得被重写抹除"
+    assert "bounce@x.com" in keys
+
+
+def test_finalize_bounce_files_unsub_and_block(tmp_path):
+    """commit 后文件侧动作：地址进退订 + 达阈值整域拉黑。"""
+    unsub_dir = tmp_path
+    actions = [("b1@blocked.io", "blocked.io"), ("b2@blocked.io", "blocked.io"),
+               (None, None)]
+    blocked = reply_monitor.finalize_bounce_files(actions, unsub_dir)
+    assert blocked == ["blocked.io"]
+    unsub = (unsub_dir / "unsubscribed.csv").read_text(encoding="utf-8")
+    assert "b1@blocked.io" in unsub and "domain:blocked.io" in unsub
+    assert reply_monitor.finalize_bounce_files(
+        [("b1@blocked.io", "blocked.io")], unsub_dir) == []

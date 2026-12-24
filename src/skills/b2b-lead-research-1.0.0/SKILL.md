@@ -8,7 +8,7 @@ description: >
   适用于外贸开发、客户线索挖掘、lead generation、市场摸底等场景，
   覆盖海外市场（LinkedIn/X/WhatsApp 等）与国内市场（微博/抖音/小红书/知乎/B站/
   视频号/QQ 等企业号与关键人个人号）。
-version: 1.2.0
+version: 1.3.0
 init_script: lead_db.py
 requires_tools: [web_search, web_fetch]
 metadata:
@@ -119,7 +119,8 @@ metadata:
 | `hook_library.py` | 强钩子库：按业务+市场分区沉淀钩子实例与战绩（register/add/add-market/record/recommend/list/seed）；存储在租户级 JSON |
 | `email_deobfuscate.py` | 邮箱反混淆（ROT13 `data-enc-email` / Cloudflare / `[at]` / HTML 实体），纯标准库，`--selftest` 自检；官网巡检抽取邮箱时必须启用 |
 | `facts_builder.py` | 把批量官网报告压成每家 ≤300 字的紧凑事实表并按 25 家切块（纯规则，不调模型），200 家规模防上下文爆窗 |
-| `email_verify.py` | 邮箱格式/MX 校验 |
+| `email_verify.py` | 邮箱格式/MX 校验（**人工批量校验工具**，含拼写纠正，不自动接闸口） |
+| `recipient_check.py` | 收件域名 MX 硬闸引擎（add-contact 入库闸 + 缓存 + 域名退信拉黑；双技能一致副本，与 b2b-email-sender sha256 一致） |
 | `email_rules.py` | 职能相关性判定（三道闸门共用口径；与 b2b-email-sender 副本 sha256 一致，由单测保证） |
 
 `lead_db.py` 挖掘侧常用子命令：
@@ -131,7 +132,7 @@ python lead_db.py add-lead --campaign-id ID --json-file F              # 检索�
 python lead_db.py set-lead-profile --campaign-id ID --company C --summary S --profile-file F
 python lead_db.py set-status --campaign-id ID --company C --status S [reason]
 python lead_db.py set-status-batch --campaign-id ID --data F           # 批量改状态：JSON 数组（--data 不传从 stdin 读），单事务
-python lead_db.py add-contact --campaign-id ID --json-file F           # 联系人入库（闸门强制）
+python lead_db.py add-contact --campaign-id ID --json-file F           # 联系人入库（闸门强制：无关职能/公开窗口/收件域名无 MX 必拒收）
 python lead_db.py add-channel --campaign-id ID --json-file F           # 多渠道坐标入库（枚举/E.164/@handle 校验 + phone_type 推断 + 去重）
 python lead_db.py list-channels --campaign-id ID [--contact-id CID]
 python lead_db.py add-email-draft --campaign-id ID --contact-id CID \

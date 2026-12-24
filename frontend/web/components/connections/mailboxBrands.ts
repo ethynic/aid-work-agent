@@ -68,6 +68,8 @@ export interface MailboxBrand {
   authFailure?: MailboxFailure
   /** 企业邮箱专属的一句前缀说明 */
   noticePrefix?: string
+  /** 个人邮箱外发风险提示（获客场景易被对方拦截，建议公司域名邮箱），选择该品牌时展示 */
+  outboundWarning?: string
 }
 
 /** 弹窗表单的值 */
@@ -121,6 +123,8 @@ const BRANDS: Record<MailboxBrandKey, MailboxBrand> = {
       text: '请确认填写的是授权码而不是登录密码。首次使用需要先在 QQ 邮箱设置中开启 IMAP/SMTP 服务。',
       helpLinkText: '查看获取步骤',
     },
+    outboundWarning:
+      '个人邮箱发大量开发信容易被对方拦截或直接进垃圾箱（共享发信通道、新账号信誉低、海外到达率差），每日发信量上限也低。获客外发建议使用公司域名邮箱，并配齐 SPF、DKIM、DMARC 记录。',
   },
   '163': {
     key: '163', kind: 'suffix', group: 'personal', name: '163邮箱', domain: '163.com',
@@ -150,6 +154,8 @@ const BRANDS: Record<MailboxBrandKey, MailboxBrand> = {
       text: '请确认填写的是授权码而不是登录密码。首次使用需要先在 163 邮箱设置中开启 IMAP/SMTP 服务。',
       helpLinkText: '查看获取步骤',
     },
+    outboundWarning:
+      '个人邮箱发大量开发信容易被对方拦截或直接进垃圾箱（共享发信通道、新账号信誉低、海外到达率差），每日发信量上限也低。获客外发建议使用公司域名邮箱，并配齐 SPF、DKIM、DMARC 记录。',
   },
   outlook: { key: 'outlook', kind: 'reserved', group: 'personal', name: 'Outlook', tileHint: '后续接入', serverSets: [] },
   icloud: { key: 'icloud', kind: 'reserved', group: 'personal', name: 'iCloud 邮箱', tileHint: '后续接入', serverSets: [] },

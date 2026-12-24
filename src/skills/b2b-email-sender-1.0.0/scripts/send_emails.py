@@ -93,6 +93,7 @@ try:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from email_rules import assess_email, load_target_config
     from mailbox_resolver import resolve_mailbox_or_die
+    import recipient_check
     from tracking_key import get_or_create_key
     from lead_db import (campaign_dir, get_conn, get_identity, get_campaign,
                          NamedTupleCursor)
@@ -179,13 +180,18 @@ def load_unsubscribed(campaign_dir):
 
 def save_unsubscribed(campaign_dir, data):
     path = Path(campaign_dir) / "unsubscribed.csv"
+    # 合并磁盘现状再重写：recipient_check / reply_monitor 会在运行中途直接
+    # append 行（含 domain:xxx 整域拉黑行），内存 dict 是 load 时的旧快照，
+    # 直接全量重写会把这些行抹掉（2026-12-24 独立验证 P1）。
+    merged = dict(load_unsubscribed(campaign_dir))
+    merged.update(data)
     with open(path, "w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["email", "date", "reason"])
         w.writeheader()
-        for row in data.values():
+        for row in merged.values():
             w.writerow({"email": row["email"], "date": row.get("date", ""),
                         "reason": row.get("reason", "")})
-    print(f"unsubscribed list saved: {len(data)} entries -> {path}")
+    print(f"unsubscribed list saved: {len(merged)} entries -> {path}")
 
 
 def load_log(campaign_dir):
@@ -462,6 +468,7 @@ def cmd_dry_run(items, cfg, unsubscribed, log_rows=None, target_config=None):
 
     domains = {}
     groups = {}
+    invalid_domains = set()  # MX 硬闸探测结果（域名单次探测，全队列复用）
     for i, item in enumerate(items, 1):
         to = item.get("to", "").strip().lower()
         d = domain_of(to)
@@ -469,6 +476,13 @@ def cmd_dry_run(items, cfg, unsubscribed, log_rows=None, target_config=None):
         flags = []
         if to in unsubscribed:
             flags.append("SKIP: on unsubscribe list")
+        if d and recipient_check.domain_blocked(to, unsub_path=cfg.get("_unsub_path", "unsubscribed.csv")):
+            flags.append(f"SKIP: domain blocked by hard bounces ({d})")
+        if d and d not in invalid_domains:
+            if recipient_check.domain_invalid(d, cache_path=cfg.get("_mx_cache_path")):
+                invalid_domains.add(d)
+        if d in invalid_domains:
+            flags.append(f"BLOCK: invalid domain — {d} 无 MX/A 记录，必退信，不入发送队列")
         if item.get("confidence") == "low":
             flags.append("BLOCK: low confidence — verify address before sending, "
                          "or switch channel to the website contact form")
@@ -681,13 +695,33 @@ def main():
     already_sent = {r["to"].lower() for r in log_rows if r.get("status") == "sent"}
 
     queue = []
+    invalid_domains = set()  # 本轮已确认无效的收件域名（MX 硬闸，探测一次全队列复用）
     for item in items:
         to = item.get("to", "").strip().lower()
+        dom = domain_of(to)
+        # 域名级退信拉黑：unsubscribed.csv 中的 domain:xxx 行整域跳过
+        if dom and recipient_check.domain_blocked(to, unsub_path=Path(tenant_leadgen_dir) / "unsubscribed.csv"):
+            print(f"skip (domain blocked: {dom}): {to}")
+            if not args.dry_run:  # dry-run 只读预检，不改 emails 状态
+                record_result(tenant_id, item.get("email_id"), "failed",
+                              error="domain_blocked_by_bounces")
+            continue
         if to and to in unsubscribed:
             print(f"skip (unsubscribed): {to}")
             continue
         if to in already_sent:
             print(f"skip (already sent): {to}")
+            continue
+        # MX 硬闸：收件域名无 MX/A 记录 = 必退信，跳过并回写 failed（fail-open：
+        # DNS 故障 unknown 不拦）。落库到发送有时间差，入库闸口之外再验一次。
+        if dom and dom not in invalid_domains:
+            if recipient_check.domain_invalid(dom, cache_path=str(cdir / "logs" / "mx_cache.json")):
+                invalid_domains.add(dom)
+        if dom in invalid_domains:
+            print(f"skip (invalid domain: {dom}): {to}")
+            if not args.dry_run:  # dry-run 只读预检，不改 emails 状态
+                record_result(tenant_id, item.get("email_id"), "failed",
+                              error="domain_invalid_no_mx")
             continue
         queue.append(item)
 
@@ -700,6 +734,10 @@ def main():
     print(f"target functions: {targets or '(no restriction)'}")
 
     if args.dry_run:
+        # dry-run 也过 MX 硬闸与域名拉黑（结果只进 flags 展示，不改状态）；
+        # 缓存路径与退订名单路径经 cfg 传入，供 cmd_dry_run 内部探测使用
+        cfg["_mx_cache_path"] = str(cdir / "logs" / "mx_cache.json")
+        cfg["_unsub_path"] = str(tenant_leadgen_dir / "unsubscribed.csv")
         cmd_dry_run(queue, cfg, unsubscribed, log_rows, tcfg)
         return 0
 
@@ -847,6 +885,13 @@ def main():
                     if kind in ("hard", "blacklist"):
                         bounced += 1
                         unsubscribed[to] = {"email": to, "date": today, "reason": f"bounce_{kind}"}
+                        # 域名退信计数：同域 24h 内硬退达阈值 -> 整域拉黑（unsubscribed.csv
+                        # 追加 domain:xxx 行），后续轮次发送前整域跳过
+                        if recipient_check.record_bounce_and_maybe_block(
+                                tenant_leadgen_dir, domain_of(to),
+                                unsub_path=Path(tenant_leadgen_dir) / "unsubscribed.csv"):
+                            print(f"     DOMAIN BLOCKED -> {domain_of(to)} "
+                                  f"(repeated hard bounces); added to unsubscribe list")
                         print(f"[{i}] HARD BOUNCE -> {to}; added to unsubscribe list")
                         record_result(tenant_id, email_id, "bounced",
                                       error=f"bounce_{kind}: {detail}"[:200])

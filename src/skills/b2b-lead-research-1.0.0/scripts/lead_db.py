@@ -39,6 +39,7 @@ from pathlib import Path
 # 同目录工具共用同一套职能判定口径（原包 email_rules.py，原样移植）
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from email_rules import assess_email, load_target_config  # noqa: E402
+from recipient_check import domain_invalid  # noqa: E402  # 收件域名 MX 硬闸（双技能一致副本）
 
 # 平台 get_db_connection 默认 RealDictCursor（字典行），本脚本按元组语义取值
 # （下标/解包/dict(zip)），游标必须显式指定 NamedTupleCursor
@@ -962,6 +963,17 @@ def cmd_add_contact(args):
                 rejected.append(f"  ! {email or '(no email)'} [{function or '?'}] "
                                 f"是公开联系窗口，无具体负责人，不入联系人表")
                 continue
+
+            # 收件域名 MX 硬闸：域名无 MX/A 记录 = 域名无效，必退信，
+            # 不入联系人表（公司 lead 保留——网站/背景信息仍有价值）。
+            # fail-open：DNS 查询故障（unknown）不拦，宁退信不误杀。
+            # 探测结果按域名缓存（campaign 级），批量导入同域只查一次 DNS。
+            if email:
+                _mx_cache = campaign_dir(tenant_id, args.campaign_id) / "logs" / "mx_cache.json"
+                if domain_invalid(email.rpartition("@")[2], cache_path=str(_mx_cache)):
+                    rejected.append(f"  ! {email} 收件域名无 MX/A 记录（域名无效），"
+                                    f"不入库不发送")
+                    continue
 
             # 关联 lead：按公司名匹配，找不到自动补建 lead 行
             lead_id = lead_by_key.get(norm_company(company))

@@ -217,6 +217,16 @@
         <a :href="brand.help.href" target="_blank" rel="noopener noreferrer" class="mt-2 inline-block text-primary-600 hover:underline">{{ bt('helpLinkText', brand.help.linkText) }}</a>
       </HelpExpand>
 
+      <!-- 个人邮箱外发风险提示：获客场景易被对方拦截，建议公司域名邮箱 -->
+      <div v-if="outboundWarning" class="rounded-lg border border-warning-200 bg-warning-50 p-3 text-xs leading-5 text-warning-800">
+        <div class="flex items-start gap-1.5">
+          <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+          </svg>
+          <span>{{ outboundWarning }}</span>
+        </div>
+      </div>
+
       <!-- 测试邮件说明 -->
       <div class="rounded-lg border border-default bg-canvas p-3 text-xs leading-5 text-muted">
         {{ noticePrefix }}{{ $t('connections.dialog.testMailNotice') }}
@@ -317,6 +327,7 @@ const failureText = computed(() => (failurePrefix.value ? (t(`${failurePrefix.va
 const failureHelpLink = computed(() => (failurePrefix.value && te(`${failurePrefix.value}.helpLink`) ? (t(`${failurePrefix.value}.helpLink`) as string) : ''))
 
 const noticePrefix = computed(() => (brand.value.noticePrefix ? bt('noticePrefix', brand.value.noticePrefix) : ''))
+const outboundWarning = computed(() => (brand.value.outboundWarning ? bt('outboundWarning', brand.value.outboundWarning) : ''))
 const helpSteps = computed(() => {
   const steps = brand.value.help?.steps
   if (!steps) return []

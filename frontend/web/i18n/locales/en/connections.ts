@@ -71,6 +71,7 @@ export default {
         text: 'Make sure you entered the auth code, not the login password. First-time use requires enabling IMAP/SMTP service in QQ Mail settings.',
         helpLink: 'View setup steps',
       },
+      outboundWarning: 'Personal mailboxes sending bulk outreach easily get blocked or land in spam (shared sending pool, low reputation for new accounts, poor overseas deliverability), with low daily sending caps. For customer outreach, use a company domain mailbox with SPF, DKIM and DMARC records configured.',
     },
     '163': {
       tileHint: 'Fill in your account and auth code',
@@ -91,6 +92,7 @@ export default {
         text: 'Make sure you entered the auth code, not the login password. First-time use requires enabling IMAP/SMTP service in 163 Mail settings.',
         helpLink: 'View setup steps',
       },
+      outboundWarning: 'Personal mailboxes sending bulk outreach easily get blocked or land in spam (shared sending pool, low reputation for new accounts, poor overseas deliverability), with low daily sending caps. For customer outreach, use a company domain mailbox with SPF, DKIM and DMARC records configured.',
     },
     outlook: { tileHint: 'Coming soon' },
     icloud: { tileHint: 'Coming soon' },

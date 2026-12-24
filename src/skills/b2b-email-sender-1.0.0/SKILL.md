@@ -5,7 +5,7 @@ description: >
   并完成发送后核验（退信分类、打开回拉、钩子战绩回写、回复监控）。
   本技能不挖掘、不写话术；数据全部来自数据库当前 campaign。
   适用于邮件批量发送、发送结果核验、回复监控、定时循环发送等场景。
-version: 1.0.0
+version: 1.1.0
 requires_tools: []
 metadata:
   openclaw:
@@ -102,6 +102,7 @@ metadata:
 | `reply_monitor.py` | 回复监控：IMAP 轮询 -> 归属 -> 去重 -> LLM 意图判定 -> 意向通知/退订 |
 | `domain_check.py` | SPF/DKIM/DMARC 体检（**仅用户指令时调用**；`--json` 恒 exit 0，看 `summary.fail`） |
 | `email_rules.py` | 职能对口判定（发送闸门口径，与挖掘侧副本 sha256 一致） |
+| `recipient_check.py` | 收件域名 MX 硬闸（发送前/退信闭环用；双技能一致副本，与挖掘侧 sha256 一致） |
 | `hook_library.py` | 钩子战绩回写（薄壳 -> 权威副本；发送后 `record` 用） |
 
 ## 执行流程（6 步）
@@ -208,6 +209,11 @@ campaign 彻底不再循环时加 `--cancel` 直接取消任务。
 In-Reply-To/References 中已发 message_id（退化为发件人邮箱）归属 campaign ->
 按 Message-ID 幂等去重 -> LLM 意图判定（计费走后台用量）-> 有意向站内信+渠道通知、
 负面回复进退订名单、线索状态推进 replied。历史遗留 intent 为空的行会在每轮自动补判。
+
+退信邮件（postmaster/mailer-daemon 发件人或主题含退信特征）**不进意图判定**：
+replies 表以 `intent='bounce'` 落库（幂等去重 + 审计），原收件地址自动进退订名单
+（`bounce_hard`），邮件状态置 bounced；同域名 24 小时内硬退达 2 次 ->
+整域拉黑（unsubscribed.csv 追加 `domain:xxx` 行），后续发送整域跳过。
 
 ## 用户沟通口径（发送汇报）
 
