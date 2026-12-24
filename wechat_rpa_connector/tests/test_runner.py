@@ -6,6 +6,7 @@
 import time
 
 import pytest
+from unittest.mock import MagicMock
 
 from connector.config import Settings
 from connector.platform_client import PlatformError
@@ -191,3 +192,49 @@ class TestTargetsChangeDetection:
         rt._consume_heartbeat_response({"ok": True, "targets_updated": [
             {"target_type": "group", "chat_name": "群B", "chat_id": "888@chatroom"}]})
         assert rt.target_filter is f
+
+
+class TestHeartbeatLoginQr:
+    """掉线期登录二维码随心跳上报：仅 offline 且捕获成功才携带。"""
+
+    def _mk(self, env, client):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, client)
+        rt.fetch_detail()
+        return rt
+
+    def test_offline_with_qr_carries_login_qr(self, env, monkeypatch):
+        from connector.login_qr import _render_qr_png
+        import base64
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)  # db_storage 空 → monitor 未启动 → offline
+        rt.sender.desktop = MagicMock()
+        rt.sender.desktop.screenshot.return_value = {
+            "failed": False,
+            "image": base64.b64encode(_render_qr_png(
+                "https://login.weixin.qq.com/j/x8kQ2mN1AbCd")).decode("ascii"),
+        }
+        monkeypatch.setattr("connector.login_qr._decode_wechat_qr",
+                            lambda png: "https://login.weixin.qq.com/j/x8kQ2mN1AbCd")
+        rt._send_heartbeat()
+        hb = client.heartbeats[0]
+        assert hb["wechat_online"] is False
+        assert hb["login_qr"]["source"] == "decoded"
+        assert hb["login_qr"]["png_b64"]
+
+    def test_online_carries_no_login_qr(self, env, monkeypatch):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        rt.sender.desktop = MagicMock()
+        monkeypatch.setattr(rt, "_wechat_online", lambda status: True)
+        rt._send_heartbeat()
+        assert client.heartbeats[0]["wechat_online"] is True
+        assert "login_qr" not in client.heartbeats[0]
+
+    def test_offline_capture_failure_omits_login_qr(self, env):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        rt.sender.desktop = MagicMock()
+        rt.sender.desktop.screenshot.side_effect = RuntimeError("boom")
+        rt._send_heartbeat()
+        assert "login_qr" not in client.heartbeats[0]

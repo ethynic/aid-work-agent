@@ -617,3 +617,4 @@ PostgreSQL（去重表）：
 | `wrc_merge` | `wrc_merge:{bind_id}:{session_id}` | 35s | 同群 30s 合并判定窗口 SETNX 占坑；到期统一判定 | 自然过期 |
 | `wrc_rate` | `wrc_rate:{bind_id}:{acct\|grp\|burst\|circuit}:{key或桶}` | 10min~2天 | M4 风控计数器（日限计数 TTL 2 天、突发桶 TTL 10min、熔断 TTL 30min） | 绑定删除时 `delete_cached_pattern` |
 | `wrc_alert` | `wrc_alert:{bind_id}:state`、`wrc_alert:summary` | 2天 / 150s | M5 告警态（hb_miss/offline_cnt 计数 + 各告警项在途标记）；summary 为全体绑定汇总供健康页采集器读取 | 绑定删除/停用时 `delete_cached_pattern`；每轮扫描覆盖 |
+| `wrc_qr` | `wrc_qr:{bind_id}` | 180s | 掉线期登录二维码 JSON（png_b64/source/ts，连接器心跳仅在 wechat_online=false 时携带并刷新）；account_offline 断联通知扫码直链与绑定详情页消费 | 恢复在线时心跳主动删除；绑定删除 `delete_cached_pattern`；自然过期 |

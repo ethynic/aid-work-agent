@@ -178,3 +178,72 @@ async def status_transition(config_id: str, request: Request):
     logger.info("wechat_rpa 绑定状态流转 bind=%s %s->%s (by %s)",
                 config_id, current, target, row["_admin"].get("user_id"))
     return {"success": True, "status": target}
+
+
+# ============== 掉线期登录二维码（断联通知附件，2026-12-24）==============
+
+# 断联通知里的扫码直链票据 TTL：二维码本体随心跳持续刷新（Redis TTL 180s），
+# 票据有效期须覆盖「通知发出 → 客户点开」的间隔（IM 通知可能积压数分钟后才看），
+# 与通知文本中的有效期提示保持一致
+LOGIN_QR_TICKET_TTL_SECONDS = 3600
+
+
+def _admin_or_ticket(request: Request, row: Dict[str, Any]) -> None:
+    """require_admin（绑定归属校验）或下载票据兜底（middleware 已验签，
+    此处只核对票据租户与绑定归属一致）。"""
+    from fastapi import HTTPException as _HTTPException
+    try:
+        _load_own_bind(request, row["config_id"])
+        return
+    except (_HTTPException, ApiError):
+        pass
+    from src.core.download_ticket import payload_is_admin
+    payload = getattr(request.state, "ticket_payload", None)
+    if payload_is_admin(payload) and payload.get("tenant_id") == row.get("tenant_id"):
+        return
+    raise ApiError(status_code=403, error="无权访问此绑定的登录二维码",
+                   error_code="forbidden")
+
+
+@router.get("/{config_id}/login-qr")
+async def login_qr(config_id: str, request: Request):
+    """掉线期登录二维码 PNG 直出（管理员认证或下载票据）。
+
+    断联通知（account_offline）附的扫码直链指向本端点：管理员认证访问供
+    绑定详情页 <img> 使用；通知外发场景用 login-qr_ticket 换票据直链
+    （IM 内置浏览器/新窗口无法携带认证 header）。二维码由连接器心跳在
+    wechat_online=false 时持续刷新（Redis TTL 180s），已过期/连接器也离线
+    时返回 404——通知文本须说明「过期请稍后再试或打开 selkies 网页扫码」。
+    """
+    row = ChannelConfigDB.get_by_id(config_id)
+    if not row or row.get("channel_type") != CHANNEL_TYPE:
+        raise ApiError(status_code=404, error="绑定不存在", error_code="not_found")
+    _admin_or_ticket(request, row)
+    cached = get_cached(CacheKeys.WECHAT_RPA_LOGIN_QR, config_id)
+    png_b64 = cached.get("png_b64") if isinstance(cached, dict) else ""
+    if not png_b64:
+        raise ApiError(status_code=404, error="登录二维码不可用（已过期或连接器未上报）",
+                       error_code="login_qr_unavailable")
+    import base64 as _b64
+    from fastapi import Response
+    png = _b64.b64decode(png_b64)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@router.post("/{config_id}/login-qr_ticket")
+async def login_qr_ticket(config_id: str, request: Request):
+    """签发登录二维码票据直链（管理员认证）。"""
+    from src.core.download_ticket import issue_download_ticket
+    admin = require_admin(request)
+    row = ChannelConfigDB.get_by_id(config_id)
+    if not row or row.get("channel_type") != CHANNEL_TYPE:
+        raise ApiError(status_code=404, error="绑定不存在", error_code="not_found")
+    if row.get("tenant_id") != admin.get("tenant_id"):
+        raise ApiError(status_code=403, error="无权操作此绑定", error_code="forbidden")
+    path = f"/api/saas/channels/wechat-rpa/{config_id}/login-qr"
+    ticket = issue_download_ticket(path, row.get("tenant_id"), admin.get("user_id"),
+                                   admin.get("role"),
+                                   ttl_seconds=LOGIN_QR_TICKET_TTL_SECONDS)
+    return {"success": True, "ticket": ticket,
+            "expires_in": LOGIN_QR_TICKET_TTL_SECONDS}

@@ -106,14 +106,16 @@ class TestCircuit:
         s._process_one(state.pending_outbound()[-1])
         assert len(state.pending_outbound()) == n + 1
 
-    def test_sent_unverified_counts_as_fail(self, env):
+    def test_sent_unverified_uses_separate_streak(self, env):
+        # F2（2026-12-24）：unverified 与 failed 分开计数，不进 consecutive_fail
         state, _ = env
         desktop = FakeDesktop(status="sent", verified=False)
         s = _mk(env, desktop=desktop)
         _item(env, 1)
         s._process_one(state.pending_outbound()[0])
         assert s.stats["sent_unverified"] == 1
-        assert s.consecutive_fail == 1
+        assert s.unverified_streak == 1
+        assert s.consecutive_fail == 0
 
     def test_success_resets(self, env):
         state, _ = env

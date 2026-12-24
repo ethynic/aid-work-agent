@@ -120,6 +120,8 @@ PRESET_RULES = (
     # wechat_rpa 绑定告警（M5，设计 §5.3）：连接器离线/账号掉线通知触达租户管理员
     ('wechat_rpa.connector_offline', '微信渠道连接器离线', {}, 'tenant_admins'),
     ('wechat_rpa.account_offline', '微信账号掉线', {}, 'tenant_admins'),
+    # 登录账号与接管账号配置不符（config_drift，2026-12-24 用户裁决按断联通知触达）
+    ('wechat_rpa.config_drift', '微信渠道登录账号不符', {}, 'tenant_admins'),
 )
 
 # 规则引擎可配置事件白名单（租户管理员 CRUD 边界；task.* 用户任务事件不进

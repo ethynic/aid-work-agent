@@ -100,6 +100,7 @@
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
 | 20261222-1847 | 企微账号掉线群推送 | 🔧 部分完成（待真机验收） | 自动聊天配置的企微账号未登录、未运行或设备离线时，推送群机器人或邮箱并发站内信 | [设计](design/wecom/wecom-conversation-operations-design.md)（§9.3） | [计划](plans/plan-wecom-proxy-event-driven.md#p77-企微账号掉线群推送2026-12-22) |
+| 20261224-1900 | wechat_rpa 断联通知附登录二维码 | 🔧 部分完成（开发完成待部署验证） | 掉线期连接器心跳抓屏解码登录二维码上报（wrc_qr 180s），account_offline 通知附 1h 票据扫码直链；登录账号与接管账号不符（config_drift）按断联触达新增 wechat_rpa.config_drift 事件；绑定详情页掉线时内嵌二维码。遗留：真实登录窗解码需账号所有者配合登出后实测。 | [设计](weixin/wechat-rpa-channel-design.md)（§5.3） | — |
 | 20261216-1130 | wechat_rpa 微信渠道（个人微信 RPA） | 🔧 部分完成（M0~M5 真机验收 11 用例全过 2026-12-24：@前缀/轮询/弹窗/DictCursor/时区五修复；M6 长跑待开发） | 连接器+渠道适配器接入个人微信：群/单聊监控、触发判定、知识库回答、计费审计与风控限频、运维告警与绑定管理后台；Phase 1 仅触发式回复，主动消息分档灰度。 | [设计](weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-wechat-rpa-channel.md)；[真机验收用例](plans/plan-wechat-rpa-realdevice-acceptance.md) |
 | 20261211-1405 | wecom_kf 身份模式拆分（assignee_proxy/visitor_self） | ✅ 已完成开发（78327ef4 + web_c hint 口径对齐，待部署） | SKILL.md 声明 identity_mode + 定义列/管理页编辑 + delegate_login 等三处工具门禁，修复 AI系统助手绕过短信验证事故；web_c 按指南核对前提并统一留资归属 hint。 | [参考](channel/web_c/web-c-identity-mode-guide.md)（含 web_c 接入指南） | — |
 | 20261106-1145 | wecom_kf 人工超时智能体接管 | 📋 待开发（设计待评审） | 转人工后人工超时限无发言且客户来新消息时，自动结束人工会话切回智能体接待（企业微信状态图 3 只能转 4，无热切换）；含 reason 白名单豁免、接管标记与审计字段、配置字段及前端表单。 | [设计](channel/wecom_kf/wecom_kf_design.md)（§十五） | — |

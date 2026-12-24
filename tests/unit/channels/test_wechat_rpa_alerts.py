@@ -106,7 +106,8 @@ class TestScanOnce:
             assert pub.call_count == 1
             assert pub.call_args.args[1] == "account_offline"
 
-    def test_config_drift_no_notification(self, fake_redis):
+    def test_config_drift_notification(self, fake_redis):
+        # 2026-12-24 用户裁决：登录账号与接管账号不符也算断联，按断联通知触达
         fake_redis.set("wrc_hb:bind_1", _hb(drift=True), ex=300)
         with patch("src.saas.db.channel_config_db.ChannelConfigDB.list_by_channel_type",
                    return_value=[_bind()]), \
@@ -114,7 +115,8 @@ class TestScanOnce:
             alerts.scan_once()
         state = alerts.load_state("bind_1")
         assert "config_drift" in state["alerts"]
-        pub.assert_not_called()  # 漂移只进健康页，不触达通知
+        assert pub.call_count == 1
+        assert pub.call_args.args[1] == "config_drift"
         assert alerts.is_drift("bind_1") is True
         assert alerts.get_summary()["drift"] == 1
 

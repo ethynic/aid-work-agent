@@ -29,6 +29,18 @@
           <BaseBadge v-if="detail.rate.circuit_open" intent="warning">{{ $t('saasChannel.channelConfig.wechatRpa.detail.circuitOpen') }}</BaseBadge>
           <span v-if="detail.heartbeat.monitor && detail.heartbeat.monitor.last_error" class="text-danger-600">{{ detail.heartbeat.monitor.last_error }}</span>
         </div>
+        <!-- 掉线期登录二维码（断联恢复）：账号掉线时连接器心跳持续上报重渲二维码 -->
+        <div v-if="detail.alerts.account_offline" class="mt-2 rounded-lg border border-default bg-canvas p-3">
+          <p class="text-sm font-medium text-default">{{ $t('saasChannel.channelConfig.wechatRpa.detail.loginQrTitle') }}</p>
+          <p class="text-xs text-muted mt-1">{{ $t('saasChannel.channelConfig.wechatRpa.detail.loginQrHint') }}</p>
+          <div class="mt-2 flex items-start gap-4">
+            <img v-if="loginQrUrl" :src="loginQrUrl" class="w-40 h-40 rounded border border-default bg-white" :alt="$t('saasChannel.channelConfig.wechatRpa.detail.loginQrTitle')" @error="loginQrError = true" />
+            <span v-else-if="loginQrError" class="text-xs text-danger-600">{{ $t('saasChannel.channelConfig.wechatRpa.detail.loginQrExpired') }}</span>
+          </div>
+          <BaseButton intent="ghost" size="sm" class="mt-2" :disabled="loginQrLoading" @click="loadLoginQr">
+            {{ loginQrLoading ? $t('common.state.loading') : $t('saasChannel.channelConfig.wechatRpa.detail.loginQrRefresh') }}
+          </BaseButton>
+        </div>
       </div>
 
       <!-- 监控对象 -->
@@ -66,7 +78,7 @@ import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
-import { getWechatRpaBindingDetail, getWechatRpaOutbound, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
+import { getWechatRpaBindingDetail, getWechatRpaOutbound, getWechatRpaLoginQrTicket, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
 
 const props = defineProps<{ modelValue: boolean; configId: string }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; changed: [] }>()
@@ -88,6 +100,38 @@ const hbAgeText = computed(() => {
   if (!ts) return t('saasChannel.channelConfig.wechatRpa.detail.noHeartbeat')
   const age = Math.max(0, Math.floor(Date.now() / 1000) - Number(ts))
   return t('saasChannel.channelConfig.wechatRpa.detail.heartbeatAge', { sec: age })
+})
+
+// 掉线期登录二维码：先换票据直链再内嵌展示（直链无法携带认证 header）
+const API_BASE = `${import.meta.env.VITE_API_BASE_URL || '/api'}/saas`
+const loginQrUrl = ref('')
+const loginQrError = ref(false)
+const loginQrLoading = ref(false)
+
+async function loadLoginQr() {
+  if (!props.configId || loginQrLoading.value) return
+  loginQrLoading.value = true
+  try {
+    const res = await getWechatRpaLoginQrTicket(props.configId)
+    if (res.success && res.ticket) {
+      // 换新票据后加时间戳避免 <img> 复用失败缓存
+      loginQrUrl.value = `${API_BASE}/channels/wechat-rpa/${props.configId}/login-qr?ticket=${res.ticket}&t=${Date.now()}`
+      loginQrError.value = false
+    } else {
+      loginQrUrl.value = ''
+      loginQrError.value = true
+    }
+  } catch {
+    loginQrUrl.value = ''
+    loginQrError.value = true
+  } finally {
+    loginQrLoading.value = false
+  }
+}
+
+watch(() => [props.modelValue, detail.value?.alerts?.account_offline], ([open, offline]) => {
+  if (open && offline) loadLoginQr()
+  if (!open) { loginQrUrl.value = ''; loginQrError.value = false }
 })
 
 async function loadAll() {

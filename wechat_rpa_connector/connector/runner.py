@@ -199,11 +199,12 @@ class BindRuntime:
 
     def _send_heartbeat(self):
         status = self.monitor.read_status_file() or {}
+        online = self._wechat_online(status)
         payload = {
             "connector_version": self.connector_version,
             "account_name": self.account_name or self.account_wxid,
             "account_wxid": self.account_wxid,
-            "wechat_online": self._wechat_online(status),
+            "wechat_online": online,
             "monitor": {
                 "alive": self.monitor.alive(),
                 "restarts": self.monitor.restarts,
@@ -221,6 +222,15 @@ class BindRuntime:
             "recent_chats": (status.get("chats") or [])[:100],
             "pending_buffer": self.state.pending_count(self.bind_id),
         }
+        # 掉线期登录二维码捕获（断联通知附件）：仅掉线且解码成功才携带；
+        # 失败返回 None 不携带，绝不影响心跳主链路（capture_login_qr 内部吞异常）
+        if not online:
+            from .login_qr import capture_login_qr
+            login_qr = capture_login_qr(self.sender.desktop)
+            if login_qr:
+                payload["login_qr"] = login_qr
+                log.info("bind=%s 掉线期登录二维码已捕获上报（source=%s）",
+                         self.bind_id, login_qr.get("source"))
         resp = self.client.heartbeat(self.bind_id, self.token, payload)
         self.last_heartbeat_ok = True
         if isinstance(resp, dict):

@@ -13,7 +13,9 @@
 
 告警态与计数全部存 Redis（wrc_alert 前缀，CacheKeys.WECHAT_RPA_ALERT），
 不写进程内存（Gunicorn 多 worker 隔离规范）。通知只在告警态翻转（恢复 -> 在途）
-瞬间发布；配置漂移/熔断只进健康页告警合并，不触达通知。
+瞬间发布；连接器离线/账号掉线/配置漂移触达通知（漂移 2026-12-24 用户裁决按
+断联处理），发送熔断只进健康页告警合并不触达。账号掉线通知附登录二维码扫码
+直链（掉线期连接器心跳持续上报，见 wechat_rpa_producer._login_qr_url）。
 
 健康页消费：扫描结束写 wrc_alert:summary 汇总（TTL 150s），采集器
 system_health/collector.py 的 _collect_wechat_rpa_section 只读该汇总。
@@ -38,8 +40,9 @@ STATE_TTL_SEC = 86400 * 2                      # 计数与告警态保留 2 天
 SUMMARY_TTL_SEC = 150                          # 汇总快照 TTL（> 扫描间隔，健康页 15s 采集读）
 
 ALERT_TYPES = ("connector_offline", "account_offline", "config_drift", "circuit")
-# 需要通知触达的告警类型（其余仅健康页展示）
-NOTIFY_ALERT_TYPES = ("connector_offline", "account_offline")
+# 需要通知触达的告警类型（2026-12-24 起 config_drift 也按断联触达：扫码登录
+# 账号与接管账号配置不符 = 该绑定对租户不可用；circuit 仍仅健康页展示）
+NOTIFY_ALERT_TYPES = ("connector_offline", "account_offline", "config_drift")
 
 # 启用态绑定（连接器可连接 + 告警扫描范围）；draft 未连接、disabled/deleted 不扫
 ENABLED_STATUSES = (None, "", "active", "enabled", "verified", "pending")
@@ -211,7 +214,9 @@ def scan_once() -> Dict[str, Any]:
                 bind.get("tenant_id") or "", alert_type, bind_id,
                 account_name=row["account_name"],
                 account_wxid=snap.get("account_wxid") or config.get("account_wxid") or "",
-                detail=state["alerts"][alert_type].get("reason") or "")
+                detail=state["alerts"][alert_type].get("reason") or "",
+                # 漂移通知带接管账号昵称（配置侧预期值，文案与实际登录名对比）
+                expected_account_name=config.get("account_name") or "")
             if ok:
                 notified += 1
             # 发布失败也置位：本轮已翻转，避免每轮重复轰炸；下一轮翻转再触发

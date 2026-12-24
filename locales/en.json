@@ -205,5 +205,9 @@
   "runner.external.workbook_question": "The original Excel file can no longer be read after the interruption. Upload a .xlsx file for this step and send it; I will continue from the original step.",
   "runner.external.choice_confirmed_done": "Confirmed done",
   "runner.external.choice_retry": "Not finished -- retry the original operation",
-  "runner.external.choice_skipped": "Cannot confirm -- skip this step"
+  "runner.external.choice_skipped": "Cannot confirm -- skip this step",
+  "notifications.wechat_rpa_account_offline.qr_line": "Open this link to view the login QR code and scan it with WeChat (the QR refreshes with each connector heartbeat; the link is valid for 1 hour. If the QR has expired, retry later or open the selkies web page to scan): {url}",
+  "notifications.wechat_rpa_config_drift.title": "WeChat channel login account mismatch",
+  "notifications.wechat_rpa_config_drift.body": "The WeChat account \"{account}\" logged in on the connector desktop does not match the configured takeover account \"{expected}\". Monitoring and auto-reply are paused; the account owner must take action. {detail}",
+  "notifications.wechat_rpa_config_drift.no_detail": "Open the selkies web page, log out of the current account, and scan to log in with the bound WeChat account; the alert clears automatically after recovery."
 }

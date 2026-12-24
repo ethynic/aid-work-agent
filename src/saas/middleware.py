@@ -47,8 +47,12 @@ _TICKET_DOWNLOAD_PATHS = re.compile(
     r"|v1/travel-quote/(vehicles|meals|guides|fees|seasons|kb/attractions|kb/hotels)/export"
     r"|v1/travel-quote/import/template"
     r"|lead-scout/contacts/export"
+    r"|saas/channels/wechat-rpa/[^/]+/login-qr"
     r")$"
 )
+# wechat-rpa login-qr 为 inline 图片预览（断联通知扫码直链/绑定详情页 <img>），
+# 图仅数 KB 且 Cache-Control: no-store，参照 /api/files/{file_id} inline 例外
+# 不纳入 nginx 下载限速。
 
 
 class TenantHeaderDenied(Exception):

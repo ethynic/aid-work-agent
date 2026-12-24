@@ -141,7 +141,7 @@ export default {
         alerts: {
           connector_offline: '连接器离线',
           account_offline: '账号掉线',
-          config_drift: '配置漂移',
+          config_drift: '登录账号不符',
           circuit: '发送熔断',
         },
         detail: {
@@ -160,6 +160,10 @@ export default {
           noOutbound: '暂无出站记录',
           obSentVerified: '已发送（已核实）',
           obSentUnverified: '已发送（未核实）',
+          loginQrTitle: '登录二维码（掉线恢复）',
+          loginQrHint: '用该绑定配置的微信扫码登录；二维码随连接器心跳自动刷新',
+          loginQrExpired: '二维码暂不可用（已过期或连接器未上报），请点刷新重试',
+          loginQrRefresh: '刷新二维码',
           obStatus: {
             pending: '待发送',
             failed: '发送失败',

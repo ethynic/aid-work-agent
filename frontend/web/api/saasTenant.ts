@@ -574,6 +574,16 @@ export interface WechatRpaOutboundRecord {
   acked_at: string | null
 }
 
+/** 掉线期登录二维码票据：换 1h 短期直链供 <img> 内嵌展示（直链无法携带认证 header） */
+export async function getWechatRpaLoginQrTicket(configId: string): Promise<{ success: boolean; ticket?: string; expires_in?: number }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/login-qr_ticket`, {
+    method: 'POST',
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('获取登录二维码票据失败')
+  return res.json()
+}
+
 /** 轮换连接器 token：新明文仅此一次返回 */
 export async function rotateWechatRpaToken(configId: string): Promise<{ success: boolean; connector_token_plaintext?: string }> {
   const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/rotate-token`, {

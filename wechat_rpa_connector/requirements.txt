@@ -2,3 +2,7 @@
 # zstd 为系统二进制（Dockerfile apt 安装），非 Python 包
 httpx>=0.24
 cryptography>=41
+# 掉线期登录二维码捕获（断联通知附件，2026-12-24）：解码用 opencv，重渲用 qrcode+pillow；
+# 缺失时捕获静默跳过（login_qr.py 依赖缺失降级），不影响心跳主链路
+opencv-python-headless>=4.8
+qrcode[pil]>=7.4

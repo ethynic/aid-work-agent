@@ -29,6 +29,41 @@ RECENT_CHATS_TTL = 600
 HEARTBEAT_TTL = 300
 MAX_BATCH = 100                 # 单批硬上限（与连接器配置一致）
 REPLY_POLL_LIMIT_MAX = 20
+LOGIN_QR_TTL = 180              # 掉线期登录二维码缓存 TTL（> 心跳间隔 60s，随心跳刷新）
+LOGIN_QR_MAX_B64_CHARS = 20000  # 与连接器 login_qr.MAX_QR_B64_CHARS 一致（重渲 QR 约 2-4KB）
+
+
+def _store_login_qr(bind_id: str, body: dict, wechat_online: bool) -> None:
+    """心跳携带的掉线期登录二维码落 Redis（wrc_qr:{bind_id}）。
+
+    在线即删（连接器不携带后旧图随 TTL 自然过期，主动删保证通知侧拿不到
+    已恢复账号的陈旧二维码）；非法载荷（超限/非 base64 PNG）拒绝且不影响
+    心跳快照落库。"""
+    try:
+        if wechat_online:
+            delete_cached(CacheKeys.WECHAT_RPA_LOGIN_QR, bind_id)
+            return
+        login_qr = body.get("login_qr")
+        if not isinstance(login_qr, dict):
+            return
+        png_b64 = str(login_qr.get("png_b64") or "")
+        if not png_b64 or len(png_b64) > LOGIN_QR_MAX_B64_CHARS:
+            logger.warning("wechat_rpa 心跳登录二维码载荷非法（超限/为空）bind=%s", bind_id)
+            return
+        import base64 as _b64
+        decoded = _b64.b64decode(png_b64, validate=False)
+        if not decoded.startswith(b"\x89PNG"):
+            logger.warning("wechat_rpa 心跳登录二维码非 PNG bind=%s", bind_id)
+            return
+        set_cached(CacheKeys.WECHAT_RPA_LOGIN_QR, bind_id, value={
+            "png_b64": png_b64,
+            "source": str(login_qr.get("source") or "")[:32],
+            "ts": int(time.time()),
+        }, ttl=LOGIN_QR_TTL)
+        logger.debug("wechat_rpa 掉线期登录二维码已刷新 bind=%s source=%s",
+                     bind_id, login_qr.get("source") or "")
+    except Exception:
+        logger.opt(exception=True).error("wechat_rpa 心跳登录二维码落库失败 bind=%s", bind_id)
 
 
 class _AuthError(HTTPException):
@@ -414,6 +449,10 @@ async def heartbeat(bind_id: str, request: Request):
         "pending_buffer": body.get("pending_buffer"),
     }
     set_cached(CacheKeys.WECHAT_RPA_HEARTBEAT, bind_id, value=snapshot, ttl=HEARTBEAT_TTL)
+    # 掉线期登录二维码（断联通知附件，2026-12-24）：连接器仅 wechat_online=false
+    # 时随心跳携带；恢复在线主动删除（连接器不再携带后旧图随 TTL 自然过期，
+    # 主动删保证通知侧不会拿到已恢复账号的陈旧二维码）
+    _store_login_qr(bind_id, body, snapshot["wechat_online"])
     recent_chats = body.get("recent_chats") or []
     if isinstance(recent_chats, list):
         set_cached(CacheKeys.WECHAT_RPA_RECENT_CHATS, bind_id,

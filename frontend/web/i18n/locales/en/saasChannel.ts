@@ -138,7 +138,7 @@ export default {
         alerts: {
           connector_offline: 'Connector offline',
           account_offline: 'Account offline',
-          config_drift: 'Config drift',
+          config_drift: 'Login account mismatch',
           circuit: 'Send circuit breaker',
         },
         detail: {
@@ -157,6 +157,10 @@ export default {
           noOutbound: 'No outbound records',
           obSentVerified: 'Sent (verified)',
           obSentUnverified: 'Sent (unverified)',
+          loginQrTitle: 'Login QR code (offline recovery)',
+          loginQrHint: 'Scan with the WeChat account bound to this connection; the QR refreshes with each connector heartbeat',
+          loginQrExpired: 'QR code unavailable (expired or not reported by connector). Try refreshing',
+          loginQrRefresh: 'Refresh QR code',
           obStatus: {
             pending: 'Pending',
             failed: 'Failed',
