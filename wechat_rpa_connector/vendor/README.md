@@ -8,7 +8,7 @@
 | 文件 | 上游状态 | 本地改动（补丁） |
 |---|---|---|
 | `wx_monitor_v2.py` | 现役监控器，369 行 | **补丁 A（输出层）**：`WX_MONITOR_JSON=1` 时消息行输出 JSON Lines（新增 chat_id/local_id/sort_seq/local_type/sender_wxid/msg_ts 字段、正文不截断 150 字符），状态日志改走 stderr；`WX_MONITOR_STATUS_FILE` 每轮原子写状态文件（水位表/seen_chats/last_error），供连接器心跳 recent_chats 与 doctor 消费。**补丁 C（读取层兼容）**：密钥 JSON 兼容 `{"databases": {...}}` 嵌套（补丁 B 输出）与顶层平铺两种格式。核心解密/水位/分表漂移逻辑**未动** |
-| `passive_scan_poc.py` | 密钥提取首选（被动扫描） | **补丁 B（输出层）**：新增 `--json-out <path>`，把解出的 库↔密钥映射 写 JSON（`{"databases": {...}}`，权限 600）。判据/扫描逻辑未动 |
+| `passive_scan_poc.py` | 密钥提取首选（被动扫描） | **补丁 B（输出层）**：新增 `--json-out <path>`，把解出的 库↔密钥映射 写 JSON（`{"databases": {...}}`，权限 600）。判据/扫描逻辑未动。2026-12-25 头部注释的判据出处改为归档路径 `clients/experiments/weixin-cli-decode-prep/docs/weixin-cli-decode-prep.md`（仅注释，逻辑未动） |
 | `wx_key_validate.py` | HMAC 判据配对验证 | 原样 |
 | `keytrap.c` | 兜底路线（ptrace 断点） | 原样；Dockerfile 构建期 `gcc -O2` 编译到 `/usr/local/bin/keytrap` |
 | `trap_runner.sh` | keytrap 轮询包装 | 原样（容器内路径 `/out/keytrap`，sidecar 挂载时保持 `-v <dir>:/out`） |

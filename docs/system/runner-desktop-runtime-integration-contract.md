@@ -80,7 +80,7 @@ Device 心跳处理是服务端同步结果的唯一写入者。验签后按认�
 - P4 专属计划 API 使用登录用户、租户和设备目录核验结果建立绑定。前端设备与目录代际只用于防止选择过期。提交时锁定当前设备选定状态，原绑定在后续编辑中固定。平台单价沿 Portal 的平台管理员鉴权写入，旧 Runtime 仍使用原协议。
 ### 微信正文仅限本机共同检查点
 
-> **状态（2026-12-24）**：微信 CLI 及其 Runtime 插件已删除，本节的 CLI 生产端与设备侧签名声明随之作废；服务端派发与回执接纳逻辑保留以兼容已交付旧 Runtime。微信 Agent（群聊跟踪、今日总结等）待接入 `wechat_rpa_connector`，见 `docs/plans/plan-weixin-cli-removal.md`。
+> **状态（2026-12-25）**：微信 CLI 及其 Runtime 插件已删除，本节的 CLI 生产端与设备侧签名声明随之作废。没有真实用户安装过旧插件，Runtime 在补传处限制微信正文外发的保护（`resultOutbox` 识别旧微信读取回执）已删除，当前 Runtime 也没有产生这些回执的路径；服务端在派发与结果接纳处对本机读取工具的拦截保留，随微信 Agent 待接入 `wechat_rpa_connector`。见 `docs/plans/plan-weixin-cli-removal.md`。
 
 2026-11-18 · 契约 2.22 加性工具。微信 CLI 通过签名声明提供串行只读 `weixin_chat_latest`，入参为当前已打开的会话全名。CLI 是 DPAPI 聊天副本的唯一写入者。MCP 回执仅提供同步状态、扫描页数与新增条数，聊天正文与截图留在本机。Runtime 沿用已有声明与派发机制，Agent 入口只向已声明该工具的新设备派发。新版插件停止声明和注册 `weixin_name_resolve`，旧客户端的已交付目录及回执契约继续兼容。
 

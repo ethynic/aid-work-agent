@@ -5,7 +5,6 @@ import filePromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import yazl from 'yazl'
 import { PluginStore } from '../dist/plugins/store.js'
@@ -578,35 +577,4 @@ test('安装白名单：默认构造拒绝第 3 方身份；信任配置含第 3
   ] }))
   assert.equal(store.list()[0].plugin_id, fourth)
   assert.equal(store.list()[0].ready, true, '带声明的新身份插件安装即就绪')
-})
-
-test('信任根登记表继续覆盖 ai.aidwork.weixin：含微信插件的存量清单照常初始化，不得抛 ManagementError(11)', async t => {
-  // 背景（docs/plans/plan-weixin-cli-removal.md，微信 CLI 源码已于 2026-12-24 删除）：
-  // Runtime 与桌面端的插件安装/迁移白名单都由信任根登记表各 root providers 的并集推导
-  // （与 clients/agent-tool-runtime/src/productTrust.ts 的 providerIdsOfTrust 同义，
-  // 此处就地求并集，不 import runtime 包构建产物）。已交付客户机的 plugins/inventory.json
-  // 里可能仍留着 ai.aidwork.weixin 记录；若有人把登记表里的 ai.aidwork.weixin 当死数据
-  // 清掉，PluginStore.initialize() 会因该记录不在白名单直接抛 ManagementError(11)，
-  // 这些机器升级后 Runtime 起不来。本用例把「登记表必须继续覆盖 ai.aidwork.weixin」钉住。
-  const registry = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)),
-    '../../../../configs/runtime-plugin-trust/acceptance-roots.json'), 'utf8'))
-  const allowedProviders = [...new Set(registry.roots.flatMap(root => root.providers))]
-  assert.ok(allowedProviders.includes('ai.aidwork.weixin'), '信任根登记表必须继续包含 ai.aidwork.weixin（保留原因见上方注释）')
-  const home = mkdtempSync(join(tmpdir(), 'aid-store-legacy-weixin-'))
-  t.after(() => { assert.equal(dirname(resolve(home)), resolve(tmpdir())); rmSync(home, { recursive: true, force: true }) })
-  // 合法形状的存量记录（release 文件可缺失：deferStartupChecks 走 checkMetadata，缺失只降级 ready）
-  const record = {
-    installation_id: randomUUID(), directory: randomUUID(), plugin_id: 'ai.aidwork.weixin',
-    release_id: 'weixin-legacy-1', version: '1.0.0',
-    outer_digest: 'a'.repeat(64), package_digest: `sha256:${'b'.repeat(64)}`, manifest_digest: `sha256:${'c'.repeat(64)}`,
-    enabled: true, uninstalled: false,
-  }
-  mkdirSync(join(home, 'plugins'), { recursive: true })
-  writeFileSync(join(home, 'plugins/inventory.json'), JSON.stringify({ version: 1, records: [record] }))
-  const store = new PluginStore({ home, platform, trust: registry.roots, providers: allowedProviders, deferStartupChecks: true, probe: async () => ({ ready: true }) })
-  await assert.doesNotReject(store.initialize(), '含已安装微信插件的存量清单不得让 initialize 失败（ManagementError 11 会让升级后的 Runtime 起不来）')
-  const listed = store.list()
-  assert.equal(listed.length, 1)
-  assert.equal(listed[0].plugin_id, 'ai.aidwork.weixin')
-  assert.equal(listed[0].enabled, true)
 })

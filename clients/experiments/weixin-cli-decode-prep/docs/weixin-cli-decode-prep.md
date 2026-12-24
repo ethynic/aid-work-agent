@@ -1,10 +1,8 @@
 # weixin-cli 内部命令：解码准备与本地库聊天记录导出
 
-> **停止维护（2026-12-24）**：微信 CLI（`clients/weixin-cli`）及其 Runtime 插件已删除，§1–§6 描述的命令已不存在。本文仅因 §7 作为 `wechat_rpa_connector` 被动扫描密钥提取（`wechat_rpa_connector/vendor/passive_scan_poc.py`）的判据出处而保留；上位设计 weixin-cli-design.md 已删除。
->
 > 状态：解码准备（§1–§5）✅ 已完成开发（2026-12-11）；本地库聊天记录导出（§6）✅ 已完成开发（2026-12-21）；Linux（容器内微信）解码准备（§7）✅ 已完成开发（2026-12-21）
 >
-> 上位设计：weixin-cli-design.md（已删除）；同类先例：[wecom-cli 本地库数据通道](../wecom/wecom-cli-localdb-design.md)（keyscan 只读扫描）
+> 上位设计：[weixin-cli 设计](weixin-cli-design.md)；同类先例：[wecom-cli 本地库数据通道](../wecom/wecom-cli-localdb-design.md)（keyscan 只读扫描）
 >
 > **内部命令，不对外公开**：不进 `help`/USAGE，不进 README，不登记 MCP tool，不改 schema digest。
 

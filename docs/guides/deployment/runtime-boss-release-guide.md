@@ -11,7 +11,7 @@
 | `Wecom` | `wecom-<版本>.aidplugin.zip` |
 | `Browser` | `browser-<版本>.aidplugin.zip` |
 
-> 2026-12-24 起微信插件停止交付，`-Component Weixin` 与相关参数已随源码删除（历史日志见 [微信打包日志](release-logs/weixin.md)）。
+> 2026-12-24 起微信插件停止交付，`-Component Weixin` 与相关参数已随源码删除（历史日志已于 2026-12-25 删除）。
 
 ## 2. 构建机条件
 

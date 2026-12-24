@@ -1,12 +1,12 @@
 /**
  * Provider manifest 注册表：boss 25 工具逐项一致、历史 digest 兼容锚点、
- * 显式协商变体（setManifestOverride）与跨 Provider 白名单隔离。
+ * 跨 Provider 白名单隔离。
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { TRUSTED_MANIFEST, isToolAllowed, isWriteTool, manifestDigest } from '../src/manifestVerifier.js'
-import { getProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestFor, TRUSTED_MANIFESTS, type ProviderManifest } from '../src/providers.js'
+import { getProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestFor, TRUSTED_MANIFESTS } from '../src/providers.js'
 
 /** 多 Provider 改造前实测的 boss digest（云端核对锚点，逐字节不得漂移） */
 const BOSS_DIGEST_BASELINE = '322acbcb1a74724c54917c0ff88fe1fb106253077b176d234bc600d8bd71fe7e'
@@ -101,33 +101,6 @@ test('boss digest：新增精确选择工具锚点固定，移除新增工具仍
   const legacy = JSON.stringify({ provider_id: boss.provider_id,
     tools: preSelectionTools.filter((tool) => tool !== 'boss_resume_next').sort(), execution_target: boss.execution_target })
   assert.equal(createHash('sha256').update(legacy).digest('hex'), BOSS_DIGEST_BASELINE)
-})
-
-/** 中性 v2 会话变体夹具（显式协商机制用；生产注册表无此条目，真 v2 交付前保持 v1） */
-const FIXTURE_V2_MANIFEST: ProviderManifest = {
-  provider_key: 'fixture',
-  provider_id: 'ai.aidwork.fixture',
-  tools: ['fixture_probe', 'fixture_message_send_v2'],
-  execution_target: 'local_required',
-  protocol_version: 2,
-  shared_lock_capable: true,
-  write_tools: new Set(['fixture_message_send_v2']),
-}
-
-test('v2 会话变体：仅显式协商后生效（setManifestOverride），运行期判断同源（#6）', async () => {
-  const { setManifestOverride } = await import('../src/providers.js')
-  try {
-    setManifestOverride('fixture', FIXTURE_V2_MANIFEST)
-    const v2 = getProviderManifest('fixture')!
-    assert.equal(v2.protocol_version, 2)
-    assert.equal(v2.shared_lock_capable, true)
-    assert.ok(isToolAllowedFor(v2, 'fixture_message_send_v2'), 'v2 发送在 v2 变体')
-    assert.ok(isWriteToolFor(v2, 'fixture_message_send_v2'), 'v2 发送为写')
-    assert.ok(!isWriteToolFor(v2, 'fixture_probe'), '读取工具只读')
-  } finally {
-    setManifestOverride('fixture', null)
-  }
-  assert.equal(getProviderManifest('fixture'), undefined, '撤销协商后无覆盖条目')
 })
 
 test('WeCom has no built-in dispatch manifest', () => {

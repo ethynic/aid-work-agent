@@ -422,7 +422,7 @@ session_id 格式：`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`�
 
 | 项 | 措施 |
 |---|---|
-| 密钥提取 | 被动扫描首选（零写入、不触发反调试、微信运行中随时可跑、失败安全）；keytrap 兜底（覆盖库未打开场景、微信升级致被动扫描失效时应急）。实现复用 `passive_scan_poc.py`（历史出处 `e2dafbf` linuxmem.ts 已随微信 CLI 删除，判据见 weixin-cli-decode-prep.md §7） |
+| 密钥提取 | 被动扫描首选（零写入、不触发反调试、微信运行中随时可跑、失败安全）；keytrap 兜底（覆盖库未打开场景、微信升级致被动扫描失效时应急）。实现复用 `passive_scan_poc.py`（历史出处 `e2dafbf` linuxmem.ts 已随微信 CLI 删除并归档到 `clients/experiments/weixin-cli-decode-prep/`，判据见归档内 `docs/weixin-cli-decode-prep.md` §7） |
 | 密钥保管 | 生产环境加密存储 + 受控分发到连接器主机（交接文档 `/tmp/wxbin/` 为验证环境做法，生产禁用）；严禁入库/入代码/进日志；密钥与库文件绑定，跨重启/重登录稳定，仅新库文件需新密钥 |
 | 微信版本 | 判据与偏移钉在 4.1.13.29（此前文档写「4.1.29」为缩写口径）；升级流程 = 被动扫描页 1 判据先试、失败再重定位 keytrap 偏移（`find_tracerpid.py`），纳入升级 SOP |
 | WCDB checkpoint | 时机未摸清；长运行下主库基线可能追不上新分配页，监控器已用 overlay 内页传递归属缓解——50 群规模长跑验证为启用前置（§12 专项） |

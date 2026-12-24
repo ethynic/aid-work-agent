@@ -25,7 +25,7 @@
 
 ## Phase 3 配套验收
 
-`aidwork-acceptance-weixin-v1` 已登记到[验收公开根](../../configs/runtime-plugin-trust/acceptance-roots.json)，只授权 `ai.aidwork.weixin` 且标为 `test_only`。登记工具核对历史公钥与授权范围。重复登记保持文件字节不变。微信 CLI npm 包和锁文件版本均为 0.1.1，已用 Runtime 固定 Node 核对清单声明包含 `weixin_group_daily_summary`。签名配置和私钥留在构建机，出包、目标验签和离线导入沿用[打包手册](../guides/deployment/runtime-boss-release-guide.md#微信-cli-验收包)。
+`aidwork-acceptance-weixin-v1` 已登记到[验收公开根](../../configs/runtime-plugin-trust/acceptance-roots.json)（该根已于 2026-12-25 随微信 CLI 删除，见 [删除计划](plan-weixin-cli-removal.md)），只授权 `ai.aidwork.weixin` 且标为 `test_only`。登记工具核对历史公钥与授权范围。重复登记保持文件字节不变。微信 CLI npm 包和锁文件版本均为 0.1.1，已用 Runtime 固定 Node 核对清单声明包含 `weixin_group_daily_summary`。签名配置和私钥留在构建机，出包、目标验签和离线导入沿用打包手册「微信 CLI 验收包」一节（该节与上述根均已于 2026-12-25 随微信 CLI 删除）。
 
 2026-11-23 真机查到群聊使用「星期六」时间标签。按目标电脑本地日期解析已过去的星期标签，再换算为北京时间。以周六和周一的合成时间标签验证无当天文字、同星期不猜日期、后续日期未知仍保留缺口及日期倒序拒绝。本机源码复验同一群聊仅输出日期、覆盖标志和条数。修订前为部分覆盖、零条，修订后为覆盖已核实、当天零条。该结果来自本机源码读取，配套安装和 Web 摘要另行验收。
 

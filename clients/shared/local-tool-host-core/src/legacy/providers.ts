@@ -88,20 +88,11 @@ export const TRUSTED_MANIFESTS: Readonly<Record<string, ProviderManifest>> = {
   },
 }
 
-const _manifestOverrides: Partial<Record<string, ProviderManifest>> = {}
-
-/** 显式协商的 manifest 变体（#6）：cli 启动时按 config.providers.<key>.v2Send
- * 注入——运行期全部能力判断（v2 门禁/写集合/白名单）与上报同源生效 */
-export function setManifestOverride(key: string, manifest: ProviderManifest | null): void {
-  if (manifest === null) delete _manifestOverrides[key]
-  else _manifestOverrides[key] = manifest
-}
-
 export function getProviderManifest(key: string): ProviderManifest | undefined {
-  return _manifestOverrides[key] ?? TRUSTED_MANIFESTS[key]
+  return TRUSTED_MANIFESTS[key]
 }
 
-/** 实际生效 manifest（含显式协商变体）；无则 undefined（调用方回退 TRUSTED） */
+/** 实际生效 manifest；无则 undefined（调用方回退 TRUSTED） */
 export function effectiveManifestFor(key: string): ProviderManifest | undefined {
   return getProviderManifest(key)
 }
