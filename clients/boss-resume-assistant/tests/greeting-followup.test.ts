@@ -8,6 +8,7 @@ import { avatarDigest, loadedCandidates } from '../src/main/boss/LoadedCandidate
 import { membershipAccountKey } from '../src/main/boss/MembershipInspector.js'
 import { createBossSendToOperation } from '../src/main/operations/bossSendTo.js'
 import { createBossReadChatOperation } from '../src/main/operations/bossReadChat.js'
+import { exchangeChannelsOf, exchangeNoticeKind } from '../src/main/boss/ChatReadExecutor.js'
 import type { BossSession } from '../src/main/operations/bossContext.js'
 import { classOf } from '../src/main/boss/domSnapshot.js'
 
@@ -153,7 +154,92 @@ test('each channel requires a new same-conversation system confirmation; wrong p
 })
 const wechatReceipt = '请求交换微信已发送'
 const phoneReceipt = '请求交换电话已发送'
+/** 真机（2026-12-24）电话申请成功的系统提示，不在旧逐字白名单里 */
+const realPhoneReceipt = '请求交换联系方式已发送'
 const sendWechat = {to:name,followup,exchange:'wechat' as const}
+
+/** 临时接管 process.stderr.write 收集本机日志（finally 还原，与 boss-context-perf.test.ts 同款） */
+async function captureStderr(fn: () => Promise<void>): Promise<string[]> {
+  const chunks: string[] = []
+  const orig = process.stderr.write.bind(process.stderr)
+  process.stderr.write = ((chunk: Uint8Array | string) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString())
+    return true
+  }) as unknown as typeof process.stderr.write
+  try {
+    await fn()
+  } finally {
+    process.stderr.write = orig
+  }
+  return chunks
+}
+
+test('the 2026-12-24 real-device phone receipt counts as requested and never reaches server data',async()=>{
+  const s = session(fixture(),fixture({tip:{owner:'电话',channel:'手机',nested:true}}),fixture({requested:realPhoneReceipt}))
+  const result = await s.send.execute({to:name,followup,exchange:'phone'},ctx)
+  assert.equal(result.effect,'applied',result.message)
+  assert.equal(result.data.status,'requested')
+  assert.deepEqual(s.clicks,[650,580])
+  assert.equal(JSON.stringify(result.data).includes(realPhoneReceipt),false)
+  assert.equal(JSON.stringify(result.data).includes('谢谢'),false)
+})
+
+test('a future sent-receipt wording still counts as requested',async()=>{
+  const s = session(fixture(),fixture({tip:{owner:'电话',channel:'手机',nested:true}}),fixture({requested:'已向对方发起联系方式交换请求'}))
+  const result = await s.send.execute({to:name,followup,exchange:'phone'},ctx)
+  assert.equal(result.effect,'applied',result.message)
+  assert.equal(result.data.status,'requested')
+  assert.deepEqual(s.clicks,[650,580])
+})
+
+test('a refused notice after confirmation reports not_sent with zero effect and no retry',async()=>{
+  const s = session(fixture(),fixture({tip:{owner:'电话',channel:'手机',nested:true}}),fixture({requested:'操作频繁，请稍后再试'}))
+  const result = await s.send.execute({to:name,followup,exchange:'phone'},ctx)
+  assert.equal(result.effect,'none',result.message)
+  assert.equal(result.data.status,'not_sent')
+  assert.deepEqual(s.clicks,[650,580],'确认只点一次，不重试')
+  const facts = result.data.operation_recovery as Record<string,unknown>
+  assert.equal((facts.business_effect as Record<string,unknown>).status,'not_started')
+})
+
+test('an unrelated new system notice stays unknown, logged locally but absent from server data',async()=>{
+  const s = session(fixture(),fixture({tip:{owner:'电话',channel:'手机',nested:true}}),fixture({requested:'您的简历已被查看'}))
+  let result: Awaited<ReturnType<typeof s.send.execute>> | undefined
+  const lines = await captureStderr(async()=>{ result = await s.send.execute({to:name,followup,exchange:'phone'},ctx) })
+  assert.equal(result!.effect,'unknown')
+  assert.deepEqual(s.clicks,[650,580],'确认只点一次')
+  assert.match(lines.join(''),/您的简历已被查看/)
+  assert.equal(JSON.stringify(result!.data).includes('您的简历已被查看'),false)
+})
+
+test('an existing real-device phone receipt precludes another phone request',async()=>{
+  const s = session(fixture({requested:realPhoneReceipt}))
+  const result = await s.send.execute({to:name,followup,exchange:'phone'},ctx)
+  assert.equal(result.effect,'none',result.message)
+  assert.deepEqual(s.clicks,[])
+})
+
+test('the contact-way tooltip question matches by keyword inside its own channel',async()=>{
+  const s = session(fixture(),fixture({tip:{owner:'电话',channel:'联系方式'}}),fixture({requested:realPhoneReceipt}))
+  const result = await s.send.execute({to:name,followup,exchange:'phone'},ctx)
+  assert.equal(result.effect,'applied',result.message)
+  assert.deepEqual(s.clicks,[650,580])
+})
+
+test('receipt keywords classify channels and outcomes without exact page wording',()=>{
+  assert.deepEqual(exchangeChannelsOf(realPhoneReceipt),['phone'])
+  assert.deepEqual(exchangeChannelsOf(wechatReceipt),['wechat'])
+  assert.deepEqual(exchangeChannelsOf('已向对方发起联系方式和微信交换请求'),['phone','wechat'])
+  assert.deepEqual(exchangeChannelsOf('您的简历已被查看'),[])
+  assert.equal(exchangeNoticeKind(realPhoneReceipt),'sent')
+  assert.equal(exchangeNoticeKind(wechatReceipt),'sent')
+  assert.equal(exchangeNoticeKind('操作频繁，请稍后再试'),'refused')
+  assert.equal(exchangeNoticeKind('申请提交失败'),'refused')
+  assert.equal(exchangeNoticeKind('交换申请未成功'),'refused')
+  assert.equal(exchangeNoticeKind('发送未成功，请稍后重试'),'refused')
+  assert.equal(exchangeNoticeKind('12月18日 沟通的职位-研发'),null)
+  assert.equal(exchangeNoticeKind('您好，方便发一下联系方式吗'),null)
+})
 
 test('a high paint-order pointer-transparent layer passes clicks, but its interactive child and disabled targets stop them',async()=>{
   for (const opts of [{interactiveChild:true},{noPointer:'operate-btn'},{noPointer:'operate-icon-item'},{disabled:true}]) {

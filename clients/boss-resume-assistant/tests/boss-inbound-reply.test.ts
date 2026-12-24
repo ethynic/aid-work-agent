@@ -105,6 +105,8 @@ interface ReplyState {
   staleAfterWechatClick: boolean
   /** 换微信按钮禁用（该渠道 disabled） */
   wechatDisabled: boolean
+  /** 覆盖回执文案（缺省用「已发送换微信/电话申请」；真机 2026-12-24 文案走关键词识别） */
+  receipts?: { wechat: string; phone: string }
 }
 
 const freshState = (): ReplyState => ({
@@ -136,8 +138,8 @@ const conversationPage = (st: ReplyState): DomSnapshot => {
           st.wechatClicked && st.staleAfterWechatClick ? STALE_AVATAR_SRC : INBOUND_AVATAR_SRC),
         ...(st.alreadyReplied ? [myselfMessage('好的，我们聊聊', 470)] : []),
         ...(st.sent ? [myselfMessage(MSG, 520)] : []),
-        ...(st.wechatConfirmed ? [systemMessage('已发送换微信申请', 560)] : []),
-        ...(st.phoneConfirmed ? [systemMessage('已发送换电话申请', 610)] : []),
+        ...(st.wechatConfirmed ? [systemMessage(st.receipts?.wechat ?? '已发送换微信申请', 560)] : []),
+        ...(st.phoneConfirmed ? [systemMessage(st.receipts?.phone ?? '已发送换电话申请', 610)] : []),
       ]
   const area = conversationArea(messages)
   area.bounds = [640, 180, 600, 440]
@@ -340,6 +342,20 @@ test('成功路径：消息 sent → 微信 requested → 电话 requested，eff
   assert.equal((facts.business_effect as Record<string, unknown>).status, 'confirmed')
   const confirmed = r.data.confirmed_items as Array<Record<string, unknown>>
   assert.deepEqual(confirmed, [{ contact: INBOUND_NAME, sent: true }, { exchange: 'wechat' }, { exchange: 'phone' }])
+})
+
+test('真机回执文案（2026-12-24）：reply 全链路按关键词识别两渠道 requested，数据不带消息文字', async () => {
+  const st = freshState()
+  st.receipts = { wechat: '请求交换微信已发送', phone: '请求交换联系方式已发送' }
+  const s = replySession(st)
+  const r = await createOp(s.factory).execute({ followup: followupOf(conversationPage, st), message: MSG }, silentCtx())
+  assert.equal(r.success, true, r.message)
+  assert.equal(r.effect, 'applied')
+  assert.equal(r.data.message, 'sent')
+  assert.equal(r.data.wechat, 'requested')
+  assert.equal(r.data.phone, 'requested')
+  assert.deepEqual(clickYs(s.clicks), [455, 1233, 750, 680, 810, 740])
+  assert.equal(JSON.stringify(r.data).includes('请求交换'), false)
 })
 
 test('exchange 只选一个渠道：wechat 时电话记 skipped，effect 仍 applied', async () => {
