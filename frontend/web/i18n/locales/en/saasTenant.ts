@@ -154,6 +154,8 @@ export default {
       creditLow: 'Credit Reminder',
       tenantExpiry: 'Expiry Reminder',
       abuse: 'Abuse Alert',
+      wechatRpaConnectorOffline: 'WeChat connector offline',
+      wechatRpaAccountOffline: 'WeChat account offline',
     },
     taskEvent: {
       completed: 'Task Completed',
