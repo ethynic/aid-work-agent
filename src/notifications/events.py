@@ -191,12 +191,15 @@ class RunnerLongRunningParameters(StrictDTO):
 
 
 class WechatRpaBindingAlertParameters(StrictDTO):
-    """wechat_rpa 绑定告警事件参数（M5，设计 §5.3）。
+    """wechat_rpa 绑定告警事件参数（M5，设计 §5.3；2026-12-24 合并单事件）。
 
-    连接器离线（心跳连续 3 次超时）与账号掉线（wechat_online:false 持续）共用；
-    detail 为扫描侧补充说明（如连续失败次数/最近错误）。qr_url 为掉线通知附的
-    登录二维码扫码直链（仅 account_offline 且二维码在途时非空，票据 1h 有效）。"""
+    三类告警合并为单事件 wechat_rpa.binding_alert（用户裁决 2026-12-24：租户
+    管理员只配一条「微信渠道异常」规则，文案区分三态）。alert_type 为发布侧
+    告警类型（connector_offline/account_offline/config_drift）；qr_url 为掉线
+    通知附的登录二维码扫码直链（仅 account_offline 且二维码在途时非空，票据
+    1h 有效）；expected_account_name 仅漂移态有意义（绑定配置的接管账号昵称）。"""
     bind_id: str = Field(min_length=1, max_length=128)
+    alert_type: str = Field(default='', max_length=32)
     account_name: str = Field(default='', max_length=128)
     account_wxid: str = Field(default='', max_length=128)
     detail: str = Field(default='', max_length=200)
@@ -311,12 +314,10 @@ EVENTS.register('leadgen.reply_intent',EventDefinition('leadgen_reply_intent',Le
 EVENTS.register('leadgen.daily_summary',EventDefinition('leadgen_daily_summary',LeadGenDailySummaryParameters,'leadgen_campaign'))
 EVENTS.register('lead.captured',EventDefinition('lead_captured',LeadCapturedParameters,'lead_capture_lead'))
 EVENTS.register('runner.long_running',EventDefinition('runner_long_running',RunnerLongRunningParameters,'runner_alert'))
-# wechat_rpa 绑定告警（M5，设计 §5.3）：连接器离线 / 账号掉线，租户级通知规则触达；
-# config_drift（2026-12-24 用户裁决）：扫码登录账号与接管账号配置不符也算断联，
-# 按断联通知触达（漂移期间监控与自动回复已暂停）
-EVENTS.register('wechat_rpa.connector_offline',EventDefinition('wechat_rpa_connector_offline',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
-EVENTS.register('wechat_rpa.account_offline',EventDefinition('wechat_rpa_account_offline',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
-EVENTS.register('wechat_rpa.config_drift',EventDefinition('wechat_rpa_config_drift',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
+# wechat_rpa 绑定告警（M5，设计 §5.3）：单事件承载三类告警（2026-12-24 用户裁决
+# 合并——连接器离线/账号掉线/登录账号不符，租户只配一条「微信渠道异常」规则，
+# 文案按 alert_type 区分；漂移期间监控与自动回复已暂停）
+EVENTS.register('wechat_rpa.binding_alert',EventDefinition('wechat_rpa_binding_alert',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
 # 企微账号掉线推送（wecom-conversation 设计 §9.3，P77）：wecom.account_alert
 # 规则专用类型的唯一事件；规则类型本身不进 EVENTS、不参与事件级自动匹配，
 # 由账号配置经参数快照 notify_rule_id 走 _expand_task_rule_snapshot 路由。
@@ -472,17 +473,16 @@ def render_inbox_text(event_type, parameters, locale=None):
                       previous_captured_at=parameters['previous_captured_at'])
         body += _non_work_time_note(locale=locale)
         return (t('notifications.lead_captured.title', locale=locale), body)
-    if event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
-                      'wechat_rpa.config_drift'):
-        # wechat_rpa 绑定告警（M5 + config_drift 2026-12-24）：站内信与外发共用
-        # 同一文本；账号显示名缺失回落 bind_id（与 wecom.account_offline 同口径）。
-        # 漂移事件 account_name = 实际登录账号（快照优先），expected_account_name
-        # = 绑定配置的接管账号昵称，文案双名对比。
+    if event_type == 'wechat_rpa.binding_alert':
+        # wechat_rpa 绑定告警（M5 + 2026-12-24 合并单事件）：文案按 alert_type
+        # 选既有模板（连接器离线/账号掉线/登录账号不符），站内信与外发共用。
+        # account_name 缺失回落 bind_id（与 wecom.account_offline 同口径）；漂移
+        # 态 expected_account_name = 绑定配置的接管账号昵称，文案双名对比。
         prefix = {
-            'wechat_rpa.connector_offline': 'wechat_rpa_connector_offline',
-            'wechat_rpa.account_offline': 'wechat_rpa_account_offline',
-            'wechat_rpa.config_drift': 'wechat_rpa_config_drift',
-        }[event_type]
+            'connector_offline': 'wechat_rpa_connector_offline',
+            'account_offline': 'wechat_rpa_account_offline',
+            'config_drift': 'wechat_rpa_config_drift',
+        }.get(parameters.get('alert_type') or '', 'wechat_rpa_connector_offline')
         account = (parameters.get('account_name')
                    or parameters.get('account_wxid')
                    or parameters['bind_id'])

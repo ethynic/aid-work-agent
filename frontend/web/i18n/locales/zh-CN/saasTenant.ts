@@ -156,8 +156,7 @@ export default {
       creditLow: '积分提醒',
       tenantExpiry: '到期提醒',
       abuse: '滥用告警',
-      wechatRpaConnectorOffline: '微信渠道连接器离线',
-      wechatRpaAccountOffline: '微信账号掉线',
+      wechatRpaBindingAlert: '微信渠道异常（连接器离线/账号掉线/登录账号不符）',
     },
     taskEvent: {
       completed: '任务完成',

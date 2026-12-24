@@ -1,11 +1,14 @@
-"""wechat_rpa 渠道绑定告警生产者（M5，设计 §5.3）：连接器离线 / 账号掉线通知触达。
+"""wechat_rpa 渠道绑定告警生产者（M5，设计 §5.3）：连接器离线 / 账号掉线 /
+登录账号不符通知触达。
 
-事件级消息走规则引擎（publish_event_in_tx，recipient NULL）：接收人与外发渠道由
-租户通知规则决定，双闸门 = settings.notifications.tenant_events_enabled（本模块
-入口拦截）+ notification_rules 匹配（expand 阶段 repository._expand_rule_event）。
+三类告警合并为单事件 wechat_rpa.binding_alert（2026-12-24 用户裁决：租户只配
+一条「微信渠道异常」规则，文案按 alert_type 区分）。事件级消息走规则引擎
+（publish_event_in_tx，recipient NULL）：接收人与外发渠道由租户通知规则决定，
+双闸门 = settings.notifications.tenant_events_enabled（本模块入口拦截）+
+notification_rules 匹配（expand 阶段 repository._expand_rule_event）。
 
 发布方：src/channels/wechat_rpa/alerts.py 周期扫描（60s），仅在告警态翻转
-（恢复 -> 在途）瞬间发布，event_key 含秒级时间戳保证幂等唯一。
+（恢复 -> 在途）瞬间发布，event_key 含告警类型与秒级时间戳保证幂等唯一。
 """
 
 from datetime import datetime, timedelta
@@ -19,10 +22,10 @@ PRODUCER = 'wechat_rpa'
 
 # 通知触达的告警类型（发送熔断只进健康页告警合并，不触达通知）
 EVENT_TYPES = {
-    'connector_offline': 'wechat_rpa.connector_offline',
-    'account_offline': 'wechat_rpa.account_offline',
+    'connector_offline': 'wechat_rpa.binding_alert',
+    'account_offline': 'wechat_rpa.binding_alert',
     # 登录账号与接管账号配置不符（2026-12-24 用户裁决按断联通知触达）
-    'config_drift': 'wechat_rpa.config_drift',
+    'config_drift': 'wechat_rpa.binding_alert',
 }
 
 # 断联通知扫码直链票据 TTL：须覆盖「通知发出 → 客户点开」间隔（IM 通知可能
@@ -91,6 +94,7 @@ def publish_binding_alert(tenant_id: str, alert_type: str, bind_id: str, *,
                 resource_ref={'type': 'wechat_rpa_binding', 'id': bind_id},
                 parameters={
                     'bind_id': bind_id,
+                    'alert_type': alert_type[:32],
                     'account_name': (account_name or '')[:128],
                     'account_wxid': (account_wxid or '')[:128],
                     'detail': (detail or '')[:200],

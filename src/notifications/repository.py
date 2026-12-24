@@ -117,11 +117,10 @@ PRESET_RULES = (
     ('billing.tenant_expiry', '到期提醒', {}, 'tenant_admins'),
     ('abuse.rule_triggered', '滥用告警', {}, 'tenant_admins'),
     ('lead.captured', '留资通知', {'scope': 'channel'}, 'kf_assignee'),
-    # wechat_rpa 绑定告警（M5，设计 §5.3）：连接器离线/账号掉线通知触达租户管理员
-    ('wechat_rpa.connector_offline', '微信渠道连接器离线', {}, 'tenant_admins'),
-    ('wechat_rpa.account_offline', '微信账号掉线', {}, 'tenant_admins'),
-    # 登录账号与接管账号配置不符（config_drift，2026-12-24 用户裁决按断联通知触达）
-    ('wechat_rpa.config_drift', '微信渠道登录账号不符', {}, 'tenant_admins'),
+    # wechat_rpa 绑定告警（M5；2026-12-24 用户裁决合并单规则「微信渠道异常」：
+    # 连接器离线/账号掉线/登录账号不符三类共用，文案按 alert_type 区分，
+    # 租户管理员只配一遍外发目标）
+    ('wechat_rpa.binding_alert', '微信渠道异常', {}, 'tenant_admins'),
 )
 
 # 规则引擎可配置事件白名单（租户管理员 CRUD 边界；task.* 用户任务事件不进
@@ -1050,9 +1049,8 @@ class NotificationRepository:
                          'task.needs_action','task.manual_rejected','lead.captured',
                          'wecom.account_offline',
                          # wechat_rpa 断联通知（2026-12-24 真机测试补：M5 漏加白名单
-                         # 导致通知落库但铃铛不显示）；含 12-24 新增 config_drift
-                         'wechat_rpa.connector_offline','wechat_rpa.account_offline',
-                         'wechat_rpa.config_drift')
+                         # 导致通知落库但铃铛不显示）；12-24 合并单事件
+                         'wechat_rpa.binding_alert')
 
     @staticmethod
     def _inbox_link(event_type, params, subject, notification_ref=None, share_key=None):
@@ -1086,8 +1084,7 @@ class NotificationRepository:
                 return None
             return (f"/t/{quote(str(tenant), safe='')}/wecom-agent/proxy"
                     f"?task={quote(str(task_id), safe='')}")
-        if event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
-                          'wechat_rpa.config_drift'):
+        if event_type == 'wechat_rpa.binding_alert':
             # wechat_rpa 断联通知跳渠道配置页并自动打开该绑定详情弹层（告警徽章
             # 与登录二维码展示；?binding= 深链由 ChannelConfig 消费）；缺租户
             # （异常形态）不拼假地址。

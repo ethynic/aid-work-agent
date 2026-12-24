@@ -340,8 +340,7 @@ const EVENT_OPTIONS = computed(() => [
   { value: 'billing.credit_low', label: t('saasTenant.notificationRules.event.creditLow') },
   { value: 'billing.tenant_expiry', label: t('saasTenant.notificationRules.event.tenantExpiry') },
   { value: 'abuse.rule_triggered', label: t('saasTenant.notificationRules.event.abuse') },
-  { value: 'wechat_rpa.connector_offline', label: t('saasTenant.notificationRules.event.wechatRpaConnectorOffline') },
-  { value: 'wechat_rpa.account_offline', label: t('saasTenant.notificationRules.event.wechatRpaAccountOffline') },
+  { value: 'wechat_rpa.binding_alert', label: t('saasTenant.notificationRules.event.wechatRpaBindingAlert') },
 ])
 
 /** scheduled.task 聚合规则的 conditions.events 值域（缺省=全部勾选） */

@@ -199,7 +199,8 @@ class TestProducerParameters:
             assert ok is True
             kwargs = pub.call_args.kwargs
             captured["params"] = kwargs["parameters"]
-            assert kwargs["event_type"] == "wechat_rpa.config_drift"
+            assert kwargs["event_type"] == "wechat_rpa.binding_alert"
+            assert kwargs["parameters"]["alert_type"] == "config_drift"
             assert captured["params"]["expected_account_name"] == "小团长"
             assert captured["params"]["qr_url"] == ""  # 漂移不附二维码（屏幕无登录码）
 
@@ -239,8 +240,8 @@ class TestRender:
     def test_account_offline_qr_line_appended(self):
         from src.notifications.events import render_message_text
         title, body = render_message_text(
-            "wechat_rpa.account_offline",
-            {"bind_id": "b1", "account_name": "小团长", "detail": "",
+            "wechat_rpa.binding_alert",
+            {"bind_id": "b1", "alert_type": "account_offline", "account_name": "小团长", "detail": "",
              "qr_url": "https://x.example.com/api/saas/channels/wechat-rpa/b1/login-qr?ticket=abc"})
         assert "登录二维码" in body
         assert "https://x.example.com/api/saas/channels/wechat-rpa/b1/login-qr?ticket=abc" in body
@@ -248,15 +249,15 @@ class TestRender:
     def test_account_offline_no_qr_no_line(self):
         from src.notifications.events import render_message_text
         title, body = render_message_text(
-            "wechat_rpa.account_offline",
-            {"bind_id": "b1", "account_name": "小团长", "detail": ""})
+            "wechat_rpa.binding_alert",
+            {"bind_id": "b1", "alert_type": "account_offline", "account_name": "小团长", "detail": ""})
         assert "登录二维码" not in body
 
     def test_config_drift_render(self):
         from src.notifications.events import render_message_text
         title, body = render_message_text(
-            "wechat_rpa.config_drift",
-            {"bind_id": "b1", "account_name": "别人家的号", "detail": "",
+            "wechat_rpa.binding_alert",
+            {"bind_id": "b1", "alert_type": "config_drift", "account_name": "别人家的号", "detail": "",
              "expected_account_name": "小团长"})
         assert "别人家的号" in body and "小团长" in body
         assert "selkies" in body  # no_detail 恢复指引
@@ -264,5 +265,5 @@ class TestRender:
     def test_strict_dto_accepts_new_fields(self):
         from src.notifications.events import WechatRpaBindingAlertParameters
         p = WechatRpaBindingAlertParameters(
-            bind_id="b1", qr_url="https://x/y", expected_account_name="小团长")
+            bind_id="b1", alert_type="account_offline", qr_url="https://x/y", expected_account_name="小团长")
         assert p.qr_url == "https://x/y" and p.expected_account_name == "小团长"
