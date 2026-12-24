@@ -222,6 +222,44 @@ class TestBossJobsListTool:
         assert item["resume_count"] == 0
         assert item["matched_count"] == 0
 
+    def test_inbound_reply_script_attached_per_job(self, temp_tenant_with_user):
+        """2026-12-24 无人值守调整：每个在招职位附 inbound_reply_script（「主动应答」
+        排序第一条话术 title/content/token），未配置的职位为 null，paused 职位不参与"""
+        import hashlib as hashlib_module
+
+        from src.local_tools.proxy_tool import BossJobsListTool
+        from src.services import recruiting_job_service
+
+        ctx = temp_tenant_with_user
+        configured = recruiting_job_service.create_job(ctx["tenant_id"], job_name="有话术职位")
+        recruiting_job_service.create_script(ctx["tenant_id"], configured["id"],
+                                             category="主动应答", title="第二条",
+                                             content="第二条内容", sort_order=1)
+        recruiting_job_service.create_script(ctx["tenant_id"], configured["id"],
+                                             category="主动应答", title="第一条",
+                                             content="第一条内容", sort_order=0)
+        recruiting_job_service.create_script(ctx["tenant_id"], configured["id"],
+                                             category="初次开场", title="开场",
+                                             content="初次开场内容", sort_order=0)
+        unconfigured = recruiting_job_service.create_job(ctx["tenant_id"], job_name="无话术职位")
+        paused = recruiting_job_service.create_job(ctx["tenant_id"], job_name="暂停职位",
+                                                   status="paused")
+        recruiting_job_service.create_script(ctx["tenant_id"], paused["id"],
+                                             category="主动应答", title="暂停话术",
+                                             content="暂停职位的话术", sort_order=0)
+
+        r = _call(BossJobsListTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"]
+        ))
+        assert r["success"] is True
+        by_id = {j["job_id"]: j for j in r["data"]["jobs"]}
+        assert set(by_id) == {configured["id"], unconfigured["id"]}
+        expected_token = hashlib_module.sha256(
+            f"{str(uuid_module.UUID(configured['id']))}\n第一条内容".encode("utf-8")).hexdigest()
+        assert by_id[configured["id"]]["inbound_reply_script"] == {
+            "title": "第一条", "content": "第一条内容", "token": expected_token}
+        assert by_id[unconfigured["id"]]["inbound_reply_script"] is None
+
 
 class TestBossJobsListOwnerScope:
     """boss_jobs_list 统计按当前账号可见简历范围（普通账号本人，管理员全租户）"""

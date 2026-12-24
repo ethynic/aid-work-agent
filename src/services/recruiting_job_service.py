@@ -392,6 +392,27 @@ def first_inbound_reply_script(tenant_id: str, job_id: str) -> Optional[Dict[str
     return _row_to_script(row) if row else None
 
 
+def first_inbound_reply_scripts(tenant_id: str) -> Dict[str, Dict[str, Any]]:
+    """全部职位的「主动应答」首条话术（与 first_inbound_reply_script 同一排序口径）。
+
+    boss_jobs_list 随在招职位列表返回各职位话术（2026-12-24 无人值守调整）：一次查询
+    取全租户该分类下每个 job_id 按 sort_order、created_at 的第一条，键为 job_id 字符串；
+    职位没有「主动应答」话术时不在返回里（调用方补 None）。租户隔离。
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT DISTINCT ON (job_id) job_id, title, content
+            FROM bs_recruiting_operator_job_scripts
+            WHERE tenant_id = %s AND category = %s
+            ORDER BY job_id, sort_order ASC, created_at ASC
+            """,
+            (tenant_id, SCRIPT_CATEGORIES[-1]),
+        )
+        return {str(row["job_id"]): dict(row) for row in cursor.fetchall()}
+
+
 def inbound_reply_script_token(job_id: str, script: Dict[str, Any]) -> str:
     """扫描返回话术的内容指纹：sha256(规范 job_id + '\n' + strip 后正文)。
 

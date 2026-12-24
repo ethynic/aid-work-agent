@@ -416,7 +416,7 @@ class TestInboundScanFilter:
             f"{str(uuid.UUID(job['id']))}\n第一条内容".encode("utf-8")).hexdigest()
         assert result["success"] is True
         assert result["data"]["reply_script"] == {"title": "第一条", "content": "第一条内容",
-                                                  "token": expected_token}
+                                                  "token": expected_token, "source": "job"}
         assert "boss_target" not in json.dumps(result, ensure_ascii=False)
 
     def test_reply_script_token_tracks_content_change(self, temp_tenant_with_user, temp_storage_dir):
@@ -471,6 +471,68 @@ class TestInboundScanFilter:
             ))
         assert result["success"] is True
         assert result["data"]["reply_script"] is None
+
+    def test_reply_script_content_used_when_job_unconfigured(
+        self, temp_tenant_with_user, temp_storage_dir
+    ):
+        """2026-12-24 无人值守调整：职位未配置话术且传 reply_script_content →
+        reply_script 为用户话术（title=None、正文去首尾空白、token、source=user）"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构无话术职位")
+        fake = _cli_success(_scan_result(["刘草威"]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+            result = _call(BossInboundScanTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                job_id=job["id"], reply_script_content=" 您好，方便聊聊吗 ",
+            ))
+        assert result["success"] is True
+        expected_token = hashlib.sha256(
+            f"{str(uuid.UUID(job['id']))}\n您好，方便聊聊吗".encode("utf-8")).hexdigest()
+        assert result["data"]["reply_script"] == {
+            "title": None, "content": "您好，方便聊聊吗",
+            "token": expected_token, "source": "user"}
+
+    def test_reply_script_content_ignored_when_job_configured(
+        self, temp_tenant_with_user, temp_storage_dir
+    ):
+        """职位已配置话术：忽略 reply_script_content，reply_script 照旧并标 source=job"""
+        ctx = temp_tenant_with_user
+        job = recruiting_job_service.create_job(ctx["tenant_id"], job_name="虚构主动职位")
+        recruiting_job_service.create_script(ctx["tenant_id"], job["id"], category="主动应答",
+                                             title="第一条", content="第一条内容", sort_order=0)
+        fake = _cli_success(_scan_result(["刘草威"]))
+
+        async def fake_execute(self, **kwargs):
+            return fake
+
+        with patch.object(LocalToolProxyTool, "execute", new=AsyncMock(return_value=fake)):
+            result = _call(BossInboundScanTool().execute(
+                _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+                job_id=job["id"], reply_script_content="用户自己写的话术",
+            ))
+        assert result["success"] is True
+        expected_token = hashlib.sha256(
+            f"{str(uuid.UUID(job['id']))}\n第一条内容".encode("utf-8")).hexdigest()
+        assert result["data"]["reply_script"] == {"title": "第一条", "content": "第一条内容",
+                                                  "token": expected_token, "source": "job"}
+
+    def test_reply_script_content_blank_rejected_before_dispatch(
+        self, temp_tenant_with_user, temp_storage_dir
+    ):
+        """reply_script_content 纯空白 → 派发前拒绝（INVALID_ARGS）：基类 execute 在设备闸门
+        与 CLI 派发之前做入参校验（不打任何桩，校验失败先于一切设备/数据库访问）"""
+        ctx = temp_tenant_with_user
+        result = _call(BossInboundScanTool().execute(
+            _trusted_tenant_id=ctx["tenant_id"], _trusted_user_id=ctx["user_id"],
+            job_id=JOB_ID, reply_script_content="  ",
+        ))
+        assert result["success"] is False
+        assert result["code"] == "INVALID_ARGS"
+        assert "reply_script_content" in result["message"]
 
     def test_reply_script_tenant_isolated(self, temp_tenant_with_user, temp_storage_dir):
         """另一个租户用同一 job_id 查不到话术 → reply_script 为 null（租户隔离）"""
