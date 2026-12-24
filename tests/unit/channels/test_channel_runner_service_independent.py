@@ -680,7 +680,6 @@ async def test_runner_enabled_callback_keeps_original_factory_decryption_and_bac
     original_background = AsyncMock()
     monkeypatch.setattr(channel_routes.ChannelFactory, 'create_from_tenant_config', factory)
     monkeypatch.setattr(channel_routes, '_process_tenant_wecom_kf_messages', original_background)
-    monkeypatch.setattr(channel_routes, '_kf_tlog', MagicMock())
     request = SimpleNamespace(body=AsyncMock(return_value=b'<xml><Encrypt>ciphertext</Encrypt></xml>'),
         query_params={'msg_signature': 'signature', 'timestamp': '1', 'nonce': 'nonce'})
     response = await channel_routes.tenant_wecom_kf_callback_post('tenant', 'config', request)

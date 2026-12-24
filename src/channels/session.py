@@ -18,7 +18,6 @@ from loguru import logger
 from src.db.database import get_db_connection
 from src.models.message import ChannelType
 from src.core.cache_utils import CacheKeys, get_cached, set_cached, delete_cached, delete_cached_pattern
-from src.core.temp_logger import tlog
 from src.core.agent_events import extract_downloadable_file
 from src.core.verbose_feedback import VerboseFeedbackConfig, VerboseFeedbackState
 from src.core.llm_output_sanitizer import sanitize_llm_markdown
@@ -865,7 +864,6 @@ class ChannelSessionManager:
                     if redis_client.sismember(pending_key, mid):
                         recall_pending_msgids.add(mid)
         except Exception as e:
-            # tlog(
             #     "撤回消息",
             #     "落库前查询 recall_pending 异常: session_id={session_id}, error={error}",
             #     session_id=session_id,
@@ -944,14 +942,12 @@ class ChannelSessionManager:
                         pending_key = redis_client.make_key(CacheKeys.RECALL_PENDING, session_id)
                         for mid in recall_pending_msgids:
                             redis_client.srem(pending_key, mid)
-                        # tlog(
                         #     "撤回消息",
                         #     "落库后清理 recall_pending: session_id={session_id}, cleared={cleared}",
                         #     session_id=session_id,
                         #     cleared=list(recall_pending_msgids),
                         # )
                     except Exception as clr_err:
-                        # tlog(
                         #     "撤回消息",
                         #     "清理 recall_pending 失败: session_id={session_id}, error={error}",
                         #     session_id=session_id,
@@ -1282,7 +1278,6 @@ class ChannelSessionManager:
             # 传入合并后的完整输入，必须优先于闭包绑定的 agent_input_text
             effective_input = user_input_override if user_input_override is not None else agent_input_text
             # if user_input_override is not None and user_input_override != agent_input_text:
-                # tlog(
                 #     "语音合并",
                 #     "processor 使用 override 输入 session={sid}..., "
                 #     "original_len={o_len}, override_len={n_len}",
@@ -1307,17 +1302,6 @@ class ChannelSessionManager:
                 kwargs["extra_system_prompt"] = agent_extra_system_prompt
             if agent_user is not None:
                 kwargs["user"] = agent_user
-                if getattr(agent_user, "channel_type", None) == "wecom":
-                    tlog(
-                        "企微用户信息",
-                        "process_and_persist._processor 透传 user 给 agent: "
-                        "session={sid}, user_phone={phone}, user_name={name}, "
-                        "user_id={uid}",
-                        sid=session_id[:20],
-                        phone=(getattr(agent_user, "phone", None) or "(空)"),
-                        name=(getattr(agent_user, "name", None) or "(空)"),
-                        uid=getattr(agent_user, "user_id", None) or "(空)",
-                    )
             effective_attachments = (
                 agent_attachments_override
                 if agent_attachments_override is not None
@@ -1516,7 +1500,6 @@ class ChannelSessionManager:
             else:
                 attachments_to_write = user_attachments_meta
             # if result.was_merged:
-                # tlog(
                 #     "语音合并",
                 #     "持久化用户消息 session={sid}..., was_merged=True, "
                 #     "user_content_len={uc_len}, merged_input_len={mi_len}, "
@@ -1669,7 +1652,6 @@ class ChannelSessionManager:
             })
 
             # 事务化批量写入
-            # tlog(
             #     "语音合并",
             #     "[持久化] session={sid}..., was_merged={merged}, "
             #     "user_content_len={uc_len}, user_content_preview={uc_prev!r}, "
@@ -2342,7 +2324,6 @@ class ChannelSessionManager:
             if not include_recalled and has_recall_column:
                 recalled_count = sum(1 for m in messages if m.get("is_recalled"))
                 # if recalled_count > 0:
-                    # tlog(
                     #     "撤回消息",
                     #     "get_messages 过滤已撤回消息: session_id={session_id}, filtered={filtered}, total={total}",
                     #     session_id=session_id,
@@ -2410,7 +2391,6 @@ class ChannelSessionManager:
 
         # 迁移兼容：is_recalled 列不存在时，直接返回 0
         if not self._has_is_recalled_column():
-            # tlog(
             #     "撤回消息",
             #     "数据库尚未迁移，is_recalled 列不存在，跳过标记: session_id={session_id}, msgid={msgid}",
             #     session_id=session_id,
@@ -2440,7 +2420,6 @@ class ChannelSessionManager:
                     cursor, session_id, single_row["id"]
                 )
                 conn.commit()
-                # tlog(
                 #     "撤回消息",
                 #     "标记单条消息已撤回: session_id={session_id}, msgid={msgid}, "
                 #     "row_id={row_id}, assistant_row_id={assistant_row_id}",
@@ -2479,7 +2458,6 @@ class ChannelSessionManager:
                         WHERE id = %s
                     """, (merged_row["id"],))
                     conn.commit()
-                    # tlog(
                     #     "撤回消息",
                     #     "合并消息部分撤回降级为整条撤回（未找到对应段）: "
                     #     "session_id={session_id}, msgid={msgid}, row_id={row_id}",
@@ -2522,7 +2500,6 @@ class ChannelSessionManager:
                     """, (new_content, json.dumps(metadata, ensure_ascii=False), merged_row["id"]))
 
                 conn.commit()
-                # tlog(
                 #     "撤回消息",
                 #     "合并消息部分撤回重建: session_id={session_id}, msgid={msgid}, "
                 #     "row_id={row_id}, segments_before={before}, segments_after={after}, "
@@ -2544,7 +2521,6 @@ class ChannelSessionManager:
                 from src.core.session_queue import session_queue
                 removed = session_queue.remove_merge_segment(session_id, recall_msgid)
             except Exception as buf_err:
-                # tlog(
                 #     "撤回消息",
                 #     "清理合并缓冲区异常: session_id={session_id}, msgid={msgid}, error={error}",
                 #     session_id=session_id,
@@ -2562,7 +2538,6 @@ class ChannelSessionManager:
                 pending_key = redis_client.make_key(CacheKeys.RECALL_PENDING, session_id)
                 redis_client.sadd(pending_key, recall_msgid)
                 redis_client.expire(pending_key, 300)  # 300s 覆盖 processor 最长运行时间
-                # tlog(
                 #     "撤回消息",
                 #     "已登记 recall_pending: session_id={session_id}, msgid={msgid}, pending_key={key}",
                 #     session_id=session_id,
@@ -2570,7 +2545,6 @@ class ChannelSessionManager:
                 #     key=pending_key,
                 # )
             except Exception as pend_err:
-                # tlog(
                 #     "撤回消息",
                 #     "登记 recall_pending 失败: session_id={session_id}, msgid={msgid}, error={error}",
                 #     session_id=session_id,
@@ -2580,7 +2554,6 @@ class ChannelSessionManager:
                 # )
                 pass
 
-            # tlog(
             #     "撤回消息",
             #     "未命中持久化消息，兜底清理合并缓冲区: "
             #     "session_id={session_id}, msgid={msgid}, buffer_removed={removed}",

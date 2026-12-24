@@ -68,7 +68,6 @@ async def test_real_route_prepares_persists_and_sends_with_verbose_disabled(full
     monkeypatch.setattr('src.saas.db.tenant_db.TenantDB.get_by_id', lambda tenant:
         {'credit_balance': 100, 'tenant_id': tenant})
     monkeypatch.setattr(route, '_is_kf_account_blocked', AsyncMock(return_value=False))
-    monkeypatch.setattr(route, '_kf_tlog', lambda *args, **kwargs: None)
     monkeypatch.setattr(route, '_get_tenant_dedup', lambda tenant:
         SimpleNamespace(is_duplicate=AsyncMock(return_value=False)))
     monkeypatch.setattr('src.saas.services.auto_register.ensure_user_registered', AsyncMock(return_value='registered_user'))

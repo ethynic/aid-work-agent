@@ -38,19 +38,12 @@ from src.channels.idempotency import MessageDeduplicator
 from src.models.message import MessageType
 from src.services.session_record import SessionRecordManager
 from src.core.storage import ensure_tenant_storage_dir, get_tenant_storage_path
-from src.core.temp_logger import tlog as _tlog
 from src.core.redis_client import redis_client
 from src.core.cache_utils import CacheKeys
 from src.db.models import CustomerReferralDB
 from src.saas.api.wecom_kf_account import resolve_scene
 
 
-def _kf_tlog(message: str, **kwargs) -> None:
-    """微信客服回调链路统一主题日志，便于在 log/temp/微信客服回调.log 中排查"""
-    try:
-        _tlog("微信客服回调", message, **kwargs)
-    except Exception:
-        pass
 
 
 # ===== wecom_kf 拉取任务去重与限频重试（2026-10-11 演示 45009 事故修复） =====
@@ -88,11 +81,6 @@ async def _kf_pull_task_wrapper(
         redis_client.release_lock(_kf_pull_lock_key(tenant_id, open_kfid), lock_token)
         try:
             if redis_client.getdel(_kf_pull_pending_key(tenant_id, open_kfid)):
-                _kf_tlog(
-                    "任务结束后检测到pending新回调，补偿拉取: tenant={tenant}, open_kfid={open_kfid}",
-                    tenant=tenant_id,
-                    open_kfid=open_kfid,
-                )
                 await _compensate_kf_pull(tenant_id, open_kfid)
         except Exception as e:
             logger.warning(f"[wecom_kf] 补偿拉取调度失败: tenant={tenant_id}, open_kfid={open_kfid}, error={e}")
@@ -114,12 +102,6 @@ async def _compensate_kf_pull(tenant_id: str, open_kfid: str) -> None:
         return
     if not config_id:
         logger.warning(f"[wecom_kf] 补偿拉取未找到open_kfid对应配置: tenant={tenant_id}, open_kfid={open_kfid}")
-        _kf_tlog(
-            "补偿拉取未找到配置: tenant={tenant}, open_kfid={open_kfid}",
-            tenant=tenant_id,
-            open_kfid=open_kfid,
-            level="WARNING",
-        )
         return
     adapter, cfg_id, _ = await ChannelFactory.create_from_tenant_config(
         tenant_id, "wecom_kf", config_id=config_id
@@ -138,11 +120,6 @@ def _try_start_kf_pull_task(tenant_id: str, config_id: str, open_kfid: str, adap
     if not redis_client.acquire_lock(lock_key, lock_token, ex=_KF_PULL_LOCK_TTL):
         redis_client.set(_kf_pull_pending_key(tenant_id, open_kfid), True, ex=_KF_PULL_PENDING_TTL)
         logger.debug(f"[wecom_kf] 拉取任务进行中，本次回调仅置pending标记: open_kfid={open_kfid}")
-        _kf_tlog(
-            "拉取任务进行中跳过新任务: tenant={tenant}, open_kfid={open_kfid}",
-            tenant=tenant_id,
-            open_kfid=open_kfid,
-        )
         return
     # 拿到锁即全量拉取，清掉可能残留的 pending 标记
     redis_client.delete(_kf_pull_pending_key(tenant_id, open_kfid))
@@ -1834,25 +1811,10 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
             f"[Tenant WeCom KF] 收到POST回调: tenant={tenant_id}, config={config_id}, "
             f"body_len={len(body_str)}, query_params={dict(request.query_params)}"
         )
-        _kf_tlog(
-            "POST回调入口: tenant={tenant}, config={config}, body_len={body_len}, "
-            "query={query}, body={body}",
-            tenant=tenant_id,
-            config=config_id,
-            body_len=len(body_str),
-            query=dict(request.query_params),
-            body=body_str,
-        )
 
         adapter, _, _ = await ChannelFactory.create_from_tenant_config(tenant_id, "wecom_kf", config_id=config_id)
         if not adapter:
             logger.warning(f"[Tenant WeCom KF] 配置不存在: tenant={tenant_id}, config={config_id}")
-            _kf_tlog(
-                "配置不存在，返回404: tenant={tenant}, config={config}",
-                tenant=tenant_id,
-                config=config_id,
-                level="ERROR",
-            )
             return PlainTextResponse("Config not found", status_code=404)
 
         # 解析 XML 获取加密内容
@@ -1893,18 +1855,8 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
             f"[Tenant WeCom KF] 回调解析: event={event}, change_type={change_type}, "
             f"open_kfid={open_kfid}, tenant={tenant_id}"
         )
-        _kf_tlog(
-            "回调解析: tenant={tenant}, event={event}, change_type={change_type}, "
-            "open_kfid={open_kfid}, decrypted_xml={xml}",
-            tenant=tenant_id,
-            event=event,
-            change_type=change_type,
-            open_kfid=open_kfid,
-            xml=decrypted_xml,
-        )
         # 临时调试：记录完整回调 XML，用于排查"用户撤回"等事件是否被微信推送
         # 调试主题：微信事件
-        # from src.core.temp_logger import tlog
         # tlog(
         #     "微信事件",
         #     "回调 XML: tenant={tenant}, event={event}, change_type={change_type}, "
@@ -1923,47 +1875,21 @@ async def tenant_wecom_kf_callback_post(tenant_id: str, config_id: str, request:
         # 会话状态变更 → 更新本地状态
         elif event == "change_type" and change_type == "session_status_change":
             logger.debug(f"[Tenant WeCom KF] 会话状态变更事件: open_kfid={open_kfid}")
-            _kf_tlog(
-                "事件分发→会话状态变更: tenant={tenant}, open_kfid={open_kfid}",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-            )
             await _handle_kf_session_status_change(callback_root, tenant_id)
         # 进入会话 → 发送欢迎语
         elif event == "enter_session":
             logger.debug(f"[Tenant WeCom KF] 进入会话事件: open_kfid={open_kfid}")
-            _kf_tlog(
-                "事件分发→进入会话: tenant={tenant}, open_kfid={open_kfid}",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-            )
             await _handle_kf_enter_session(callback_root, adapter)
         else:
             logger.warning(
                 f"[Tenant WeCom KF] 未知事件类型: event={event}, change_type={change_type}, "
                 f"decrypted_xml前200字符={decrypted_xml[:200]}"
             )
-            _kf_tlog(
-                "事件分发→未知事件: tenant={tenant}, event={event}, change_type={change_type}, "
-                "xml_prefix={xml_prefix}",
-                tenant=tenant_id,
-                event=event,
-                change_type=change_type,
-                xml_prefix=decrypted_xml[:200],
-                level="WARNING",
-            )
 
         return PlainTextResponse("success")
 
     except Exception as e:
         logger.error(f"[Tenant WeCom KF] POST 处理异常: tenant={tenant_id}, config={config_id}, error={e}")
-        _kf_tlog(
-            "POST回调异常: tenant={tenant}, config={config}, error={error}",
-            tenant=tenant_id,
-            config=config_id,
-            error=str(e),
-            level="ERROR",
-        )
         return PlainTextResponse("error", status_code=500)
 
 
@@ -1979,11 +1905,6 @@ async def _auto_fill_open_kfid(tenant_id: str, open_kfid: str) -> tuple:
         configs = ChannelConfigDB.list_by_tenant(tenant_id, "wecom_kf")
         if not configs:
             logger.warning(f"[wecom_kf] auto_fill_open_kfid: 租户 {tenant_id} 无 wecom_kf 配置")
-            _kf_tlog(
-                "auto_fill失败: 租户无wecom_kf配置, tenant={tenant}",
-                tenant=tenant_id,
-                level="WARNING",
-            )
             return False, None
 
         # 筛选 open_kfid 未设置的配置（kf_account 中至少有一条 open_kfid 为空）
@@ -2000,25 +1921,12 @@ async def _auto_fill_open_kfid(tenant_id: str, open_kfid: str) -> tuple:
             logger.info(
                 f"[wecom_kf] auto_fill_open_kfid: 租户 {tenant_id} 所有配置的 open_kfid 均已设置"
             )
-            _kf_tlog(
-                "auto_fill失败: 所有配置的open_kfid均已设置, tenant={tenant}, open_kfid={open_kfid}（"
-                "说明DB有值但adapter缓存陈旧，应触发invalidate）",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-                level="WARNING",
-            )
             return False, None
 
         if len(candidates) > 1:
             logger.warning(
                 f"[wecom_kf] auto_fill_open_kfid: 租户 {tenant_id} 存在 {len(candidates)} 条 "
                 f"open_kfid 未设置的 wecom_kf 配置，无法自动填入"
-            )
-            _kf_tlog(
-                "auto_fill失败: 存在{count}条候选配置无法唯一确定, tenant={tenant}",
-                tenant=tenant_id,
-                count=len(candidates),
-                level="WARNING",
             )
             return False, None
 
@@ -2037,20 +1945,9 @@ async def _auto_fill_open_kfid(tenant_id: str, open_kfid: str) -> tuple:
             f"[wecom_kf] auto_fill_open_kfid: 已将 open_kfid={open_kfid} "
             f"自动填入 tenant={tenant_id} config={config_id}，并失效 adapter 缓存"
         )
-        _kf_tlog(
-            "auto_fill成功: open_kfid={open_kfid} 已填入 config={config}, adapter缓存已失效",
-            open_kfid=open_kfid,
-            config=config_id,
-        )
         return True, config_id
     except Exception as e:
         logger.opt(exception=True).error(f"[wecom_kf] auto_fill_open_kfid 异常: {e}")
-        _kf_tlog(
-            "auto_fill异常: {err}, tenant={tenant}",
-            tenant=tenant_id,
-            err=str(e),
-            level="ERROR",
-        )
         return False, None
 
 
@@ -2156,11 +2053,6 @@ async def _is_kf_account_blocked(
                 hours=23, minutes=59, seconds=59
             )
             if datetime.now() > expire_dt:
-                _kf_tlog(
-                    "账号到期拦截: tenant={tenant}, open_kfid={open_kfid}, expire_at={expire_at}",
-                    tenant=tenant_id, open_kfid=open_kfid, expire_at=expire_at,
-                    level="WARNING",
-                )
                 await _reply_kf_blocked_message(
                     adapter, tenant_id, open_kfid, unified_msg,
                     session_id, user_content, _kf_fixed_text("kf_expired", tenant_id, session_id), "expired",
@@ -2175,12 +2067,6 @@ async def _is_kf_account_blocked(
         try:
             used = CustomerReferralDB.sum_kf_account_credit(tenant_id, open_kfid)
             if used >= float(credit_limit):
-                _kf_tlog(
-                    "账号积分用尽拦截: tenant={tenant}, open_kfid={open_kfid}, "
-                    "used={used}, limit={limit}",
-                    tenant=tenant_id, open_kfid=open_kfid, used=used, limit=credit_limit,
-                    level="WARNING",
-                )
                 await _reply_kf_blocked_message(
                     adapter, tenant_id, open_kfid, unified_msg,
                     session_id, user_content, _kf_fixed_text("kf_credit_exhausted", tenant_id, session_id), "credit_exhausted",
@@ -2207,28 +2093,15 @@ async def _process_tenant_wecom_kf_messages(
         from src.core.agent_router import agent_router
         from src.channels.wecom_kf.context import set_kf_context
         from src.models.message import UnifiedResponse
-        # from src.core.temp_logger import tlog
 
         logger.debug(
             f"[wecom_kf] 后台处理开始: tenant={tenant_id}, config={config_id}, open_kfid={open_kfid}"
-        )
-        _kf_tlog(
-            "后台任务开始: tenant={tenant}, config={config}, open_kfid={open_kfid}",
-            tenant=tenant_id,
-            config=config_id,
-            open_kfid=open_kfid,
         )
 
         # 查找客服账号配置
         kf_config = adapter.get_kf_config(open_kfid)
         if not kf_config:
             logger.info(f"[wecom_kf] 新的 open_kfid: {open_kfid}，尝试自动填入配置")
-            _kf_tlog(
-                "kf_config未找到，尝试自动填入: tenant={tenant}, open_kfid={open_kfid}",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-                level="WARNING",
-            )
             filled, filled_config_id = await _auto_fill_open_kfid(tenant_id, open_kfid)
             if not filled:
                 return
@@ -2237,40 +2110,15 @@ async def _process_tenant_wecom_kf_messages(
                 tenant_id, "wecom_kf", config_id=filled_config_id
             )
             if not new_adapter:
-                _kf_tlog(
-                    "auto_fill后重建adapter失败: tenant={tenant}, config={config}",
-                    tenant=tenant_id,
-                    config=filled_config_id,
-                    level="ERROR",
-                )
                 return
             adapter = new_adapter
             config_id = filled_config_id
             kf_config = adapter.get_kf_config(open_kfid)
             if not kf_config:
-                _kf_tlog(
-                    "auto_fill+重建adapter后仍未找到kf_config, tenant={tenant}, open_kfid={open_kfid}",
-                    tenant=tenant_id,
-                    open_kfid=open_kfid,
-                    level="ERROR",
-                )
                 return
-            _kf_tlog(
-                "auto_fill后重试成功: tenant={tenant}, open_kfid={open_kfid}",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-            )
 
         subagent_type = kf_config.get("subagent_type", "")
         logger.debug(f"[wecom_kf] 客服配置: subagent_type={subagent_type}, open_kfid={open_kfid}")
-        _kf_tlog(
-            "kf_config命中: tenant={tenant}, open_kfid={open_kfid}, subagent_type={subagent_type}, "
-            "kf_config_keys={keys}",
-            tenant=tenant_id,
-            open_kfid=open_kfid,
-            subagent_type=subagent_type,
-            keys=list(kf_config.keys()),
-        )
 
         # 使用 cursor 分页拉取消息
         cursor = adapter.cursor_manager.get_cursor(open_kfid)
@@ -2296,26 +2144,9 @@ async def _process_tenant_wecom_kf_messages(
                         f"{delay}s后重试({sync_retry}/{_KF_SYNC_MAX_RETRIES}), "
                         f"open_kfid={open_kfid}, cursor={cursor[:20]}..."
                     )
-                    _kf_tlog(
-                        "sync_msg限频重试: tenant={tenant}, open_kfid={open_kfid}, errcode={errcode}, "
-                        "delay={delay}, retry={retry}, cursor={cursor}",
-                        tenant=tenant_id,
-                        open_kfid=open_kfid,
-                        errcode=errcode,
-                        delay=delay,
-                        retry=sync_retry,
-                        cursor=cursor[:30] if cursor else "",
-                    )
                     await asyncio.sleep(delay)
                     continue
                 logger.error(f"[wecom_kf] sync_msg 失败: errcode={result.get('errcode')}")
-                _kf_tlog(
-                    "sync_msg失败: tenant={tenant}, errcode={errcode}, errmsg={errmsg}",
-                    tenant=tenant_id,
-                    errcode=errcode,
-                    errmsg=errmsg,
-                    level="ERROR",
-                )
                 return
 
             # 分页状态仅在成功响应后更新：限频/错误响应不含 has_more/next_cursor 字段，
@@ -2326,18 +2157,6 @@ async def _process_tenant_wecom_kf_messages(
             logger.debug(
                 f"[wecom_kf] sync_msg返回: errcode={errcode}, errmsg={errmsg}, "
                 f"msg_count={msg_count}, has_more={has_more}"
-            )
-            _kf_tlog(
-                "sync_msg返回: tenant={tenant}, open_kfid={open_kfid}, errcode={errcode}, "
-                "errmsg={errmsg}, msg_count={msg_count}, has_more={has_more}, "
-                "next_cursor={next_cursor}",
-                tenant=tenant_id,
-                open_kfid=open_kfid,
-                errcode=errcode,
-                errmsg=errmsg,
-                msg_count=msg_count,
-                has_more=has_more,
-                next_cursor=next_cursor[:30] if next_cursor else "",
             )
             cursor = next_cursor
 
@@ -2362,19 +2181,6 @@ async def _process_tenant_wecom_kf_messages(
                 if msg_origin != 3:
                     try:
                         import json as _json
-                        _tlog(
-                            "wecom_kf_servicer_msg",
-                            "open_kfid={kfid} msgid={mid} origin={og} msgtype={mt} "
-                            "ext_user={eu} servicer={sv} send_time={st} raw={raw}",
-                            kfid=open_kfid,
-                            mid=msg_id,
-                            og=msg_origin,
-                            mt=msg_type,
-                            eu=msg.get("external_userid"),
-                            sv=msg.get("servicer_userid"),
-                            st=msg.get("send_time"),
-                            raw=_json.dumps(msg, ensure_ascii=False)[:2000],
-                        )
                     except Exception:
                         pass
 
@@ -2474,12 +2280,6 @@ async def _process_tenant_wecom_kf_messages(
                     if await dedup.is_duplicate(f"enter_session:{msg_id}"):
                         continue
 
-                    _kf_tlog(
-                        "enter_session事件: tenant={tenant}, user={user}, scene={scene}, "
-                        "open_kfid={open_kfid}, has_welcome_code={has_code}",
-                        tenant=tenant_id, user=ext_userid, scene=scene,
-                        open_kfid=open_kfid, has_code=bool(welcome_code),
-                    )
 
                     # 1. 确保 C 端客户注册（幂等，扫码即建用户 → 计入引流数）
                     customer_user_id = None
@@ -2510,12 +2310,6 @@ async def _process_tenant_wecom_kf_messages(
                                     open_kfid=open_kfid,
                                     scene=scene,
                                 )
-                                _kf_tlog(
-                                    "引流归因成功: tenant={tenant}, customer={customer}, "
-                                    "referrer={referrer}, scene={scene}",
-                                    tenant=tenant_id, customer=ext_userid,
-                                    referrer=kf_binding["tenant_user_id"], scene=scene,
-                                )
                         except Exception as e:
                             logger.warning(f"[wecom_kf] enter_session 引流归因失败: {e}")
 
@@ -2525,10 +2319,6 @@ async def _process_tenant_wecom_kf_messages(
                             adapter.current_open_kfid = open_kfid
                             await adapter.send_welcome_message(
                                 welcome_code, kf_config["welcome_message"]
-                            )
-                            _kf_tlog(
-                                "enter_session欢迎语已发送: tenant={tenant}, user={user}",
-                                tenant=tenant_id, user=ext_userid,
                             )
                         except Exception as e:
                             logger.warning(f"[wecom_kf] enter_session 欢迎语发送失败: {e}")
@@ -2640,16 +2430,6 @@ async def _process_tenant_wecom_kf_messages(
                     f"[wecom_kf] 解析消息: msgid={msg_id}, user={unified_msg.user_id}, "
                     f"text_len={len(unified_msg.text or '')}, msgtype={msg.get('msgtype')}"
                 )
-                _kf_tlog(
-                    "消息处理开始: tenant={tenant}, msgid={msgid}, user={user}, "
-                    "msgtype={msgtype}, text={text}, msg_keys={keys}",
-                    tenant=tenant_id,
-                    msgid=msg_id,
-                    user=unified_msg.user_id,
-                    msgtype=msg.get("msgtype", ""),
-                    text=(unified_msg.text or "")[:200],
-                    keys=list(msg.keys()),
-                )
 
                 # 获取客户信息（昵称、头像）
                 user_info = await adapter.get_user_info(unified_msg.user_id)
@@ -2657,34 +2437,14 @@ async def _process_tenant_wecom_kf_messages(
                     f"[wecom_kf] 客户信息: user={unified_msg.user_id}, "
                     f"name={user_info.get('name')}, has_avatar={bool(user_info.get('avatar'))}"
                 )
-                _kf_tlog(
-                    "客户信息: tenant={tenant}, user={user}, name={name}, has_avatar={has_avatar}",
-                    tenant=tenant_id,
-                    user=unified_msg.user_id,
-                    name=user_info.get("name"),
-                    has_avatar=bool(user_info.get("avatar")),
-                )
 
                 # 自动注册用户并获取 user_id
                 try:
                     from src.saas.services.auto_register import ensure_user_registered
                     user_id = await ensure_user_registered("wecom_kf", unified_msg.user_id, tenant_id, user_info, source="wecom_kf")
                     user_info["user_id"] = user_id
-                    _kf_tlog(
-                        "用户注册成功: tenant={tenant}, external_userid={ext_user}, user_id={user_id}",
-                        tenant=tenant_id,
-                        ext_user=unified_msg.user_id,
-                        user_id=user_id,
-                    )
                 except Exception as e:
                     logger.warning(f"[wecom_kf] 自动注册失败: {e}")
-                    _kf_tlog(
-                        "用户注册失败: tenant={tenant}, external_userid={ext_user}, error={error}",
-                        tenant=tenant_id,
-                        ext_user=unified_msg.user_id,
-                        error=str(e),
-                        level="ERROR",
-                    )
 
                 # 构建会话元数据（存储头像等扩展信息）
                 session_metadata = {}
@@ -2704,15 +2464,6 @@ async def _process_tenant_wecom_kf_messages(
                     metadata=session_metadata if session_metadata else None,
                 )
                 session_id = session["session_id"]
-                _kf_tlog(
-                    "会话获取/创建: tenant={tenant}, session_id={session_id}, "
-                    "subagent_id={subagent_id}, user={user}, open_kfid={open_kfid}",
-                    tenant=tenant_id,
-                    session_id=session_id,
-                    subagent_id=subagent_type or "",
-                    user=unified_msg.user_id,
-                    open_kfid=open_kfid,
-                )
 
                 # 检查会话是否已在人工接待中，避免 AI 重复处理
                 session_metadata = session.get("metadata") or {}
@@ -3200,18 +2951,6 @@ async def _process_tenant_wecom_kf_messages(
                 agent = ChannelRunnerAgent(source='wecom_kf', session_id=session_id,
                     channel_user_id=unified_msg.user_id, channel_chat_id=open_kfid,
                     profile_id=subagent_type or 'main', config_id=config_id, tenant_id=tenant_id)
-                _kf_tlog(
-                    "Agent路由: tenant={tenant}, session_id={session_id}, "
-                    "subagent_type={subagent_type}, agent_class={agent_class}, "
-                    "model={model}, user_input_len={user_input_len}, user_input={user_input}",
-                    tenant=tenant_id,
-                    session_id=session_id,
-                    subagent_type=subagent_type,
-                    agent_class=agent.__class__.__name__,
-                    model="AgentRunner",
-                    user_input_len=len(user_input),
-                    user_input=user_input[:300],
-                )
 
                 # 开始记录 token 消耗
                 record_service = SessionRecordManager.start_record(
@@ -3304,13 +3043,6 @@ async def _process_tenant_wecom_kf_messages(
                             f"session_id={session_id}, "
                             f"suppressed_text_len={len(response_text or '')}"
                         )
-                        _kf_tlog(
-                            "转人工后跳过LLM回复: session_id={sid}, suppressed_len={n}, "
-                            "suppressed_preview={p}",
-                            sid=session_id,
-                            n=len(response_text or ""),
-                            p=(response_text or "")[:200],
-                        )
                         return True
                     if not response_text and _delivery_content:
                         # Transactional history failed: prepared assets must not
@@ -3359,24 +3091,8 @@ async def _process_tenant_wecom_kf_messages(
                         verbose_feedback_config=_verbose_cfg,
                         prepare_response=prepare_response,
                     )
-                    _kf_tlog(
-                        "process_and_persist完成: tenant={tenant}, session_id={session_id}, "
-                        "status={status}, response_text_len={resp_len}, response_text={response_text}",
-                        tenant=tenant_id,
-                        session_id=session_id,
-                        status=result.get("status"),
-                        resp_len=len(result.get("response_text") or ""),
-                        response_text=(result.get("response_text") or "")[:500],
-                    )
                 except Exception as e:
                     logger.opt(exception=True).error(f"[wecom_kf] Agent 处理异常: {e}")
-                    _kf_tlog(
-                        "Agent处理异常: tenant={tenant}, session_id={session_id}, error={error}",
-                        tenant=tenant_id,
-                        session_id=session_id,
-                        error=str(e),
-                        level="ERROR",
-                    )
                     record_service.mark_error(str(e))
                     continue
                 finally:
@@ -3409,23 +3125,9 @@ async def _process_tenant_wecom_kf_messages(
             f"[wecom_kf] 后台处理完成: tenant={tenant_id}, open_kfid={open_kfid}, "
             f"total_messages={total_messages}, processed_messages={processed_messages}"
         )
-        _kf_tlog(
-            "后台任务完成: tenant={tenant}, open_kfid={open_kfid}, "
-            "total_messages={total}, processed_messages={processed}",
-            tenant=tenant_id,
-            open_kfid=open_kfid,
-            total=total_messages,
-            processed=processed_messages,
-        )
 
     except Exception as e:
         logger.error(f"[wecom_kf] 后台处理失败: tenant={tenant_id}, error={e}")
-        _kf_tlog(
-            "后台任务异常: tenant={tenant}, error={error}",
-            tenant=tenant_id,
-            error=str(e),
-            level="ERROR",
-        )
 
 
 async def _resolve_kf_servicer_name(api_client, tenant_id: str, servicer_userid: str) -> str:
@@ -3525,15 +3227,6 @@ async def _persist_kf_servicer_message(
                 enqueue_human_period_tasks(tenant_id, session_id, msg.get("msgid", ""))
             except Exception as enqueue_err:
                 logger.warning(f"[wecom_kf] 员工消息人工期任务入队失败（不阻断）: {enqueue_err}")
-        _kf_tlog(
-            "员工消息落库: tenant={tenant}, session_id={sid}, msgid={mid}, "
-            "servicer={servicer}, text={text}",
-            tenant=tenant_id,
-            sid=session_id,
-            mid=msg.get("msgid", ""),
-            servicer=msg.get("servicer_userid", ""),
-            text=text[:100],
-        )
     except Exception as e:
         logger.warning(
             f"[wecom_kf] 员工消息落库失败（去重已标记，TTL 内不重试、过期后重拉可补）: "
@@ -3802,15 +3495,6 @@ async def _persist_kf_context_customer_message(
             enqueue_human_period_tasks(tenant_id, session_id, msg.get("msgid", ""))
         except Exception as enqueue_err:
             logger.warning(f"[wecom_kf] 人工期任务入队失败（不阻断）: {enqueue_err}")
-        _kf_tlog(
-            "人工期/已结束客户消息落库: tenant={tenant}, session_id={sid}, msgid={mid}, "
-            "source={source}, text={text}",
-            tenant=tenant_id,
-            sid=session_id,
-            mid=msg.get("msgid", ""),
-            source=source,
-            text=text[:100],
-        )
     except Exception as e:
         logger.warning(
             f"[wecom_kf] 客户消息落库失败: msgid={msg.get('msgid')}, source={source}, error={e}"
@@ -3870,13 +3554,7 @@ async def _handle_kf_session_status_change(callback_root, tenant_id: str) -> Non
             # 实验期埋点：记录会话结束事件时刻，便于与 wecom_kf_servicer_msg.log 比对
             # 验证结束前员工的最后消息是否被 sync_msg 拉到
             try:
-                _tlog(
-                    "wecom_kf_servicer_msg",
-                    "[SESSION_END] open_kfid={kfid} ext_user={eu} servicer={sv} state=4",
-                    kfid=open_kfid,
-                    eu=external_userid,
-                    sv=servicer_userid,
-                )
+                pass
             except Exception:
                 pass
             await _on_kf_session_ended(tenant_id, open_kfid, external_userid)

@@ -127,9 +127,6 @@ def _apply_patches(dedup=None):
             sys.modules,
             {"src.core.agent_router": SimpleNamespace(agent_router=_FakeAgentRouter())},
         ),
-        patch.object(cr_module, "_kf_tlog", lambda *a, **k: None),
-        # 实验期埋点（origin != 3 时调用），测试环境静默
-        patch.object(cr_module, "_tlog", lambda *a, **k: None),
         patch("src.channels.wecom_kf.context.set_kf_context", lambda *a, **k: None),
         patch(
             "src.saas.services.auto_register.ensure_user_registered",
