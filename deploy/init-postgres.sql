@@ -5627,15 +5627,15 @@ SELECT 'rule_preset_' || md5(t.tenant_id || ':lead.captured'), t.tenant_id,
 FROM tenants t WHERE t.status = 'active'
 ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
     INSERT INTO notification_rules
-        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode,include_default_target)
+        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode)
     SELECT 'rule_preset_' || md5(t.tenant_id || ':wechat_rpa.connector_offline'), t.tenant_id,
-        'wechat_rpa.connector_offline', '微信渠道连接器离线', TRUE, '{}'::jsonb, 'tenant_admins', TRUE
+        'wechat_rpa.connector_offline', '微信渠道连接器离线', TRUE, '{}'::jsonb, 'tenant_admins'
     FROM tenants t WHERE t.status = 'active'
     ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
     INSERT INTO notification_rules
-        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode,include_default_target)
+        (rule_id,tenant_id,event_type,name,is_system,conditions,recipient_mode)
     SELECT 'rule_preset_' || md5(t.tenant_id || ':wechat_rpa.account_offline'), t.tenant_id,
-        'wechat_rpa.account_offline', '微信账号掉线', TRUE, '{}'::jsonb, 'tenant_admins', TRUE
+        'wechat_rpa.account_offline', '微信账号掉线', TRUE, '{}'::jsonb, 'tenant_admins'
     FROM tenants t WHERE t.status = 'active'
     ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
 CREATE TABLE IF NOT EXISTS notification_preferences (
