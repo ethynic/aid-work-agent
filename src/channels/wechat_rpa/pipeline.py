@@ -1,15 +1,16 @@
-"""wechat_rpa 后台管线：触发判定 → 同群合并 → 委托数字员工 → 置信度分级 → 出站队列。
+"""wechat_rpa 后台管线：触发判定 → 同群合并 → 委托数字员工 → 出站队列。
 
 设计依据 docs/design/weixin/wechat-rpa-channel-design.md §5.4/§6：
 - 入站同步收口后（API 层已落库），判定与回答全部在后台任务
 - 触发判定三模式（mention_only / mention_or_business / all），判定 LLM 独立落账
   source_type='wechat_rpa_trigger'（2026-12-22 裁决单独计费）
 - 同群 30s 合并窗口：窗口占坑 SETNX，到期统一判定（窗口内多条合并一次 LLM 调用）
-- 判定结果（triggered + reason）落 channel_messages metadata；不触发/低置信
+- 判定结果（triggered + reason）落 channel_messages metadata；不触发
   0 积分审计记录落 chat_records（source_type='wechat_rpa_audit'）
-- 回答走既有渠道调用链（ChannelRunnerAgent + SessionRecordManager，source_type='wechat_rpa'）
-- 置信度分级（§6.3）：敏感域词表命中 → 转人工草稿（outbound metadata.draft）；
-  其余自动进出站队列
+- 回答走既有渠道调用链（ChannelRunnerAgent + SessionRecordManager，source_type='wechat_rpa'），
+  回复直接进出站队列
+- 「低置信/敏感词人工草稿」闸门已按产品裁决移除（2026-12-24）：哪些问题如何回答
+  由智能体提示词与知识库承担，渠道层不再二次判定
 """
 
 import asyncio
@@ -29,8 +30,6 @@ MERGE_WINDOW_SEC = 30          # 刷屏合并窗口（实验验证值）
 MERGE_SETNX_TTL = MERGE_WINDOW_SEC + 5
 REPLY_EXPIRE_SEC = 600         # 出站回复过期放弃（10 分钟后不再发送）
 TRIGGER_MODES = ("mention_only", "mention_or_business", "all")
-# 敏感域词表（设计 §6.3，可配置——Phase 1 内置）
-SENSITIVE_WORDS = ("退款", "投诉", "发票", "合同", "报价单")
 U2005 = "\u2005"
 
 TRIGGER_PROMPT = """你是微信群消息触发判定器。判断这条用户消息是否是值得商家数字员工回复的「业务咨询/产品问题」。
@@ -51,10 +50,6 @@ def verify_connector_token(config: Dict[str, Any], token: str) -> bool:
     if stored.startswith(prefix):
         return hashlib.sha256(token.encode()).hexdigest() == stored[len(prefix):]
     return False
-
-
-def is_sensitive(text: str) -> bool:
-    return any(w in (text or "") for w in SENSITIVE_WORDS)
 
 
 def strip_own_mention(text: str, account_name: str) -> str:
@@ -187,17 +182,10 @@ def write_audit_record(session_id: str, tenant_id: str, user_message: str,
 
 def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: str,
                      text: str, reply_to_client_msg_id: Optional[str],
-                     draft: bool = False, draft_reason: str = "",
                      status: str = "pending") -> Optional[int]:
-    """写出站队列（设计 §5.2/§11）。draft=True 为低置信人工草稿，连接器轮询不可见。"""
+    """写出站队列（设计 §5.2/§11）。"""
     expire_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + REPLY_EXPIRE_SEC))
-    # 只在草稿时写 draft 标记：轮询过滤按 metadata->>'draft' IS NULL 判定，
-    # 正常回复若落 {"draft": false} 会被误过滤（2026-12-23 隔离库用例捕获）
     metadata: Dict[str, Any] = {}
-    if draft:
-        metadata["draft"] = True
-        if draft_reason:
-            metadata["draft_reason"] = draft_reason
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
@@ -414,15 +402,6 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
     if not reply_text:
         update_messages_metadata(msg_ids, {"triggered": True, "answer": "empty"})
         write_audit_record(session_id, tenant_id, question, "empty_reply", "模型未返回内容")
-        return
-
-    # 置信度分级（设计 §6.3）：敏感域词表命中 → 转人工草稿；其余自动出队
-    if is_sensitive(question) or is_sensitive(reply_text):
-        enqueue_outbound(bind_id, tenant_id, "group:%s" % chat_id if chat_type == "group" else chat_id,
-                         chat_type, reply_text, source_client_msg_id,
-                         draft=True, draft_reason="sensitive")
-        update_messages_metadata(msg_ids, {"triggered": True, "answer": "draft_sensitive"})
-        write_audit_record(session_id, tenant_id, question, "draft", "敏感域转人工确认")
         return
 
     sender_name = _last_sender_name(msg_ids)

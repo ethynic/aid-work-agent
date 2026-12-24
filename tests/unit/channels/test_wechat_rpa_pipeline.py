@@ -9,7 +9,6 @@ import pytest
 
 from src.channels.wechat_rpa.pipeline import (
     coarse_filter,
-    is_sensitive,
     mode_triggered,
     render_reply,
     resolve_chat_id,
@@ -21,11 +20,9 @@ from src.channels.wechat_rpa.pipeline import (
     _parse_judge_content,
 )
 
-
 def _config(token="tok"):
     import hashlib
     return {"connector_token_hash": "sha256:" + hashlib.sha256(token.encode()).hexdigest()}
-
 
 class TestToken:
     def test_ok(self):
@@ -37,7 +34,6 @@ class TestToken:
     def test_missing(self):
         assert verify_connector_token({}, "tok") is False
         assert verify_connector_token(_config(), "") is False
-
 
 class TestModeTriggered:
     def test_mention_only(self):
@@ -59,7 +55,6 @@ class TestModeTriggered:
     def test_invalid_mode_fallback(self):
         assert mode_triggered("bogus", True, "group") == (True, "at_self")
 
-
 class TestRender:
     def test_group_at_sender(self):
         out = render_reply("篮球鞋 159.9 元", "陆伟", "group")
@@ -72,7 +67,6 @@ class TestRender:
 
     def test_already_at(self):
         assert render_reply("@陆伟 好", "陆伟", "group") == "@陆伟 好"
-
 
 class TestStripMention:
     """自身 @提及剥离（2026-12-24 真机事故：回复回显 @机器人 导致前缀错乱）。"""
@@ -107,7 +101,6 @@ class TestStripMention:
     def test_strip_reply_no_echo(self):
         assert strip_reply_mention_echo("您好", "小团长", "高方") == "您好"
 
-
 class TestMergeQuestionStrip:
     def test_merge_strips_own_mention(self):
         msgs = [
@@ -123,16 +116,6 @@ class TestMergeQuestionStrip:
         msgs = [{"text": "@小团长 你好", "metadata": {"sender_name": "高方"}}]
         assert _merge_question(msgs) == "高方: @小团长 你好"
 
-
-class TestSensitive:
-    def test_words(self):
-        for w in ("退款", "投诉", "发票", "合同", "报价单"):
-            assert is_sensitive("关于%s的问题" % w)
-
-    def test_clean(self):
-        assert is_sensitive("篮球鞋多少钱") is False
-
-
 class TestCoarseFilter:
     def test_self_message(self):
         assert coarse_filter({"sender_wxid": "wx1", "text": "hi"}, "wx1") == "self_message"
@@ -146,7 +129,6 @@ class TestCoarseFilter:
     def test_pass(self):
         assert coarse_filter({"sender_wxid": "wx1", "text": "多少钱"}, "wx0") is None
 
-
 class TestResolveTarget:
     def test_group(self):
         assert resolve_chat_id("group:123@chatroom") == ("group", "123@chatroom")
@@ -157,14 +139,12 @@ class TestResolveTarget:
     def test_no_prefix(self):
         assert resolve_chat_id("123@chatroom") == ("group", "123@chatroom")
 
-
 class TestParseJudge:
     def test_json(self):
         assert _parse_judge_content('{"triggered": true, "reason": "产品咨询"}') == (True, "产品咨询")
 
     def test_broken(self):
         assert _parse_judge_content("not json") == (False, "parse_failed")
-
 
 class TestMergeWindow:
     def test_setnx_once(self, monkeypatch):
@@ -185,7 +165,6 @@ class TestMergeWindow:
         assert try_acquire_merge_window("b1", "s1") is True
         assert try_acquire_merge_window("b1", "s1") is False
         assert try_acquire_merge_window("b1", "s2") is True
-
 
 class TestFetchWindowMessages:
     """合并窗口消息读取：DictCursor dict 行取列名（2026-12-24 真机 KeyError:2 事故回归）。"""

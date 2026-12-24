@@ -1,8 +1,8 @@
 <template>
   <BaseModal v-model="show" :title="$t('saasChannel.channelConfig.wechatRpa.detail.title', { name: detail?.binding?.name || configId })" size="lgx">
     <template #footer>
-      <BaseButton intent="secondary" @click="show = false">{{ $t('common.close') }}</BaseButton>
-      <BaseButton :disabled="refreshing" @click="loadAll">{{ refreshing ? $t('common.state.loading') : $t('common.refresh') }}</BaseButton>
+      <BaseButton intent="secondary" @click="show = false">{{ $t('common.button.close') }}</BaseButton>
+      <BaseButton :disabled="refreshing" @click="loadAll">{{ refreshing ? $t('common.state.loading') : $t('common.button.refresh') }}</BaseButton>
     </template>
 
     <div v-if="!detail" class="text-center py-12 text-muted">{{ loading ? $t('common.state.loading') : error || $t('common.empty') }}</div>
@@ -42,25 +42,6 @@
         </div>
       </div>
 
-      <!-- 低置信草稿（人工确认发送 / 丢弃） -->
-      <div class="rounded-lg border border-default p-4">
-        <p class="text-sm font-medium text-default mb-2">{{ $t('saasChannel.channelConfig.wechatRpa.detail.draftsLabel') }}</p>
-        <p v-if="drafts.length === 0" class="text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.detail.noDrafts') }}</p>
-        <div v-else class="space-y-2">
-          <div v-for="d in drafts" :key="d.outbound_id" class="rounded-md bg-canvas border border-default p-2.5">
-            <div class="flex items-center justify-between gap-2 mb-1">
-              <span class="text-xs text-muted">{{ d.target_id }} · {{ d.created_at || '' }}</span>
-              <span class="text-xs text-warning-700">{{ draftReasonLabel(d.draft_reason) }}</span>
-            </div>
-            <p class="text-sm text-default whitespace-pre-line break-all">{{ d.text }}</p>
-            <div class="flex items-center justify-end gap-2 mt-2">
-              <BaseButton intent="secondary" size="sm" :disabled="draftUpdating" @click="handleDiscard(d)">{{ $t('saasChannel.channelConfig.wechatRpa.detail.discardDraft') }}</BaseButton>
-              <BaseButton size="sm" :disabled="draftUpdating" @click="handleConfirm(d)">{{ $t('saasChannel.channelConfig.wechatRpa.detail.confirmSend') }}</BaseButton>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- 出站记录 -->
       <div class="rounded-lg border border-default p-4">
         <p class="text-sm font-medium text-default mb-2">{{ $t('saasChannel.channelConfig.wechatRpa.detail.outboundLabel') }}</p>
@@ -85,7 +66,7 @@ import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
-import { getWechatRpaBindingDetail, getWechatRpaDrafts, getWechatRpaOutbound, confirmWechatRpaDraft, discardWechatRpaDraft, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
+import { getWechatRpaBindingDetail, getWechatRpaOutbound, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
 
 const props = defineProps<{ modelValue: boolean; configId: string }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; changed: [] }>()
@@ -100,9 +81,7 @@ const loading = ref(false)
 const refreshing = ref(false)
 const error = ref('')
 const detail = ref<Detail | null>(null)
-const drafts = ref<WechatRpaOutboundRecord[]>([])
 const outbound = ref<WechatRpaOutboundRecord[]>([])
-const draftUpdating = ref(false)
 
 const hbAgeText = computed(() => {
   const ts = detail.value?.heartbeat?.last_seen
@@ -117,13 +96,11 @@ async function loadAll() {
   else loading.value = true
   error.value = ''
   try {
-    const [d, dr, ob] = await Promise.all([
+    const [d, ob] = await Promise.all([
       getWechatRpaBindingDetail(props.configId),
-      getWechatRpaDrafts(props.configId),
       getWechatRpaOutbound(props.configId, 50),
     ])
     detail.value = d
-    drafts.value = dr.items || []
     outbound.value = ob.items || []
   } catch (e: any) {
     error.value = e.message || t('saasChannel.channelConfig.wechatRpa.detail.loadFailed')
@@ -136,33 +113,6 @@ async function loadAll() {
 watch(() => [props.modelValue, props.configId], ([open]) => {
   if (open && props.configId) loadAll()
 })
-
-async function handleConfirm(d: WechatRpaOutboundRecord) {
-  if (draftUpdating.value) return
-  draftUpdating.value = true
-  try {
-    await confirmWechatRpaDraft(props.configId, d.outbound_id)
-    await loadAll()
-  } catch (e: any) {
-    error.value = e.message || ''
-  } finally {
-    draftUpdating.value = false
-  }
-}
-
-async function handleDiscard(d: WechatRpaOutboundRecord) {
-  if (draftUpdating.value) return
-  if (!confirm(t('saasChannel.channelConfig.wechatRpa.detail.discardConfirm'))) return
-  draftUpdating.value = true
-  try {
-    await discardWechatRpaDraft(props.configId, d.outbound_id)
-    await loadAll()
-  } catch (e: any) {
-    error.value = e.message || ''
-  } finally {
-    draftUpdating.value = false
-  }
-}
 
 const STATUS_LABEL_KEYS: Record<string, string> = {
   draft: 'saasChannel.channelConfig.wechatRpa.status.draft',
@@ -184,11 +134,6 @@ function statusIntent(status: string): 'success' | 'warning' | 'neutral' | 'info
 function alertLabel(key: string, reason: string) {
   const base = t(`saasChannel.channelConfig.wechatRpa.alerts.${key}`)
   return reason ? `${base} (${reason})` : base
-}
-
-function draftReasonLabel(reason: string) {
-  if (!reason) return ''
-  return t(`saasChannel.channelConfig.wechatRpa.detail.draftReason.${reason}`)
 }
 
 function outboundStatusLabel(o: WechatRpaOutboundRecord) {
