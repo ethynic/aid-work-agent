@@ -161,3 +161,33 @@ class TestHeartbeat:
 
 def client_heartbeats(rt):
     return rt.client.heartbeats
+
+
+class TestTargetsChangeDetection:
+    """监控对象列表签名变化检测：心跳每轮携带全量 targets，
+    仅实际变化时替换 filter（否则「监控对象变更」每分钟刷屏）。"""
+
+    def _mk(self, env, client):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, client)
+        rt.fetch_detail()
+        return rt
+
+    def test_same_targets_no_churn(self, env):
+        rt = self._mk(env, FakeClient(DETAIL))
+        before = rt.target_filter
+        same = list(DETAIL["config"]["monitored_targets"])
+        rt._consume_heartbeat_response({"ok": True, "targets_updated": same})
+        rt._consume_heartbeat_response({"ok": True, "targets_updated": same})
+        assert rt.target_filter is before  # 相同列表不重建
+
+    def test_changed_targets_reapplied(self, env):
+        rt = self._mk(env, FakeClient(DETAIL))
+        rt._consume_heartbeat_response({"ok": True, "targets_updated": [
+            {"target_type": "group", "chat_name": "群B", "chat_id": "888@chatroom"}]})
+        assert [t["chat_id"] for t in rt.target_filter.targets] == ["888@chatroom"]
+        # 同列表再消费一次不重复打变更（filter 对象保持）
+        f = rt.target_filter
+        rt._consume_heartbeat_response({"ok": True, "targets_updated": [
+            {"target_type": "group", "chat_name": "群B", "chat_id": "888@chatroom"}]})
+        assert rt.target_filter is f
