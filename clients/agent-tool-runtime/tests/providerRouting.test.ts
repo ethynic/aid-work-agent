@@ -4,34 +4,35 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { startTestStack, fakeProviderEntry, wecomTestManifests } from './helpers/runtimeStack.js'
+import { startTestStack, fakeProviderEntry, wecomTestManifests, fixtureTestManifests } from './helpers/runtimeStack.js'
 
-test('claim 路由：provider=weixin 的 invocation 路由到 weixin Provider 实例执行成功', async () => {
+test('claim 路由：provider=fixture 的 invocation 路由到对应 Provider 实例执行成功', async () => {
   const stack = await startTestStack({
-    providerEntries: { weixin: fakeProviderEntry() },
+    providerEntries: { fixture: fakeProviderEntry() },
+    manifests: fixtureTestManifests({ fixture_probe: true }),
   })
   try {
-    const id = stack.cloud.enqueueInvocation('weixin_probe', { durationMs: 100 }, { provider: 'weixin' })
-    await stack.cloud.waitFor(() => stack.cloud.getInvocation(id)?.state === 'succeeded', 10_000, 'weixin succeeded')
+    const id = stack.cloud.enqueueInvocation('fixture_probe', { durationMs: 100 }, { provider: 'fixture' })
+    await stack.cloud.waitFor(() => stack.cloud.getInvocation(id)?.state === 'succeeded', 10_000, 'fixture succeeded')
 
     const calls = stack.cloud.callsFor(id)
     const result = calls.find((c) => c.type === 'result')!
     assert.equal(result.payload['success'], true)
-    assert.equal((result.payload['data'] as Record<string, unknown>)['echo_tool'], 'weixin_probe')
-    // 路由到独立 Provider 实例：weixin Manager 已 spawn，且与 boss Manager 是不同进程
-    const weixinManager = stack.providers.get('weixin')
-    assert.ok(weixinManager.childPid !== null, 'weixin Provider 应已 spawn')
-    assert.ok(stack.provider.childPid === null || weixinManager.childPid !== stack.provider.childPid,
-      'weixin 与 boss 应是不同 Provider 子进程')
+    assert.equal((result.payload['data'] as Record<string, unknown>)['echo_tool'], 'fixture_probe')
+    // 路由到独立 Provider 实例：fixture Manager 已 spawn，且与 boss Manager 是不同进程
+    const fixtureManager = stack.providers.get('fixture')
+    assert.ok(fixtureManager.childPid !== null, 'fixture Provider 应已 spawn')
+    assert.ok(stack.provider.childPid === null || fixtureManager.childPid !== stack.provider.childPid,
+      'fixture 与 boss 应是不同 Provider 子进程')
   } finally {
     await stack.stop()
   }
 })
 
-test('claim 路由：provider=weixin 且未配置入口 → PROVIDER_NOT_AVAILABLE，不 started', async () => {
+test('claim 路由：provider=fixture 且未配置入口 → PROVIDER_NOT_AVAILABLE，不 started', async () => {
   const stack = await startTestStack() // 默认仅 boss
   try {
-    const id = stack.cloud.enqueueInvocation('weixin_probe', {}, { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_probe', {}, { provider: 'fixture' })
     await stack.cloud.waitFor(
       () => stack.cloud.callsFor(id).some((c) => c.type === 'result'),
       10_000,
@@ -172,8 +173,8 @@ test('ProviderSet：同一 provider 复用实例，未配置 key 抛 ProviderNot
   const a = providers.get('boss-recruiting')
   const b = providers.get('boss-recruiting')
   assert.equal(a, b, '同一 provider key 应复用 Manager 实例')
-  assert.throws(() => providers.get('weixin'), (err: unknown) => err instanceof ProviderNotAvailableError)
-  assert.equal(providers.has('weixin'), false)
+  assert.throws(() => providers.get('wecom'), (err: unknown) => err instanceof ProviderNotAvailableError)
+  assert.equal(providers.has('wecom'), false)
   assert.equal(providers.has('boss-recruiting'), true)
   assert.deepEqual(providers.keys(), ['boss-recruiting'])
   await providers.shutdownAll() // 未 spawn 过也应安全完成

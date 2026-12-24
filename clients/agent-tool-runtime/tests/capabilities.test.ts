@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 const existingEntry = fileURLToPath(new URL('./helpers/fakeProvider.js', import.meta.url))
 import { deviceCapabilities, resolveProviderEntries, type RuntimeConfig } from '../src/config.js'
-import { deriveProviderManifest, manifestDigestFor, manifestDigestOf, TRUSTED_MANIFESTS, type ProviderManifest } from '../src/providers.js'
+import { deriveProviderManifest, manifestDigestFor, manifestDigestOf, type ProviderManifest } from '../src/providers.js'
 
 function makeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
   return { server: 'http://127.0.0.1:1', device_id: 'dev-1', bossCliEntry: existingEntry, ...overrides }
@@ -25,14 +25,14 @@ test("boss-only（显式 legacy bossCliEntry）：providers=['boss-recruiting']�
   assert.equal(manifests['boss-recruiting']!['protocol_version'], 1)
 })
 
-test('配置 weixin entry：providers 数组含 weixin，manifests 双份，旧 provider_id 仍为第一个可用 provider', () => {
-  const caps = deviceCapabilities(makeConfig({ providers: { weixin: { entry: existingEntry } } }))
-  assert.deepEqual(caps['providers'], ['boss-recruiting', 'weixin'])
+test('配置 runtime-recovery entry：providers 数组含第二个可用 provider，manifests 双份，旧 provider_id 仍为第一个可用 provider', () => {
+  const caps = deviceCapabilities(makeConfig({ providers: { 'runtime-recovery': { entry: existingEntry } } }))
+  assert.deepEqual(caps['providers'], ['boss-recruiting', 'runtime-recovery'])
   assert.equal(caps['provider_id'], 'ai.aidwork.boss-recruiting', 'boss 恒为第一个可用 provider（云端兼容）')
   const manifests = caps['provider_manifests'] as Record<string, Record<string, unknown>>
-  assert.equal(manifests['weixin']!['provider_id'], 'ai.aidwork.weixin')
-  assert.equal(manifests['weixin']!['manifest_digest'], manifestDigestFor('weixin'))
-  assert.notEqual(manifests['weixin']!['manifest_digest'], manifests['boss-recruiting']!['manifest_digest'])
+  assert.equal(manifests['runtime-recovery']!['provider_id'], 'ai.aidwork.runtime-recovery')
+  assert.equal(manifests['runtime-recovery']!['manifest_digest'], manifestDigestFor('runtime-recovery'))
+  assert.notEqual(manifests['runtime-recovery']!['manifest_digest'], manifests['boss-recruiting']!['manifest_digest'])
 })
 
 test('an existing unsigned WeCom entry cannot advertise tools or Provider capability', () => {
@@ -42,7 +42,7 @@ test('an existing unsigned WeCom entry cannot advertise tools or Provider capabi
 })
 
 test('未配置 wecom entry：capabilities 与 provider_manifests 均不含 wecom（未安装不上报）', () => {
-  const caps = deviceCapabilities(makeConfig({ providers: { weixin: { entry: existingEntry } } }))
+  const caps = deviceCapabilities(makeConfig({ providers: { 'runtime-recovery': { entry: existingEntry } } }))
   assert.ok(!(caps['providers'] as string[]).includes('wecom'))
   assert.equal((caps['provider_manifests'] as Record<string, unknown>)['wecom'], undefined)
   const capabilities = caps['capabilities'] as string[]
@@ -52,14 +52,14 @@ test('未配置 wecom entry：capabilities 与 provider_manifests 均不含 weco
 test('契约 2.20 候选「正常结束的事实」：boss Provider 存在才声明 runtime_boss_completion_v1（无 boss 不上报）', () => {
   const withBoss = deviceCapabilities(makeConfig())
   assert.ok((withBoss.capabilities as string[]).includes('runtime_boss_completion_v1'))
-  // 仅 weixin（无 boss entry）：能力缺失=零影响（服务端对未声明设备按旧语义消费回执）
+  // 仅 runtime-recovery（无 boss entry）：能力缺失=零影响（服务端对未声明设备按旧语义消费回执）
   const withoutBoss = deviceCapabilities(makeConfig({
-    bossCliEntry: undefined, providers: { weixin: { entry: existingEntry } },
+    bossCliEntry: undefined, providers: { 'runtime-recovery': { entry: existingEntry } },
   }))
   assert.ok(!(withoutBoss.capabilities as string[]).includes('runtime_boss_completion_v1'))
   // entry 指向不存在的文件 = 未安装，不上报
   const missingEntry = deviceCapabilities(makeConfig({
-    bossCliEntry: 'C:/missing/boss.js', providers: { weixin: { entry: existingEntry } },
+    bossCliEntry: 'C:/missing/boss.js', providers: { 'runtime-recovery': { entry: existingEntry } },
   }))
   assert.ok(!(missingEntry.capabilities as string[]).includes('runtime_boss_completion_v1'))
 })
@@ -71,10 +71,10 @@ test('配置兼容：旧 config.json 只有 bossCliEntry 时 resolveProviderEntr
   // bossCliEntry 优先级高于 providers['boss-recruiting'].entry
   const folded = resolveProviderEntries(makeConfig({
     bossCliEntry: 'C:/boss/high.js',
-    providers: { 'boss-recruiting': { entry: 'C:/boss/low.js' }, weixin: { entry: 'C:/wx/entry.js' } },
+    providers: { 'boss-recruiting': { entry: 'C:/boss/low.js' }, 'runtime-recovery': { entry: 'C:/recovery/entry.js' } },
   }))
   assert.equal(folded['boss-recruiting'], 'C:/boss/high.js')
-  assert.equal(folded['weixin'], 'C:/wx/entry.js')
+  assert.equal(folded['runtime-recovery'], 'C:/recovery/entry.js')
 
   // 仅 providers 配置 boss entry（无 bossCliEntry）
   const fromProviders = resolveProviderEntries(makeConfig({ bossCliEntry: undefined, providers: { 'boss-recruiting': { entry: 'C:/boss/from-providers.js' } } }))
@@ -85,49 +85,18 @@ test('配置兼容：旧 config.json 只有 bossCliEntry 时 resolveProviderEntr
 })
 
 test('entry 解析：providers 中非法条目（entry 非字符串/空）被忽略，不影响 boss', () => {
-  const bogus = makeConfig({ providers: Object.assign(Object.create(null), { weixin: { entry: 42 } }) })
+  const bogus = makeConfig({ providers: Object.assign(Object.create(null), { 'runtime-recovery': { entry: 42 } }) })
   const entries = resolveProviderEntries(bogus as unknown as RuntimeConfig)
-  assert.equal(entries['weixin'], undefined)
+  assert.equal(entries['runtime-recovery'], undefined)
   assert.ok(entries['boss-recruiting'])
 })
 
 
-test('D5 能力上报与实际生效 manifest 同源：默认 v1；v2Send 显式协商后协议/工具/摘要一致', async () => {
-  const { setManifestOverride, weixinV2Manifest, manifestDigestOf } = await import('../src/providers.js')
-  const { deviceCapabilities } = await import('../src/config.js')
-  const baseConfig: Record<string, unknown> = {
-    server: 'http://x', device_id: 'd',
-    providers: { weixin: { entry: existingEntry } }, sessionTasks: true,
-  }
-  // 默认（未协商）：协议 1、工具集合无 v2、能力不含 v2 发送
-  const def = deviceCapabilities(baseConfig as never) as { providers: string[]; capabilities: string[]; provider_manifests: Record<string, { protocol_version: number; manifest_digest: string }> }
-  assert.equal(def.provider_manifests['weixin']!.protocol_version, 1)
-  assert.ok(!def.capabilities.includes('weixin_message_send_v2'))
-  assert.ok(!def.capabilities.includes('session_task_v1'))
-  assert.ok(!def.capabilities.includes('session_observer_v1'))
-  // 显式协商 v2Send：manifest 升级 v2 变体（cli 启动注入，此处直接模拟）后，
-  // 上报协议 2、摘要 = v2 变体摘要、能力含 v2 发送
-  setManifestOverride('weixin', weixinV2Manifest())
-  try {
-    const v2cfg: Record<string, unknown> = { ...baseConfig, providers: { weixin: { entry: existingEntry, v2Send: true } } }
-    const negotiated = deviceCapabilities(v2cfg as never) as typeof def
-    const v2 = weixinV2Manifest()
-    assert.equal(negotiated.provider_manifests['weixin']!.protocol_version, 2)
-    assert.equal(negotiated.provider_manifests['weixin']!.manifest_digest, manifestDigestOf(v2))
-    assert.ok(negotiated.capabilities.includes('weixin_message_send_v2'))
-    assert.ok(!negotiated.capabilities.includes('session_task_v1'))
-    assert.ok(!negotiated.capabilities.includes('session_observer_v1'))
-  } finally {
-    setManifestOverride('weixin', null)
-  }
-  // 撤销后回归
-  const reverted = deviceCapabilities(baseConfig as never) as typeof def
-  assert.equal(reverted.provider_manifests['weixin']!.protocol_version, 1)
-  assert.ok(!reverted.capabilities.includes('weixin_message_send_v2'))
-})
-
 test('空Host与缺失entry不上报业务能力，避免领取无法执行的任务', () => {
-  for (const config of [null, {server: 'http://isolated.invalid', device_id: 'empty'}, makeConfig({bossCliEntry: 'C:/missing/boss.js', providers: {weixin: {entry: 'C:/missing/weixin.js'}}})]) {
+  for (const config of [null, {server: 'http://isolated.invalid', device_id: 'empty'},
+    makeConfig({bossCliEntry: 'C:/missing/boss.js', providers: {'runtime-recovery': {entry: 'C:/missing/recovery.js'}}}),
+    // 未预知 provider key（无受信 manifest 也无商店派生 manifest）：有 entry 也不上报
+    makeConfig({bossCliEntry: 'C:/missing/boss.js', providers: {'fixture': {entry: existingEntry}}})]) {
     const caps = deviceCapabilities(config)
     assert.deepEqual(caps.providers, [])
     assert.deepEqual(caps.provider_manifests, {})

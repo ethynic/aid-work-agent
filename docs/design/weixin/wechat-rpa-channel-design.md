@@ -3,7 +3,8 @@
 > 版本：V1.1 · 2026-12-22 · 状态：📋 待评审
 > 来源实验：[微信 AI 客服群自动回复测试复盘（2026-12-15）](../../../../my_wechat/wechat-selkies-AI客服群测试复盘-20261215.md)（仓库外，my_wechat 项目）
 > 关键输入（V1.1）：[微信 Linux 聊天库解密直读生产化交接 v2（2026-12-22）](../../../../my_wechat/docs/wechat-selkies-解密直读生产化交接-20261222-v2.md)（仓库外，my_wechat 项目）——读路径落定为 WCDB 解密直读，本版同步修订读路径、规模化调度与入站收口
-> 关联设计：[微信营销自动化](weixin-marketing-automation-design.md)（出站定时任务先例）· [微信 CLI](weixin-cli-design.md)（替代传输层候选）· [企微客服 wecom_kf](../channel/wecom_kf/wecom_kf_design.md)（接口形态对齐对象）· [系统表说明](../../system/database_system_table.md)（渠道表分离规则）
+> 关联设计：[微信营销自动化](weixin-marketing-automation-design.md)（出站定时任务先例）· 微信 CLI（已删除，见 `docs/plans/plan-weixin-cli-removal.md`）· [企微客服 wecom_kf](../channel/wecom_kf/wecom_kf_design.md)（接口形态对齐对象）· [系统表说明](../../system/database_system_table.md)（渠道表分离规则）
+> 后续接入（2026-12-24）：旧 Windows 微信 CLI（`clients/weixin-cli`）已删除；既有微信 Agent（群聊跟踪、好友申请、今日总结）与微信营销自动化保留，后续接入本连接器（第 ④ 层）。
 
 ---
 
@@ -91,11 +92,11 @@ wechat_rpa_connector（微信RPA连接器，同主机轻量守护进程）
 - 依赖面：stdlib + HTTP 客户端（httpx/requests），无 DB 连接、无 Redis、无 LLM
 - 状态自持：last_seen 游标、发送去重、出站暂存落本地 SQLite（`connector_data/` 目录），崩溃重启不丢消息、不重复发送
 - 密钥与监控器组件同边界：监控器与连接器互不 import，只走 HTTP/消息接口（my_wechat 交接文档既定纪律）；密钥 JSON 属敏感凭据，生产环境加密存储、受控分发到连接器主机，禁止入库/入代码/进日志
-- 密钥提取实现直接复用 aid-work-agent `e2dafbf` linuxmem.ts（被动扫描方案出处，掩码候选 151 组与 my_wechat PoC 双实例实测一致）或 `passive_scan_poc.py`，两条实现互验
+- 密钥提取实现复用 `passive_scan_poc.py`（`wechat_rpa_connector/vendor/`）；历史出处 aid-work-agent `e2dafbf` linuxmem.ts 随微信 CLI 删除已不在仓库（可从 git 历史查证，掩码候选 151 组与 my_wechat PoC 双实例实测一致），两者互验
 
 ### 3.3 传输层抽象
 
-连接器内部定义 transport 接口（读消息/发送文本/读窗口状态/截图核实）。Phase 1 读路径实现 `decrypt_monitor` driver（wx_monitor_v2 解密直读，已双实例实测：连续 8 条 8/8 捕获、延迟 3-4s、8K 溢出链通过），写路径实现 `selkies` driver（RPA 敲入，已实验验证）——读写分离后发送卡顿不影响收消息。预留 `weixin-cli`（Windows 桌面 CLI）driver 可能性，但 Phase 1 不实现——传输层更换是连接器内部事务，不影响平台端任何接口。
+连接器内部定义 transport 接口（读消息/发送文本/读窗口状态/截图核实）。Phase 1 读路径实现 `decrypt_monitor` driver（wx_monitor_v2 解密直读，已双实例实测：连续 8 条 8/8 捕获、延迟 3-4s、8K 溢出链通过），写路径实现 `selkies` driver（RPA 敲入，已实验验证）——读写分离后发送卡顿不影响收消息。传输层更换是连接器内部事务，不影响平台端任何接口。（原预留的 `weixin-cli` Windows 桌面 CLI driver 可能性随 2026-12-24 微信 CLI 删除作废。）
 
 ### 3.4 连接器进程形态（headless 常驻守护，无 UI）
 
@@ -421,7 +422,7 @@ session_id 格式：`tenant_{tid}_wechat_rpa_{chat_id}_{user_id}_{subagent_id}`�
 
 | 项 | 措施 |
 |---|---|
-| 密钥提取 | 被动扫描首选（零写入、不触发反调试、微信运行中随时可跑、失败安全）；keytrap 兜底（覆盖库未打开场景、微信升级致被动扫描失效时应急）。实现复用 `e2dafbf` linuxmem.ts 或 `passive_scan_poc.py`，两实现互验 |
+| 密钥提取 | 被动扫描首选（零写入、不触发反调试、微信运行中随时可跑、失败安全）；keytrap 兜底（覆盖库未打开场景、微信升级致被动扫描失效时应急）。实现复用 `passive_scan_poc.py`（历史出处 `e2dafbf` linuxmem.ts 已随微信 CLI 删除，判据见 weixin-cli-decode-prep.md §7） |
 | 密钥保管 | 生产环境加密存储 + 受控分发到连接器主机（交接文档 `/tmp/wxbin/` 为验证环境做法，生产禁用）；严禁入库/入代码/进日志；密钥与库文件绑定，跨重启/重登录稳定，仅新库文件需新密钥 |
 | 微信版本 | 判据与偏移钉在 4.1.13.29（此前文档写「4.1.29」为缩写口径）；升级流程 = 被动扫描页 1 判据先试、失败再重定位 keytrap 偏移（`find_tracerpid.py`），纳入升级 SOP |
 | WCDB checkpoint | 时机未摸清；长运行下主库基线可能追不上新分配页，监控器已用 overlay 内页传递归属缓解——50 群规模长跑验证为启用前置（§12 专项） |
@@ -502,7 +503,7 @@ V1.1 已关闭（解密直读落地）：
 1. WAL 回放判据互验：my_wechat 实测头部 salt 是下一代预留、跨代帧 HMAC 全过；aid-work-agent chat-export 用「salt 与头部一致 + 最后提交帧前」口径——两边统一后再定监控器与 chat-export 是否共享实现
 2. Linux codec_ctx 长期空闲存活行为未观察（双方都未测），影响被动扫描重跑时机与监控器 `db_unavailable` 告警阈值
 3. 连接器多实例部署形态：单机单容器跑多绑定（多 selkies 实例）还是一绑定一容器——倾向单容器多绑定（配置驱动），开发时定
-4. 桌面 CLI（weixin-cli/Windows）作为传输层 driver 的可能性与 selkies 路线并行评估时机（Linux 解密直读落地后，selkies 路线权重上调）
+4. ~~桌面 CLI（weixin-cli/Windows）作为传输层 driver 的可能性与 selkies 路线并行评估时机~~（已关闭：微信 CLI 于 2026-12-24 删除，该候选不复存在）
 
 ## 14. 部署形态
 

@@ -304,7 +304,7 @@ async function migrationFixture() {
   const trustRoot = {
     key_id: 'migration-fixture',
     public_key: publicKey.export({ format: 'pem', type: 'spki' }).toString(),
-    providers: ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom', 'ai.aidwork.resume-tool'],
+    providers: ['ai.aidwork.boss-recruiting', 'ai.aidwork.fixture', 'ai.aidwork.wecom', 'ai.aidwork.resume-tool'],
     test_only: true,
   }
   writeFileSync(path.resolve(hostDir, '../trust-roots.json'), JSON.stringify({ roots: [trustRoot] }))
@@ -341,19 +341,19 @@ const migratedProviderIds = (home: string): string[] => {
   return value.records.map(record => record.plugin_id).sort()
 }
 
-test('connection migration installs every trusted plugin beyond the first-party three, including a disabled one', migrationOnly, async () => {
+test('connection migration installs every trusted plugin, including a disabled one', migrationOnly, async () => {
   const f = await migrationFixture()
   try {
     writeFileSync(path.join(f.options.legacyHome, 'config.json'), JSON.stringify(f.config))
     writeFileSync(path.join(f.options.legacyHome, 'credentials.bin'), await f.protect('a'.repeat(64)))
-    const ids = ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom', 'ai.aidwork.resume-tool']
+    const ids = ['ai.aidwork.boss-recruiting', 'ai.aidwork.fixture', 'ai.aidwork.wecom', 'ai.aidwork.resume-tool']
     for (const [index, id] of ids.entries()) {
-      f.addLegacyPlugin(id, id !== 'ai.aidwork.weixin', await f.buildArchive(id, `fixture_tool_${index}`))
+      f.addLegacyPlugin(id, id !== 'ai.aidwork.fixture', await f.buildArchive(id, `fixture_tool_${index}`))
     }
     const installed = await prepareRuntimeInstallation(f.options)
-    assert.deepEqual(migratedProviderIds(installed.home), [...ids].sort(), '信任配置覆盖的第 4 方身份随三家一起逐包迁移')
+    assert.deepEqual(migratedProviderIds(installed.home), [...ids].sort(), '信任配置覆盖的非第一方身份随已交付身份一起逐包迁移')
     const inventory = JSON.parse(readFileSync(path.join(installed.home, 'plugins/inventory.json'), 'utf8')) as { records: Array<{ plugin_id: string; enabled: boolean }> }
-    assert.equal(inventory.records.find(record => record.plugin_id === 'ai.aidwork.weixin')?.enabled, false, '停用状态随迁移保留')
+    assert.equal(inventory.records.find(record => record.plugin_id === 'ai.aidwork.fixture')?.enabled, false, '停用状态随迁移保留')
   } finally { f.clean() }
 })
 
@@ -362,7 +362,7 @@ test('unauthorized identity in legacy inventory is skipped per package while tru
   try {
     writeFileSync(path.join(f.options.legacyHome, 'config.json'), JSON.stringify(f.config))
     writeFileSync(path.join(f.options.legacyHome, 'credentials.bin'), await f.protect('a'.repeat(64)))
-    const trusted = ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom']
+    const trusted = ['ai.aidwork.boss-recruiting', 'ai.aidwork.fixture', 'ai.aidwork.wecom']
     for (const [index, id] of trusted.entries()) {
       f.addLegacyPlugin(id, true, await f.buildArchive(id, `fixture_tool_${index}`))
     }
@@ -377,11 +377,11 @@ test('legacy three-plugin inventory keeps migrating unchanged', migrationOnly, a
   try {
     writeFileSync(path.join(f.options.legacyHome, 'config.json'), JSON.stringify(f.config))
     writeFileSync(path.join(f.options.legacyHome, 'credentials.bin'), await f.protect('a'.repeat(64)))
-    const trusted = ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin', 'ai.aidwork.wecom']
+    const trusted = ['ai.aidwork.boss-recruiting', 'ai.aidwork.fixture', 'ai.aidwork.wecom']
     for (const [index, id] of trusted.entries()) {
       f.addLegacyPlugin(id, true, await f.buildArchive(id, `fixture_tool_${index}`))
     }
     const installed = await prepareRuntimeInstallation(f.options)
-    assert.deepEqual(migratedProviderIds(installed.home), [...trusted].sort(), '三家旧行为不变')
+    assert.deepEqual(migratedProviderIds(installed.home), [...trusted].sort(), '已交付身份旧行为不变')
   } finally { f.clean() }
 })

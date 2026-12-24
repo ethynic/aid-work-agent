@@ -41,7 +41,7 @@ assignment 的 lease 约束会话任务控制代；单次发送领取还有 invo
 4. 本机 `session-tasks/<A>/events.jsonl` 是追加日志兼同步 outbox，payload 用当前用户 DPAPI 加密，连续 local_seq 和稳定 event ID 用于重投。 `meta.json` 用来核身份、任务规格和控制代，`.acked` 记已确认序号。运行时先持久化元数据再激活；恢复时优先接续有效原代或对账旧代，原冻结发送沿原 invocation 观察。无法确认的损坏/断层会阻断相关接续，完整记录仍可补交，历史事实不推进新代执行权。服务端加密保存消息/事件正文，证据引用以不透明标识流转。
 5. 默认磁盘水位 256 MiB，80% 告警，达到上限停止新增观察持久化和发送，保留同步与清理。清理只覆盖符合可信结案的终态日志和保留期条件（默认 7 天），未 ACK、未知或无法归属的证据保留。另有单次动作 journal 与 result outbox，不能用会话事件 ACK 代替 invocation 的终态 ACK。
 
-见[会话引擎](../../clients/agent-tool-runtime/src/sessionTasks/engine.ts)、[名称桥](../../clients/agent-tool-runtime/src/sessionTasks/nameBridge.ts)、[本机日志](../../clients/agent-tool-runtime/src/sessionTasks/sessionStore.ts)、[保留策略](../../clients/agent-tool-runtime/src/sessionTasks/retention.ts)、[微信操作 handler](../../clients/weixin-cli/src/operations/nameOperations.ts)。
+见[会话引擎](../../clients/agent-tool-runtime/src/sessionTasks/engine.ts)、名称桥（已删除）、[本机日志](../../clients/agent-tool-runtime/src/sessionTasks/sessionStore.ts)、[保留策略](../../clients/agent-tool-runtime/src/sessionTasks/retention.ts)、微信操作 handler（已删除）。
 
 ## 4. v2 写许可、冻结载荷与微信发送
 
@@ -74,7 +74,7 @@ sequenceDiagram
 
 素材 `GET /invocations/I/assets/{asset_id}` 由微信营销受信 adapter 解析，核 invocation 设备/租户、领取状态、场景与该 revision 确实引用图片，回字节、`X-Asset-Hash` 和 MIME；哈希不符或缺文件审计。当前 Runtime 名称发送只接上述正文 payload，未在 Runtime/Weixin CLI 主通路找到该素材路由的消费。服务端接口存在与设备实际支持素材发送须分别核定。
 
-见[许可签发与额度](../../src/local_tools/permits.py)、[Runtime 许可期限](../../clients/shared/local-tool-host-core/src/legacy/writeAuthorize.ts)、[正文/素材路由](../../src/local_tools/api.py#L829)、[素材解析](../../src/weixin_marketing/assets.py)、[微信签名校验](../../clients/weixin-cli/src/platform/liveBridge.ts)、[微信提交证据](../../clients/weixin-cli/src/platform/nameSession.ts#L260)、[服务端 v2 结算](../../src/local_tools/operation_result.py)。
+见[许可签发与额度](../../src/local_tools/permits.py)、[Runtime 许可期限](../../clients/shared/local-tool-host-core/src/legacy/writeAuthorize.ts)、[正文/素材路由](../../src/local_tools/api.py#L829)、[素材解析](../../src/weixin_marketing/assets.py)、微信签名校验（已删除）、微信提交证据（已删除）、[服务端 v2 结算](../../src/local_tools/operation_result.py)。
 
 ## 5. 企业微信通过标准调用道编排
 

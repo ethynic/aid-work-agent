@@ -6,6 +6,10 @@
 注册 weixin.fixed_content.v1 适配器（registration.ensure_registered，enabled 门控）。
 
 惰性 __init__：任何子模块 import 不触发副作用（不建表、不注册适配器、不拉起调度）。
+
+2026-12-24 起，本功能原执行端（Windows 微信 CLI `clients/weixin-cli` 及其
+Runtime 插件）已删除，个人微信以 `wechat_rpa` 为准。本模块暂无可用执行端，
+保留待接入 `wechat_rpa_connector`，见 docs/plans/plan-weixin-cli-removal.md。
 """
 
 from typing import Any

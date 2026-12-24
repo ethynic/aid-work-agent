@@ -13,12 +13,12 @@ function mountPage(options: { features?: string[]; state?: string; ready?: boole
       const base = { request_id: request.request_id, method: request.method, code: 0, error: '' }
       if (request.method === 'describe') return { ...base, result: { api_major: 1, host_version: '0.2.14', features: options.features ?? ['events', 'first_party_plugins'], instance_id: 'host-one', revision: options.revision ?? 1 } }
       if (request.method === 'getState') return { ...base, result: { instance_id: 'host-one', revision: options.revision ?? 1, state: options.state ?? 'stopped', supervisor: 'runtime_app', connection: options.connection ?? 'offline', ...(!options.unpaired ? { device: { device_id: 'device-one', name: '测试设备' } } : {}), ...(options.state === 'reconciling' ? { blocked_reason: '历史执行事实缺少结案证明' } : {}), ...(options.screen ? { screen: options.screen } : {}) } }
-      if (request.method === 'plugins.list') return { ...base, result: { instance_id: 'host-one', revision: 1, plugins: [{ installation_id: 'installed-one', plugin_id: 'weixin', display_name: '微信', release_id: 'opaque-release', enabled: true, ready: options.ready ?? false, ...(options.reason === null ? {} : { reason: options.reason ?? '请登录微信' }), ...(options.version ? { version: options.version } : {}) }] } }
+      if (request.method === 'plugins.list') return { ...base, result: { instance_id: 'host-one', revision: 1, plugins: [{ installation_id: 'installed-one', plugin_id: 'fixture', display_name: '示例插件', release_id: 'opaque-release', enabled: true, ready: options.ready ?? false, ...(options.reason === null ? {} : { reason: options.reason ?? '请登录目标应用' }), ...(options.version ? { version: options.version } : {}) }] } }
       if (request.method === 'pair' && options.pairReject) return { ...base, code: 11, error: '历史执行事实缺少结案证明', result: null }
       return { ...base, result: { operation_id: 'operation-one', operation: request.method.replace('plugins.', ''), status: 'succeeded', code: 0, error: '' } }
     }),
     observe: vi.fn(() => vi.fn()),
-    choosePackage: vi.fn(async () => ({ selection_ref: 'selection-one', label: '微信离线包.zip' })),
+    choosePackage: vi.fn(async () => ({ selection_ref: 'selection-one', label: '示例插件离线包.zip' })),
   }
   if ('server' in options) port.connectionInfo = vi.fn(async () => ({ server: options.server ?? null }))
   if (options.automatic) Object.defineProperty(port, 'automaticConnection', { value: true })
@@ -231,7 +231,7 @@ describe('Runtime management page', () => {
   it('distinguishes enabled from ready and never derives version from release identifier', async () => {
     const { wrapper } = mountPage(); await flushPromises()
     expect(wrapper.text()).toContain('已启用')
-    expect(wrapper.text()).toContain('请登录微信')
+    expect(wrapper.text()).toContain('请登录目标应用')
     expect(wrapper.text()).toContain('版本未知')
     expect(wrapper.text()).not.toContain('opaque-release')
     expect(wrapper.findAll('input').every((input) => wrapper.find(`label[for="${input.attributes('id')}"]`).exists())).toBe(true)

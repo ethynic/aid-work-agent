@@ -2,8 +2,8 @@
 Moonshot（Kimi）LLM提供者
 
 通过 Moonshot 官方 OpenAI 兼容接口（https://api.moonshot.cn/v1）调用 kimi 系列模型。
-首期用途：weixin-cli 视觉定位（kimi-k3）走服务端代理集中计费，
-见 docs/design/weixin/weixin-cli-billing.md §4.1。
+用途：LLM 网关通用 provider，failover 候选链与公众号视觉候选顺序
+（src/wechat_mp/vision.py）等场景使用。
 
 实现复用 QwenProvider 的 OpenAI 兼容链路，仅覆盖差异点：
 - base_url 默认 api.moonshot.cn
@@ -26,7 +26,6 @@ class MoonshotProvider(QwenProvider):
     # 默认 OpenAI 兼容端点，可通过 base_url 覆盖
     DEFAULT_BASE_URL = "https://api.moonshot.cn/v1"
     # kimi 推理模型：content 为空时答案在 reasoning_content，开启兜底
-    # （与 weixin-cli 驱动直调时的兜底行为一致）
     REASONING_CONTENT_FALLBACK = True
 
     def _adjust_request_body(self, request_body: Dict[str, Any]) -> None:

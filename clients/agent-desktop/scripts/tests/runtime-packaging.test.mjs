@@ -16,7 +16,7 @@ require('app-builder-lib') // Initialize the library's supported entry before it
 const { WinPackager } = require('app-builder-lib/out/winPackager.js')
 
 const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' })
-const roots = [{ key_id: 'name-does-not-define-trust', public_key: key, providers: ['ai.aidwork.weixin'], test_only: true }]
+const roots = [{ key_id: 'name-does-not-define-trust', public_key: key, providers: ['ai.aidwork.wecom'], test_only: true }]
 test('在线制品公钥只随明确的 Runtime 发行通道打包', () => {
   const signing = generateKeyPairSync('ed25519')
   const rawPublicKey = signing.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')
@@ -30,9 +30,9 @@ test('在线制品公钥只随明确的 Runtime 发行通道打包', () => {
 test('打包仅原样消费最终wrapped信任输入', () => {
   const trust = { schemaVersion: 1, profile: 'acceptance', roots }
   assert.equal(normalizeTrust(trust, 'acceptance'), trust)
-  assert.throws(() => normalizeTrust({ test_only: true, key_id: 'old', public_key: key, provider_ids: ['ai.aidwork.weixin'] }, 'acceptance'))
+  assert.throws(() => normalizeTrust({ test_only: true, key_id: 'old', public_key: key, provider_ids: ['ai.aidwork.wecom'] }, 'acceptance'))
   assert.throws(() => normalizeTrust({ ...trust, trust_roots_version: 1 }, 'acceptance'))
-  assert.throws(() => normalizeTrust({ ...trust, roots: [{ key_id: 'old', public_key: key, providers: ['ai.aidwork.weixin'] }] }, 'acceptance'))
+  assert.throws(() => normalizeTrust({ ...trust, roots: [{ key_id: 'old', public_key: key, providers: ['ai.aidwork.wecom'] }] }, 'acceptance'))
 })
 test('production拒显式测试根及profile混入，不根据名字猜测', () => {
   assert.throws(() => normalizeTrust({ schemaVersion: 1, profile: 'production', roots }, 'production'))

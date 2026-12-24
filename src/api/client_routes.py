@@ -3,10 +3,10 @@
 
 设计文档：docs/tools/association-client-design.md §2.2
 路由前缀：/api/client/v1
-- POST /activate          激活码激活（无需鉴权；weixin-cli 仍在用，wecom-cli M10c 起改
-                          用管理端签发的 static 长期 token 直连，见 /api/saas/client-bindings/static）
+- POST /activate          激活码激活（无需鉴权；wecom-cli M10c 起改用管理端签发的
+                          static 长期 token 直连，见 /api/saas/client-bindings/static）
 - GET  /credits           积分余额查询
-- POST /llm/chat          LLM 代理（计费 ×10；可选 model 白名单路由，如 kimi-k3 视觉模型）
+- POST /llm/chat          LLM 代理（计费 ×10；可选 model 白名单路由到指定模型）
 - POST /web-search        联网搜索代理（DeepSeek Search，每次固定 0.2 积分，provider 报错不扣费；
                           台账 stage 按 include_domains 记「联网搜索协会官网」/「官网内搜索领导页」）
 - POST /ocr/parse         OCR 代理（不扣费，记录调用）
@@ -164,7 +164,7 @@ class SessionHistoryRequest(BaseModel):
         ..., min_length=SESSION_IMAGE_MIN_COUNT, max_length=SESSION_IMAGE_MAX_COUNT,
         description="聊天截图 base64 数组，按时间序旧→新",
     )
-    client: Literal["wecom", "weixin"] = Field(..., description="上报客户端标识")
+    client: Literal["wecom"] = Field(..., description="上报客户端标识")
     session_title: Optional[str] = Field(
         None, max_length=200, description="会话标题（仅存台账 detail 供审计）",
     )
@@ -885,7 +885,7 @@ class UsageReportItem(BaseModel):
         ..., min_length=8, max_length=100,
         description="客户端幂等键（UUID 等），租户内唯一；重复上报返回首次结果不重复扣费",
     )
-    command: str = Field(..., min_length=1, max_length=100, description="命令名，如 weixin_add_friend")
+    command: str = Field(..., min_length=1, max_length=100, description="命令名，如 client_sync_records")
     kind: Literal["action", "llm", "custom"] = Field("action", description="动作类别")
     quantity: int = Field(1, ge=1, le=1000, description="次数（单价 × quantity 计费）")
     arguments_summary: Optional[dict[str, Any]] = Field(

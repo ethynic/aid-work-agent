@@ -64,8 +64,8 @@ function sessionApi() {
     sessionTaskCreateDecision: async () => ({ decision_id: 'test-decision', status: 'pending' }),
     sessionTaskGetDecision: async () => ({ decision_id: 'test-decision', status: 'ready', action: 'reply' }),
     sessionTaskPrepareSend: async () => ({ invocation_id: 'test-invocation', decision_status: 'ready', run_id: null }),
-    sessionTaskClaimInvocation: async () => ({ invocation: { invocation_id: 'test-invocation', tool_name: 'weixin_message_send_v2', arguments: {},
-      claim_token: 'test-only-claim', lease_expires_at: new Date(Date.now() + 60_000).toISOString(), provider: 'weixin' }, state: 'claimed' }),
+    sessionTaskClaimInvocation: async () => ({ invocation: { invocation_id: 'test-invocation', tool_name: 'fixture_message_send_v2', arguments: {},
+      claim_token: 'test-only-claim', lease_expires_at: new Date(Date.now() + 60_000).toISOString(), provider: 'fixture' }, state: 'claimed' }),
   }
   return { api, eventTypes, ackedSeq: () => ackedSeq }
 }
@@ -180,7 +180,7 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
   const home = mkdtempSync(join(tmpdir(), 'host-independent-ipc-'))
   const cloud = new FakeCloud(); await cloud.start(); cloud.issueCode('IPC-INDEPENDENT')
   writeFileSync(join(home, 'config.json'), JSON.stringify({ server: cloud.baseUrl, device_id: 'old-test-device',
-    providers: { weixin: { entry: join(home, 'absent-provider.js') } } }))
+    providers: { fixture: { entry: join(home, 'absent-provider.js') } } }))
   const sourceDir = join(dirname(fileURLToPath(import.meta.url)), '../src')
   const env = { ...process.env, AIDWORK_RUNTIME_HOME: home }
   const child: ChildProcess = fork(join(sourceDir, 'managed-entry.js'), ['--supervisor=runtime_app', '--runtime-product-version=2.0.8'],
@@ -221,7 +221,7 @@ test('independent: real managed child uses inherited IPC, excludes missing provi
     assert.equal(unsupported.code, 3)
     await finishOperation(await request('pair', { request_key: 'independent-pair', server: cloud.baseUrl, device_name: 'IPC fixture', pairing_code: 'IPC-INDEPENDENT' }))
     await finishOperation(await request('start', { request_key: 'independent-start' }))
-    const queued = cloud.enqueueInvocation('weixin_probe', {}, { provider: 'weixin' })
+    const queued = cloud.enqueueInvocation('fixture_probe', {}, { provider: 'fixture' })
     await cloud.waitFor(() => cloud.heartbeatCount(cloud.lastPairToken!) > 0, 10_000, 'empty-host heartbeat')
     const heartbeat = cloud.lastHeartbeatBody(cloud.lastPairToken!)!
     assert.equal(heartbeat.runtime_version, RUNTIME_VERSION)

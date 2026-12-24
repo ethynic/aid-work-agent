@@ -54,7 +54,7 @@ $serverHelper = Join-Path $repo 'deploy/agent2_publish_runtime_release.sh'
 $trust = '/app/configs/runtime-plugin-trust/acceptance-roots.json'
 $artifactDirectories = foreach ($delivery in $deliveries) {
     $delivery
-    foreach ($component in 'runtime', 'boss', 'wecom', 'weixin', 'browser') {
+    foreach ($component in 'runtime', 'boss', 'wecom', 'browser') {
         $child = Join-Path $delivery $component
         if (Test-Path -LiteralPath $child -PathType Container) { $child }
     }

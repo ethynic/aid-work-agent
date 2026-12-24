@@ -119,7 +119,7 @@ DB 层 `client_usage_logs.tenant_id` 近 14 天 **无一行 NULL**（写入侧 `
 {
   "client_ref_id": "uuid（幂等键，唯一约束防重复上报）",
   "kind": "action",
-  "command": "weixin_send_message",
+  "command": "client_sync_records",
   "arguments_summary": {"target": "张三", "length": 42},
   "quantity": 1,
   "occurred_at": "2026-09-01T12:00:00+08:00",

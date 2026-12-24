@@ -29,14 +29,14 @@ import { desktopLockName, deriveResourceKey, withDesktopLock } from '../src/desk
 import { ResultOutbox, resultOutboxDir } from '../src/resultOutbox.js'
 import type { ProviderManifest } from '../src/providers.js'
 
-const V2_WEIXIN_MANIFEST: ProviderManifest = {
-  provider_key: 'weixin',
-  provider_id: 'ai.aidwork.weixin',
-  tools: ['weixin_message_send_v2'],
+const V2_FIXTURE_MANIFEST: ProviderManifest = {
+  provider_key: 'fixture',
+  provider_id: 'ai.aidwork.fixture',
+  tools: ['fixture_message_send_v2'],
   execution_target: 'local_required',
   protocol_version: 2,
   shared_lock_capable: true,
-  write_tools: new Set(['weixin_message_send_v2']),
+  write_tools: new Set(['fixture_message_send_v2']),
 }
 
 // ---------------- 会话 + 运行时双协议 fake 云端 ----------------
@@ -221,9 +221,9 @@ class SessionExecCloud {
       this.invocations.set(invocationId, {
         state: 'queued', claim_token: null,
         args: {
-          protocol_version: 2, operation: 'weixin_message_send_v2', provider_key: 'weixin',
+          protocol_version: 2, operation: 'fixture_message_send_v2', provider_key: 'fixture',
           target_ref: 'bind-1', target_handle: 'h', target_version: 'iv-1',
-          payload_ref: `da:weixin.conversation.v1:session-reply:${m[2]}`,
+          payload_ref: `da:fixture.conversation.v1:session-reply:${m[2]}`,
           payload_hash: 'f'.repeat(64), request_id: `req-${randomUUID()}`,
           delivery_id: `del-${randomUUID()}`, authorization_revision: 'spec-1',
           authorization_epoch: 1, resource_key: 'rk', deadline_at: new Date(Date.now() + 600_000).toISOString(),
@@ -252,9 +252,9 @@ class SessionExecCloud {
       inv.state = 'claimed'
       inv.claim_token = 'ct-' + randomUUID().slice(0, 8)
       ok({
-        invocation_id: m[2], tool_name: 'weixin_message_send_v2', arguments: inv.args,
+        invocation_id: m[2], tool_name: 'fixture_message_send_v2', arguments: inv.args,
         claim_token: inv.claim_token, lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
-        provider: 'weixin',
+        provider: 'fixture',
       })
       return
     }
@@ -387,7 +387,7 @@ async function newExecStack(taskId: string, specExtra: Record<string, unknown> =
   const { ProviderSet } = await import('../src/providerManager.js')
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
   const providers = new ProviderSet(
-    { weixin: path.join(here, 'helpers', 'fakeV2Provider.js') },
+    { fixture: path.join(here, 'helpers', 'fakeV2Provider.js') },
     { shutdownTimeoutMs: 2_000 },
   )
   const lockName = desktopLockName(resourceKey)
@@ -400,7 +400,7 @@ async function newExecStack(taskId: string, specExtra: Record<string, unknown> =
         desktopResourceKey: resourceKey,
         runtimeDataDir: dataDir,
         resultOutbox: outbox,
-        manifests: { weixin: V2_WEIXIN_MANIFEST },
+        manifests: { fixture: V2_FIXTURE_MANIFEST },
         sessionPrecheck,
         shutdownSignal: signal,
         onEvent: (msg) => events.push(msg),

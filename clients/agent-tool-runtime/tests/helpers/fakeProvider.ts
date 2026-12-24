@@ -24,13 +24,13 @@ const TOOL_NAMES = [
   'boss_accept_resume',
   'boss_reject_current',
   'boss_interview_demo',
-  'weixin_probe',
-  'weixin_chat_search',
-  'weixin_message_send',
-  'weixin_history_read',
-  'weixin_unread_list',
-  'weixin_probe_v2',
-  'weixin_message_send_v2',
+  'fixture_probe',
+  'fixture_chat_search',
+  'fixture_message_send',
+  'fixture_history_read',
+  'fixture_unread_list',
+  'fixture_probe_v2',
+  'fixture_message_send_v2',
   'wecom_probe',
   'wecom_message_send',
   'resume_parse',
@@ -43,10 +43,10 @@ const TOOL_NAMES = [
   'test_tool_poll',
 ] as const
 
-const WRITE_TOOLS = new Set(['boss_greet', 'boss_accept_resume', 'boss_reject_current', 'boss_interview_demo', 'weixin_message_send', 'wecom_message_send'])
+const WRITE_TOOLS = new Set(['boss_greet', 'boss_accept_resume', 'boss_reject_current', 'boss_interview_demo', 'fixture_message_send', 'wecom_message_send'])
 
 /** v2 受控写工具样例（宪章 P1-C：接受 permit handle 并回 effect/phase） */
-const V2_WRITE_TOOLS = new Set(['weixin_message_send_v2'])
+const V2_WRITE_TOOLS = new Set(['fixture_message_send_v2'])
 
 function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {

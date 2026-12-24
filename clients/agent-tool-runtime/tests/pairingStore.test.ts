@@ -19,6 +19,8 @@ afterEach(() => {
 })
 
 test('interrupted pairing rolls both files forward together, retaining locally configured providers', async () => {
+  // 已交付旧客户端的存量 pending 可能仍携带 weixin provider 与 v2Send 协商标志：
+  // 校验按历史形态接受，字段由运行时忽略（v2Send 已从 RuntimeConfig 类型移除）。
   const cipher = Buffer.from('test encrypted bytes').toString('base64')
   const config = { server: 'https://new.example', device_id: 'new-device', providers: { weixin: { entry: 'C:\\installed\\weixin.js', v2Send: true } } }
   atomicWrite(join(home, 'pairing.pending.json'), JSON.stringify({ config, encrypted_token: cipher }))

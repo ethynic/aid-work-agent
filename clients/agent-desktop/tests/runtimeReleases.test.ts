@@ -249,7 +249,7 @@ test('auto-upgrade limits plugin work to installed older releases and never laun
   let version = '1.0.0'
   const requested: string[] = []
   const callbacks: string[] = []
-  const remote = { ...wecom, id: 'ai.aidwork.weixin', artifact_id: 'b'.repeat(64), sha256: 'b'.repeat(64) }
+  const remote = { ...wecom, id: 'ai.aidwork.fixture', artifact_id: 'b'.repeat(64), sha256: 'b'.repeat(64) }
   const service = new RuntimeReleases({
     channel: 'acceptance', currentVersion: '1.0.0', directory, publicKey, now: () => now,
     transport: async url => {

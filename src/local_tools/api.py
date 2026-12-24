@@ -24,7 +24,7 @@ from src.db.models import UserDB
 from src.desktop_automation import audit, payload_resolver
 from src.desktop_automation.adapters import AdapterNotFoundError
 from src.desktop_automation.constants import BUSINESS_KIND_DESKTOP_AUTOMATION, OPERATION_PROTOCOL_V2
-from src.local_tools import catalog, operation_result, pairing, permits, repository, screen_stream, weixin_friends, weixin_summary, weixin_tracking, weixin_tracking_schedule, weixin_visual
+from src.local_tools import catalog, operation_result, pairing, permits, repository, screen_stream, weixin_friends, weixin_summary, weixin_tracking, weixin_tracking_schedule
 from src.local_tools.models import (
     ClaimRequest,
     HeartbeatRequest,
@@ -1008,16 +1008,6 @@ async def runtime_boss_visual_diagnose(
     if result["state"] in {"reserved", "dispatched"}:
         return JSONResponse(result, status_code=202, headers={"Retry-After": "2"})
     return result
-
-
-@router.post("/runtime/weixin/visual-locate")
-async def runtime_weixin_visual_locate(
-    body: weixin_visual.LocateRequest, device: Dict = Depends(_require_device)
-):
-    tenant = await _active_runtime_owner(device)
-    if float(tenant.get("credit_balance") or 0) <= 0:
-        raise _http_error(402, "积分余额不足")
-    return await weixin_visual.locate(body, device)
 
 
 @router.post("/runtime/resume/evaluate")

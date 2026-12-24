@@ -3,7 +3,7 @@
  * 互斥，多 Runtime 实例共享 OS 锁，锁标识不依赖云端 device_id）。
  *
  * 实现：Windows 命名管道 `\\.\pipe\AidWorkAgent.DesktopResource.<resource_key 派生名>`
- * （复用 weixin-cli namedMutex 已验证模式：net.createServer listen 管道名成功即持有，
+ * （沿用已验证的 OS 命名互斥模式：net.createServer listen 管道名成功即持有，
  * EADDRINUSE 即被其它进程占用；持有进程退出/崩溃时句柄被 OS 回收，名称自动释放）。
  *
  * - acquire 在超时窗口内重试等待（进程内并发同样经 listen EADDRINUSE 排队，天然互斥）

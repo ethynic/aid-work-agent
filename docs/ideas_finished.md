@@ -55,11 +55,11 @@
 | 20261013-1155 | agent_runners queue_order 序列自愈 | ✅ 已完成开发（待部署验收）：submit 入口捕获 queue_order 唯一约束冲突后 setval 对齐序列并重试一次，根治 SQL 直插污染 BIGSERIAL 序列导致的连续 500（2026-10-13 agent1 事故）；隔离库回归 145 passed、CR 无 P0/P1，commit 62a082b2。 | [复盘](incidents/analysis-agent1-runner-submit-500-uniqueviolation-incident.md) | [开发计划](plans/plan-runner-queue-order-sequence-selfheal.md) |
 | 20261012-2130 | 失效文档清理 | ✅ 已完成，清退失效文档并修正索引和引用。 | — | — |
 | 20261010-1448 | 测试有效性审计与清理 | ✅ 已完成开发：清理失效、自证及重复测试，保留关键行为契约并完成三轮独立验证。 | — | — |
-| 20260828-1421 | zhipu 默认模型切 GLM-5.3-Flash + 价目表多模态标识 | ✅ 已完成开发：zhipu 缺省切 GLM-5.3-Flash，token_cost_prices 增 is_multimodal 并标记存量多模态模型（预留图片路由）；commit 7f7e3235，缓存价修正 c1cd3915。 | [设计（已并入 weixin-cli 设计 §5）](design/weixin/weixin-cli-design.md) | — |
+| 20260828-1421 | zhipu 默认模型切 GLM-5.3-Flash + 价目表多模态标识 | ✅ 已完成开发：zhipu 缺省切 GLM-5.3-Flash，token_cost_prices 增 is_multimodal 并标记存量多模态模型（预留图片路由）；commit 7f7e3235，缓存价修正 c1cd3915。 | 设计（已并入 weixin-cli 设计 §5，该文档已删除） | — |
 | 20261008-1633 | 过时架构文档与入口引用清理 | ✅ 已完成开发：删除失效执行/协作方案，修正架构规则并清理旧入口链接。 | — | — |
 | 20260917-1201 | 生产 243 仿真环境（staging） | ✅ 已完成：SIMULATION_MODE 门控、同步脚本与 sim compose 上线 243，整库真镜像同步与办公 IP 白名单经实战联调验收，后续随 Runner 化持续运维。 | [设计](system/simulation-env-design.md) | — |
 | 20260916-1534 | 阿里云 ASR AccessKey 更换指南 | ✅ 已完成：AK 到期重新申请流程（RAM 用户创建、Secret 一次性保存、AliyunNLSFullAccess 授权）。 | [运维文档](guides/deployment/aliyun-asr-accesskey-renewal.md) | — |
-| 20260912-2313 | 端侧会话任务执行器（P5 后续） | ✅ 已完成开发：Runtime 常驻任务执行器 + Provider 观察器 + 云端决策服务（weixin.conversation.v1）；C0–C5 及发送性能/搜索清理/Demo 手册全过（微信 37/37、Runtime 31/31），NL 建任务向导 4 阶段完成（2026-09-28，回归 402 passed）；待部署真机验收，灰度仍禁止（见回滚手册）。 | [设计](design/desktop-automation/edge-session-task-design.md) / [Demo 手册](guides/deployment/weixin-auto-chat-demo-agent2.md) / [回滚手册](guides/deployment/edge-session-rollout.md) | — |
+| 20260912-2313 | 端侧会话任务执行器（P5 后续） | ✅ 已完成开发：Runtime 常驻任务执行器 + Provider 观察器 + 云端决策服务（weixin.conversation.v1）；C0–C5 及发送性能/搜索清理/Demo 手册全过（微信 37/37、Runtime 31/31），NL 建任务向导 4 阶段完成（2026-09-28，回归 402 passed）；待部署真机验收，灰度仍禁止（见回滚手册）。 | [设计](design/desktop-automation/edge-session-task-design.md) / Demo 手册（已删除） / [回滚手册](guides/deployment/edge-session-rollout.md) | — |
 | 20260819-1126 | 母体 Agent 收敛（并入 AgentRunner 重构） | ✅ 已完成开发：agent.py 保留兼容壳，执行内核与运行时职责已拆分，后续遵守治理原则。 | [原则](system/agent-kernel-convergence-principles.md) | [完成记录](plans/plan-agent-runner-service.md) |
 | 20260906-1101 | ✅ 用户行为审计日志 | 登录/登出/改密/管理后台增删改/普通用户关键动作全量留痕（user_behavior_logs 系统表，IP/UA/设备快照/token 指纹），满足安全审计与追责定位。 | [设计](system/user-behavior-audit-log-design.md) | — |
 | 20260528-1533 | LLM 故障转移 | 提供商故障自动切换，多 Key 轮换与降级策略 | [设计](infrastructure/llm-failover-design.md) | — |
@@ -109,7 +109,7 @@
 | 20261110-1524 | 管理后台系统健康监控页面 | ✅ 已完成开发，验收通过：/portal/system-health 四组指标+AI 研判，Runner 告警已并入（设计 §11）。 | [设计](system/system-health-monitor-design.md) | — |
 | 20261111-1100 | Runner 容量与轻重负载分离 | ⛔ 已停止（被 20261113-1000 重工具服务化取代）：已交付部分（轻重分离/槽内并发/看门狗验收、to_md 守门 P0 整改）已发布 agent2 生效；入队判型信号重构随池路由退役，后续演进并入 20261113-1000。 | [设计](system/runner-capacity-and-load-separation-design.md) | [开发计划](plans/plan-runner-capacity-load-separation.md) |
 | 20261105-1902 | Runner 执行槽隔离与运行告警 | ⛔ 已停止（被 20261111-1100 轻重负载分离及其后续 20261113-1000 重工具服务化取代）：已交付部分（隔离性与告警达成）经 agent3 初验生效；排查发现的 3 个 P0（取消挂死/心跳锁误判/假异步）由后续轮次覆盖处置（假异步 2f15048e、中断误标已修复验收）。 | [设计](system/agent-application-architecture-design.md#10-runner-执行槽隔离与运行告警2026-11-05) | [计划](plans/plan-runner-execution-slot-isolation-and-alerts.md) |
-| 20261127-1304 | 微信好友流程使用系统鼠标输入 | ✅ 已完成开发，保留坐标缓存和逐条关窗，真机只查通过。 | [设计](design/weixin/weixin-cli-design.md#12-本机添加好友) | [计划](plans/plan-weixin-agent-friend-requests.md#phase-6-好友流程使用-windows-系统鼠标输入) |
+| 20261127-1304 | 微信好友流程使用系统鼠标输入 | ✅ 已完成开发，保留坐标缓存和逐条关窗，真机只查通过。 | 设计（已删除） | [计划](plans/plan-weixin-agent-friend-requests.md#phase-6-好友流程使用-windows-系统鼠标输入) |
 | 20261127-wecom-desktop-readiness | 企业微信插件交互桌面判定 | ✅ 已完成开发，企微 1.3.0 真机自动检查已就绪。 | [设计](design/wecom/wecom-cli-design.md#windows-交互桌面检查2026-11-27) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w33-企微交互桌面误判修复2026-11-27) |
 | 20261126-1039 | 微信 Agent 批量提交好友申请 | ✅ 已完成开发，真机批次暴露的配对与回执问题已修，待新版验收。 | [设计](system/connection-center-design.md#批量提交好友申请) | [计划](plans/plan-weixin-agent-friend-requests.md) |
 | 20261124-1012 | 微信 Agent 多群跟踪与近七天总结 | ✅ 已完成开发（已验收每日和站内通知），支持保存群聊、跨日总结、Markdown 摘要与批次回看。 | [设计](system/connection-center-design.md#多群跟踪与近七天总结) | [计划](plans/plan-weixin-agent-group-tracking.md) |
@@ -257,7 +257,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
-| 20261210-weixin-decode-prep | 微信 CLI 内部命令：解码准备与本地库聊天记录导出 | ✅ 已完成开发，均不公开；Windows 与 Linux 容器真机比对通过。 | [设计](design/weixin/weixin-cli-decode-prep.md) | [计划](plans/plan-weixin-cli-decode-prep.md) |
+| 20261210-weixin-decode-prep | 微信 CLI 内部命令：解码准备与本地库聊天记录导出 | ✅ 已完成开发，均不公开；Windows 与 Linux 容器真机比对通过。 | [设计](design/weixin/weixin-cli-decode-prep.md) | 计划（已删除） |
 | 20261108-1200 | 企业微信代理任务按新消息激活智能体 | ✅ 已完成开发，响应优化和回复防重通过独测，待 Agent2 验收。 | [设计](design/wecom/wecom-conversation-operations-design.md#9-企业微信代理任务新消息触发回答2026-11-08设计待开发) | [计划](plans/plan-wecom-proxy-event-driven.md) |
 | 20261222-1900 | 企微重复提问再次答复 | ✅ 已完成开发 | 客户再次问到已答复的问题照常再答，@ 名字对不上群昵称时按可能在 @ 本人处理。 | [设计](design/wecom/wecom-proxy-task-contract.md#p78-重复提问再答与未解析提及) | [计划](plans/plan-wecom-proxy-event-driven.md#p78-重复提问再答与未解析提及) |
 | 20261218-1153 | 企微任务配置标定复用 | ✅ 已完成开发 | 创建代理任务优先复用已有标定，重新定位时优先核对本人会话 ID。 | [设计](design/wecom/wecom-current-session-memory-probe-design.md#p63-任务配置标定复用) | [计划](plans/plan-wecom-proxy-event-driven.md#p63-任务配置标定复用) |
@@ -327,8 +327,8 @@
 | 20261105-1540 | Excel 工具假异步与 used range 膨胀防御修复（TPG80509） | ✅ 已完成开发，已部署生产并核对（11-11 四容器含修复代码）：excel_process 8 个 handler 全量 to_thread+ExcelReader 归一+used range read_only 流式探测；270 相关测试通过。 | — | — |
 | 20261119-1534 | Runtime 浏览器 MCP 第一方插件 | ✅ 已完成开发，隔离 Runtime 签名导入和浏览器操作通过。 | [设计](tools/browser/browser_tool_rebuild_design.md) | — |
 | 20261201-1632 | 企微 MCP 读取并发与窗口短等待 | ✅ 已完成开发，并行读取、窗口互斥与取消验证通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w38-mcp-本地读并发与窗口短等待2026-12-01) |
-| 20261118-1000 | 微信 CLI 单会话最新消息 | ✅ 已完成开发，UIA 增量写入本机加密时间线，Agent 可触发同步。 | [设计](design/weixin/weixin-cli-design.md#14-单会话最新消息与本机副本) | — |
-| 20261118-1051 | 微信 CLI 环境诊断与窗口恢复 | ✅ 已完成开发，后台、最小化和托盘窗口恢复通过真机验证。 | [设计](design/weixin/weixin-cli-design.md#15-环境诊断与窗口恢复) | — |
+| 20261118-1000 | 微信 CLI 单会话最新消息 | ✅ 已完成开发，UIA 增量写入本机加密时间线，Agent 可触发同步。 | 设计（已删除） | — |
+| 20261118-1051 | 微信 CLI 环境诊断与窗口恢复 | ✅ 已完成开发，后台、最小化和托盘窗口恢复通过真机验证。 | 设计（已删除） | — |
 | 20261201-1449 | 企微最小化和通知区恢复 | ✅ 已完成开发，独测通过，待真实企微通知区验收。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w35-恢复最小化与通知区隐藏的企业微信2026-12-01) |
 | 20261201-1621 | 企微只读群标题复制 | ✅ 已完成开发，双击复制及标定缓存保留通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w37-只读群标题双击回退2026-12-01) |
 | 20261201-wecom-title-feedback | 企微微信单聊标题回读 | ✅ 已完成开发，唯一个人微信会话可使用复制出的纯姓名。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w39-微信单聊标题回读2026-12-01) |
@@ -336,8 +336,8 @@
 | 20261201-1510 | 企微标定几何适配 | ✅ 已完成开发，宽窗口和拉高输入区回归通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w36-标定几何适配宽窗口与拉高的输入区2026-12-01) |
 | 20261201-1528 | 企微发送后只读回查容错 | ✅ 已完成开发，瞬态续查与换行比对回归通过。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-scheduled-send.md#p54发送后只读回查容错) |
 | 20261201-1545 | 企微本地消息 Unicode 文本兼容 | ✅ 已完成开发，Unicode 回查和旧游标续读通过。 | [设计](design/wecom/wecom-cli-localdb-design.md#p16-本地消息-unicode-文本兼容2026-12-01) | [计划](plans/plan-wecom-cli-localdb.md#p16-本地消息-unicode-文本兼容2026-12-01) |
-| 20261117-1415 | 微信 CLI 移除本地 OCR | ✅ 已完成开发，原生名称定位复用发送搜索，签名包和便携包已清除 OCR 和内置 Python。 | [设计](design/weixin/weixin-cli-design.md#13-移除本地-ocr) | — |
-| 20261117-0932 | 微信 CLI 添加好友 | ✅ 已完成开发，真实好友申请与扣费待验。 | [设计](design/weixin/weixin-cli-design.md#12-本机添加好友) | — |
+| 20261117-1415 | 微信 CLI 移除本地 OCR | ✅ 已完成开发，原生名称定位复用发送搜索，签名包和便携包已清除 OCR 和内置 Python。 | 设计（已删除） | — |
+| 20261117-0932 | 微信 CLI 添加好友 | ✅ 已完成开发，真实好友申请与扣费待验。 | 设计（已删除） | — |
 | 20261201-1630 | 企微账号句柄快照有限重扫 | ✅ 已完成开发，真实句柄竞态与账号隔离回归通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p18-账号句柄快照有限重扫2026-12-01) |
 | 20261107-0949 | 企微搜索门禁真机回炉 | ✅ 已完成开发；CLI 真机通过，Agent 工具调度待验。 | [设计](design/wecom/wecom-cli-design.md) | [计划](plans/plan-wecom-cli-group-chat-experiment.md#w28-搜索门禁真机回炉2026-11-07) |
 | 20261201-1601 | 企微本地库运行时轻量验收 | ✅ 已完成开发，WAL 回放、索引漏项和大库回查验证通过。 | [设计](design/wecom/wecom-cli-localdb-design.md) | [计划](plans/plan-wecom-cli-localdb.md#p17-本地库运行时轻量验收2026-12-01) |
@@ -355,7 +355,7 @@
 | 20260923-2340 | PPT 图片资产接入（分析图表嵌入） | ✅ 已完成开发：ppt_process 新增 images 结构化入参（path+title+caption，≤20 张）+ 租户根域校验 + planner 资源注入与确定性 reconcile + python-pptx 兜底图片页渲染；开发+测试+CR 完成（2026-09-23，ppt 套件 98 passed）。 | [设计（整合版）](tools/ppt/ppt_tool_design.md) | — |
 | 20260923-1142 | 数据分析产物复用（analyze_data 跨调用） | ✅ 已完成开发：会话级产物注册表 + load_output 工具 + 子代理清单注入 + 主代理 reusable_outputs 引导；P0 session_id 路径穿越已修（PoC 闭合）、254 定向测试通过（2026-09-23）。 | [设计](tools/data_analysis/analysis-artifact-reuse-design.md) / [事故复盘](incidents/analysis-agent-cost-392-credits-incident.md) | — |
 | 20260831-1509 | wecom-cli 第一方企业微信操作 CLI / MCP Provider | ✅ 已完成开发：M1–M12 + E5 全落地，13 命令真机验证通过（M12 网络查找直达路线）；read_session 双通道（服务端 /session-history ×100 积分 + 本地 OCR 兜底 + 直连静态 token）、target_name 智能分发、Runtime productTrust 注册；209 用例。遗留：常驻 OCR 迁移、side 判定启发式。（协议壳对接遗留项已随 wecom-personal-rpa 清退关闭） | [设计](design/wecom/wecom-cli-design.md) | — |
-| 20260811-1013 | weixin-cli 第一方微信操作 CLI / MCP Provider | ✅ 已完成开发：8 个 MCP 工具（probe/chat_search/name_resolve/message_send(+v2 Runtime 签名许可)/history_read/unread_list/session_observer）+ 服务端代理计费（moonshot/kimi-k3 白名单 + DPAPI 激活）+ C5 便携打包与插件 Host 交付；205 用例。原路线图文章/公众号域未产品化（转向会话观察族）。遗留：kimi-k3 价目部署、泄漏 key 轮换。 | [设计](design/weixin/weixin-cli-design.md) | — |
+| 20260811-1013 | weixin-cli 第一方微信操作 CLI / MCP Provider | ✅ 已完成开发：8 个 MCP 工具（probe/chat_search/name_resolve/message_send(+v2 Runtime 签名许可)/history_read/unread_list/session_observer）+ 服务端代理计费（moonshot/kimi-k3 白名单 + DPAPI 激活）+ C5 便携打包与插件 Host 交付；205 用例。原路线图文章/公众号域未产品化（转向会话观察族）。遗留：kimi-k3 价目部署、泄漏 key 轮换。（2026-12-24 该 CLI 已删除） | 设计（已删除） | — |
 | 20260806-1318 | 协会信息收集客户端（交付产品） | ✅ 已交付客户（2026-08-10）：Electron GUI（NSIS 安装包）+ 内嵌 PyInstaller CLI + 服务端代理计费/激活码（/api/client/v1/*），四步流水线（文心联网采集→官网 Playwright 采集→微信搜一搜搜姓名→手机号取证）产出 Excel；约 290 用例。交付后修复激活页地址与停止按钮；部署手册保留，前身内部工具（enrichment-cli/ui）过时文档已删。 | [设计](tools/association-client-design.md) / [部署手册](guides/clients/association-client-deployment.md) | — |
 | 20260917-1422 | BOSS 简历识别去 OCR 化（GLM-5.3-Flash 多模态） | ✅ 已完成开发：客户端只交图，云端 VL 一次评估姓名/总结/评分/key_info（11s/份），姓名门防点错人、文本不可信防计费造假，识别费 1 积分/份成功即扣；commit 5d14e64d。 | [设计](design/desktop-automation/boss-resume-vl-recognition-design.md) | — |
 | 20260819-1724 | 邮件工具整体审查与整改 | ✅ 已完成开发，邮件工具已合并为 `email_process`，2026-10-09 验收通过。 | [工具实现](../src/tools/email/email_tool.py) | — |
@@ -392,6 +392,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261224-2159 | 删除 Windows 微信 CLI（weixin-cli） | ✅ 已完成开发（待合并 master）：删除 Windows 微信 CLI 及其 Runtime 接线、好友视觉端点；微信业务功能保留待接入新连接器。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-weixin-cli-removal.md) |
 | 20261123-1341 | 微信客服渠道回复流程精简 | ✅ 已完成开发，验收通过：含表格或超长回复只发 md；旅行社行程直发 Word、报价直发 Excel，减少重复内容与消息条数。 | [设计](channel/wecom_kf/wecom_kf_concise_reply_flow.md) | [计划](plans/plan-wecom-kf-concise-reply-flow.md) |
 | 20261119-1700 | 渠道媒体识别开关（ASR/图片，四渠道租户可配） | ✅ 已完成开发，验收通过：渠道配置 asr_enabled（默认开）/image_recognition_enabled（默认关）两开关，关闭后不下载不识别；工厂注入 adapter.media_switches；12 单测绿+前端构建过；视频识别无链路不做（用户裁决）。 | — | — |
 | 20261116-1130 | 官网客服渠道（web_c，C 端 Web 聊天，立项条目） | ✅ 已完成开发，验收通过：功能已随 20261116-1430 条目交付上线（租户官网按钮/iframe 嵌入、签名/匿名双身份、附件与留资）。 | [设计](system/web-c-channel-design.md) | — |

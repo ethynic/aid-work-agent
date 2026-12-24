@@ -54,7 +54,7 @@ try {
   host = await openRuntimeHost({ home, trust, platform, supervisor: 'runtime_app' })
   assert.ok((await query('describe')).features.includes('first_party_plugins'))
   assert.deepEqual(await list(), [])
-  for (const file of ['boss-0.3.0-dev.aidplugin.zip', 'weixin-0.1.0-dev.aidplugin.zip', 'wecom-0.1.0-dev.aidplugin.zip']) {
+  for (const file of ['boss-0.3.0-dev.aidplugin.zip', 'wecom-0.1.0-dev.aidplugin.zip']) {
     const bytes = readFileSync(join(directory, file))
     const staged_path = join(home, `${randomUUID()}.zip`); writeFileSync(staged_path, bytes)
     const request_key = randomUUID(), selection_ref = randomUUID()
@@ -72,8 +72,8 @@ try {
     console.log(JSON.stringify({ method: 'plugins.import', file, ms: Math.round(performance.now() - started) }))
   }
   const installed = await list()
-  assert.equal(installed.length, 3); assert.ok(installed.every(plugin => plugin.enabled))
-  const id = installed.find(plugin => plugin.plugin_id === 'ai.aidwork.weixin').installation_id
+  assert.equal(installed.length, 2); assert.ok(installed.every(plugin => plugin.enabled))
+  const id = installed.find(plugin => plugin.plugin_id === 'ai.aidwork.wecom').installation_id
   await mutate('plugins.disable', { installation_id: id })
   assert.equal((await list()).find(plugin => plugin.installation_id === id).enabled, false)
   await host.dispose()

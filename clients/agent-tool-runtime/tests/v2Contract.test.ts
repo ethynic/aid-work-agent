@@ -1,8 +1,8 @@
 /**
  * 双消费方 v2 中立操作协议契约测试（宪章 P1-D 交付物 2/3，Runtime 侧）。
  *
- * 与 Python 侧 tests/unit/desktop_automation/contract_fakes.py 语义对齐：
- * - weixin_message_send_v2 / boss_send_to_v2 共享同一字段集（R15 + permit handle），
+ * 与 Python 侧 tests/unit/desktop_automation/contract_fakes.py 语义对齐（fixture 消费方为中性夹具，替换已下线的微信消费方示例）：
+ * - fixture_message_send_v2 / boss_send_to_v2 共享同一字段集（R15 + permit handle），
  *   两 tool inputSchema 字段名集合 diff 为空，无群/候选人专用字段
  * - target/hash/epoch/permit 全字段校验路径（缺失/篡改逐一拒绝；schema 最小必填集 SDK 层拒绝）
  * - 防重放：同 request_id 二次调用回既有回执且副作用计数不增；过期 epoch 拒绝；
@@ -25,7 +25,7 @@ import type { TestStack } from './helpers/runtimeStack.js'
 import { fakeV2ProviderEntry, startTestStack } from './helpers/runtimeStack.js'
 import type { ProviderManifest } from '../src/providers.js'
 
-const WEIXIN_V2_TOOL = 'weixin_message_send_v2'
+const FIXTURE_V2_TOOL = 'fixture_message_send_v2'
 const BOSS_V2_TOOL = 'boss_send_to_v2'
 
 /** R15 v2 统一操作描述顶层字段集（与 Python 契约 fake 的 V2_OPERATION_FIELDS 对齐） */
@@ -117,17 +117,17 @@ function clickCount(file: string): number {
 let uniqueSeq = 0
 
 /** R15 形态 v2 操作描述（含直连测试用的假 permit handle；E2E 删除二者交由 Runtime 注入真许可） */
-function v2OperationArgs(consumer: 'weixin' | 'boss', fx: ContractFixture, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function v2OperationArgs(consumer: 'fixture' | 'boss', fx: ContractFixture, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   uniqueSeq += 1
-  const tool = consumer === 'weixin' ? WEIXIN_V2_TOOL : BOSS_V2_TOOL
+  const tool = consumer === 'fixture' ? FIXTURE_V2_TOOL : BOSS_V2_TOOL
   return {
     protocol_version: 2,
     operation: tool,
-    provider_key: consumer === 'weixin' ? 'weixin' : 'boss-recruiting',
+    provider_key: consumer === 'fixture' ? 'fixture' : 'boss-recruiting',
     target_ref: `contract-target-${uniqueSeq}`,
     target_handle: `handle:contract-target-${uniqueSeq}`,
     target_version: 'tv-1',
-    payload_ref: `da:${consumer === 'weixin' ? 'weixin.fixed_content.v1' : 'boss.chat_reply.v1'}:frozen-${uniqueSeq}`,
+    payload_ref: `da:${consumer === 'fixture' ? 'fixture.fixed_content.v1' : 'boss.chat_reply.v1'}:frozen-${uniqueSeq}`,
     payload_hash: createHash('sha256').update(`frozen-${tool}-${uniqueSeq}`).digest('hex'),
     request_id: `req-${randomUUID()}`,
     delivery_id: `del-${randomUUID()}`,
@@ -151,29 +151,29 @@ test('双消费方 schema 一致性：两 tool inputSchema 字段名集合完全
   try {
     const { tools } = await session.client.listTools()
     const byName = new Map(tools.map((t) => [t.name, t]))
-    const weixin = byName.get(WEIXIN_V2_TOOL)
+    const fixtureTool = byName.get(FIXTURE_V2_TOOL)
     const boss = byName.get(BOSS_V2_TOOL)
-    assert.ok(weixin && boss, `必须注册双消费方 tool（实际: ${tools.map((t) => t.name).join(',')}）`)
-    const propsOf = (t: NonNullable<typeof weixin>): string[] =>
+    assert.ok(fixtureTool && boss, `必须注册双消费方 tool（实际: ${tools.map((t) => t.name).join(',')}）`)
+    const propsOf = (t: NonNullable<typeof fixtureTool>): string[] =>
       Object.keys((t.inputSchema as { properties?: Record<string, unknown> }).properties ?? {})
-    const wxFields = propsOf(weixin)
+    const fixtureFields = propsOf(fixtureTool)
     const bossFields = propsOf(boss)
     // 字段名集合双向 diff 为空
-    assert.deepEqual([...wxFields].sort(), [...bossFields].sort())
+    assert.deepEqual([...fixtureFields].sort(), [...bossFields].sort())
     // 恰为 R15 统一操作描述 + permit handle + 共享测试注入字段
     const expected = [...R15_FIELDS, 'permit_id', 'permit_token', 'state_file', 'clicks_file', 'fault'].sort()
-    assert.deepEqual([...wxFields].sort(), expected)
+    assert.deepEqual([...fixtureFields].sort(), expected)
     // 无群/候选人/正文/可执行路径等场景专用字段
     for (const banned of BANNED_FIELDS) {
-      assert.ok(!wxFields.includes(banned), `${WEIXIN_V2_TOOL} 不得含场景专用字段 ${banned}`)
+      assert.ok(!fixtureFields.includes(banned), `${FIXTURE_V2_TOOL} 不得含场景专用字段 ${banned}`)
       assert.ok(!bossFields.includes(banned), `${BOSS_V2_TOOL} 不得含场景专用字段 ${banned}`)
     }
     // 可选性共享：required 集合一致，且恰为最小必填集（幂等台账与载荷引用的最小身份；
     // 不含 permit 字段——由 Runtime 授权后注入。空集==空集的弱断言无检出能力）
-    const requiredOf = (t: NonNullable<typeof weixin>): string[] =>
+    const requiredOf = (t: NonNullable<typeof fixtureTool>): string[] =>
       [...((t.inputSchema as { required?: string[] }).required ?? [])].sort()
-    assert.deepEqual(requiredOf(weixin), requiredOf(boss))
-    assert.deepEqual(requiredOf(weixin), ['payload_hash', 'payload_ref', 'request_id', 'target_ref'])
+    assert.deepEqual(requiredOf(fixtureTool), requiredOf(boss))
+    assert.deepEqual(requiredOf(fixtureTool), ['payload_hash', 'payload_ref', 'request_id', 'target_ref'])
   } finally {
     await session.close()
     fx.cleanup()
@@ -190,18 +190,18 @@ test('R15 + permit 全字段缺失逐一拒绝：schema 必填集 SDK 层拒绝 
   const session = await connectFakeV2()
   try {
     for (const field of [...R15_FIELDS, 'permit_id', 'permit_token']) {
-      const args = v2OperationArgs('weixin', fx)
+      const args = v2OperationArgs('fixture', fx)
       delete args[field]
       if (SCHEMA_REQUIRED.has(field)) {
         // 最小必填集：schema 层拒绝（SDK invalid params，不进入 handler）
         await assert.rejects(
-          () => callV2Tool(session.client, WEIXIN_V2_TOOL, args),
+          () => callV2Tool(session.client, FIXTURE_V2_TOOL, args),
           (err: unknown) => err instanceof Error,
           `${field} 缺失应在 schema 层被拒绝`,
         )
         continue
       }
-      const r = await callV2Tool(session.client, WEIXIN_V2_TOOL, args)
+      const r = await callV2Tool(session.client, FIXTURE_V2_TOOL, args)
       assert.equal(r['success'], false, `${field} 缺失必须拒绝`)
       assert.equal(r['effect'], 'none', `${field} 缺失 → effect none`)
       assert.equal(r['phase'], 'prepared')
@@ -223,7 +223,7 @@ test('payload_hash 篡改两路拒绝：非法形态（首见 PAYLOAD_HASH_INVAL
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const bad = await callV2Tool(session.client, WEIXIN_V2_TOOL, v2OperationArgs('weixin', fx, { payload_hash: 'z'.repeat(64) }))
+    const bad = await callV2Tool(session.client, FIXTURE_V2_TOOL, v2OperationArgs('fixture', fx, { payload_hash: 'z'.repeat(64) }))
     assert.equal(bad['code'], 'PAYLOAD_HASH_INVALID')
     assert.equal(bad['effect'], 'none')
     assert.equal(clickCount(fx.clicksFile), 0)
@@ -245,14 +245,14 @@ test('permit 校验：deadline 已过 → PERMIT_REQUIRED；重放 permit 不一
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const expired = await callV2Tool(session.client, WEIXIN_V2_TOOL, v2OperationArgs('weixin', fx, { deadline_at: new Date(Date.now() - 1_000).toISOString() }))
+    const expired = await callV2Tool(session.client, FIXTURE_V2_TOOL, v2OperationArgs('fixture', fx, { deadline_at: new Date(Date.now() - 1_000).toISOString() }))
     assert.equal(expired['code'], 'PERMIT_REQUIRED')
     assert.equal(expired['effect'], 'none')
 
-    const args = v2OperationArgs('weixin', fx)
-    const first = await callV2Tool(session.client, WEIXIN_V2_TOOL, args)
+    const args = v2OperationArgs('fixture', fx)
+    const first = await callV2Tool(session.client, FIXTURE_V2_TOOL, args)
     assert.equal(first['phase'], 'verified')
-    const mismatched = await callV2Tool(session.client, WEIXIN_V2_TOOL, { ...args, permit_id: `other-${randomUUID()}` })
+    const mismatched = await callV2Tool(session.client, FIXTURE_V2_TOOL, { ...args, permit_id: `other-${randomUUID()}` })
     assert.equal(mismatched['code'], 'PERMIT_REQUIRED')
     assert.equal(clickCount(fx.clicksFile), 1)
   } finally {
@@ -264,10 +264,10 @@ test('permit 校验：deadline 已过 → PERMIT_REQUIRED；重放 permit 不一
 test('重放先于 deadline 检查（总工裁决）：may_have_started/verified 台账的重放即使 deadline 已过也回既有回执，不 PERMIT_REQUIRED', async () => {
   const fx = makeFixture()
   const s1 = await connectFakeV2()
-  const crashArgs = v2OperationArgs('weixin', fx, { fault: 'crash' })
+  const crashArgs = v2OperationArgs('fixture', fx, { fault: 'crash' })
   try {
     await assert.rejects(
-      () => callV2Tool(s1.client, WEIXIN_V2_TOOL, crashArgs),
+      () => callV2Tool(s1.client, FIXTURE_V2_TOOL, crashArgs),
       (err: unknown) => err instanceof Error,
       'crash 注入使连接随进程退出断开',
     )
@@ -280,7 +280,7 @@ test('重放先于 deadline 检查（总工裁决）：may_have_started/verified
     // may_have_started 台账 + deadline 已过：回既有 unknown 回执（计划 §5.3），而非 PERMIT_REQUIRED
     const replayArgs: Record<string, unknown> = { ...crashArgs, deadline_at: new Date(Date.now() - 1_000).toISOString() }
     delete replayArgs['fault']
-    const r = await callV2Tool(s2.client, WEIXIN_V2_TOOL, replayArgs)
+    const r = await callV2Tool(s2.client, FIXTURE_V2_TOOL, replayArgs)
     assert.equal(r['success'], false)
     assert.equal(r['code'], 'EXECUTION_UNKNOWN')
     assert.equal(r['effect'], 'unknown')
@@ -295,7 +295,7 @@ test('重放先于 deadline 检查（总工裁决）：may_have_started/verified
     assert.deepEqual(okReplay, ok)
 
     // 对照：未进台账的新请求 deadline 已过仍被拒（deadline 检查仅对新请求生效）
-    const freshExpired = await callV2Tool(s2.client, WEIXIN_V2_TOOL, v2OperationArgs('weixin', fx, { deadline_at: new Date(Date.now() - 1_000).toISOString() }))
+    const freshExpired = await callV2Tool(s2.client, FIXTURE_V2_TOOL, v2OperationArgs('fixture', fx, { deadline_at: new Date(Date.now() - 1_000).toISOString() }))
     assert.equal(freshExpired['code'], 'PERMIT_REQUIRED')
     assert.equal(clickCount(fx.clicksFile), 2, '仅新增一次正常执行（crash 1 + verified 1）')
   } finally {
@@ -308,17 +308,17 @@ test('重放先于 deadline 检查（总工裁决）：may_have_started/verified
 
 test('防重放：同 request_id 二次调用回既有回执（逐字段一致），副作用计数不增；跨 Provider 进程（状态文件持久）同样幂等', async () => {
   const fx = makeFixture()
-  const args = v2OperationArgs('weixin', fx)
+  const args = v2OperationArgs('fixture', fx)
   const s1 = await connectFakeV2()
   let first: Record<string, unknown>
   try {
-    first = await callV2Tool(s1.client, WEIXIN_V2_TOOL, args)
+    first = await callV2Tool(s1.client, FIXTURE_V2_TOOL, args)
     assert.equal(first['success'], true)
     assert.equal(first['effect'], 'applied')
     assert.equal(first['phase'], 'verified')
     assert.ok(String(first['evidence_ref']).startsWith('v2-fake-evidence:'))
     // 同会话重放：回既有回执
-    const sameSession = await callV2Tool(s1.client, WEIXIN_V2_TOOL, args)
+    const sameSession = await callV2Tool(s1.client, FIXTURE_V2_TOOL, args)
     assert.deepEqual(sameSession, first)
     assert.equal(clickCount(fx.clicksFile), 1, '重放不得增加副作用')
   } finally {
@@ -327,7 +327,7 @@ test('防重放：同 request_id 二次调用回既有回执（逐字段一致�
   // 跨进程重放（新 Provider 进程读同一状态文件）：同样回既有回执
   const s2 = await connectFakeV2()
   try {
-    const crossProcess = await callV2Tool(s2.client, WEIXIN_V2_TOOL, args)
+    const crossProcess = await callV2Tool(s2.client, FIXTURE_V2_TOOL, args)
     assert.deepEqual(crossProcess, first!)
     assert.equal(clickCount(fx.clicksFile), 1, '跨进程重放不得增加副作用')
   } finally {
@@ -336,12 +336,12 @@ test('防重放：同 request_id 二次调用回既有回执（逐字段一致�
   }
 })
 
-test('双消费方共享幂等台账：weixin 已执行的 request_id 经 boss tool 重放回既有回执且不执行', async () => {
+test('双消费方共享幂等台账：fixture 消费方已执行的 request_id 经 boss tool 重放回既有回执且不执行', async () => {
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const args = v2OperationArgs('weixin', fx)
-    const first = await callV2Tool(session.client, WEIXIN_V2_TOOL, args)
+    const args = v2OperationArgs('fixture', fx)
+    const first = await callV2Tool(session.client, FIXTURE_V2_TOOL, args)
     assert.equal(first['phase'], 'verified')
     // 同 request_id 经另一消费方 tool 重放：协议级幂等（不按 tool 分账）
     const replay = await callV2Tool(session.client, BOSS_V2_TOOL, args)
@@ -357,8 +357,8 @@ test('evidence_ref 序号严格递增且唯一：不同请求先后执行产生�
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const args1 = v2OperationArgs('weixin', fx)
-    const r1 = await callV2Tool(session.client, WEIXIN_V2_TOOL, args1)
+    const args1 = v2OperationArgs('fixture', fx)
+    const r1 = await callV2Tool(session.client, FIXTURE_V2_TOOL, args1)
     const args2 = v2OperationArgs('boss', fx)
     const r2 = await callV2Tool(session.client, BOSS_V2_TOOL, args2)
     const e1 = String(r1['evidence_ref'])
@@ -368,7 +368,7 @@ test('evidence_ref 序号严格递增且唯一：不同请求先后执行产生�
     assert.notEqual(e1, e2, 'evidence_ref 全局唯一（不同请求不得复用）')
     assert.ok(seqOf(e2) > seqOf(e1), `序号严格递增（${seqOf(e1)} -> ${seqOf(e2)}）`)
     // 重放回既有回执：不消耗新序号、evidence_ref 不变
-    const replay1 = await callV2Tool(session.client, WEIXIN_V2_TOOL, args1)
+    const replay1 = await callV2Tool(session.client, FIXTURE_V2_TOOL, args1)
     assert.equal(replay1['evidence_ref'], e1)
     const replay2 = await callV2Tool(session.client, BOSS_V2_TOOL, args2)
     assert.equal(replay2['evidence_ref'], e2)
@@ -382,10 +382,10 @@ test('evidence_ref 序号严格递增且唯一：不同请求先后执行产生�
 test('may_have_started（crash 注入）重复请求不重新执行：回 unknown/may_have_started 回执', async () => {
   const fx = makeFixture()
   const s1 = await connectFakeV2()
-  const args = v2OperationArgs('weixin', fx, { fault: 'crash' })
+  const args = v2OperationArgs('fixture', fx, { fault: 'crash' })
   try {
     await assert.rejects(
-      () => callV2Tool(s1.client, WEIXIN_V2_TOOL, args),
+      () => callV2Tool(s1.client, FIXTURE_V2_TOOL, args),
       (err: unknown) => err instanceof Error,
       'crash 注入使连接随进程退出断开',
     )
@@ -397,7 +397,7 @@ test('may_have_started（crash 注入）重复请求不重新执行：回 unknow
   try {
     const replayArgs = { ...args }
     delete replayArgs['fault']
-    const r = await callV2Tool(s2.client, WEIXIN_V2_TOOL, replayArgs)
+    const r = await callV2Tool(s2.client, FIXTURE_V2_TOOL, replayArgs)
     assert.equal(r['success'], false)
     assert.equal(r['code'], 'EXECUTION_UNKNOWN')
     assert.equal(r['effect'], 'unknown')
@@ -436,8 +436,8 @@ test('过期 authorization_epoch 拒绝：新请求与重放低于已见水位�
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const epoch5 = v2OperationArgs('weixin', fx, { authorization_epoch: 5 })
-    const ok = await callV2Tool(session.client, WEIXIN_V2_TOOL, epoch5)
+    const epoch5 = v2OperationArgs('fixture', fx, { authorization_epoch: 5 })
+    const ok = await callV2Tool(session.client, FIXTURE_V2_TOOL, epoch5)
     assert.equal(ok['phase'], 'verified')
 
     // 新请求（新 target/新 request_id）携带过期 epoch
@@ -448,7 +448,7 @@ test('过期 authorization_epoch 拒绝：新请求与重放低于已见水位�
     assert.equal(stale['safe_to_retry'], false)
 
     // 同 request_id 重放降级 epoch 同样拒绝
-    const staleReplay = await callV2Tool(session.client, WEIXIN_V2_TOOL, { ...epoch5, authorization_epoch: 2 })
+    const staleReplay = await callV2Tool(session.client, FIXTURE_V2_TOOL, { ...epoch5, authorization_epoch: 2 })
     assert.equal(staleReplay['code'], 'AUTHORIZATION_EPOCH_EXPIRED')
     assert.equal(clickCount(fx.clicksFile), 1, '过期授权不得执行')
   } finally {
@@ -463,8 +463,8 @@ test('跨 invocation 复用 target_handle / target_ref → TARGET_BINDING_INVALI
   const fx = makeFixture()
   const session = await connectFakeV2()
   try {
-    const args1 = v2OperationArgs('weixin', fx)
-    const first = await callV2Tool(session.client, WEIXIN_V2_TOOL, args1)
+    const args1 = v2OperationArgs('fixture', fx)
+    const first = await callV2Tool(session.client, FIXTURE_V2_TOOL, args1)
     assert.equal(first['phase'], 'verified')
 
     const args2 = v2OperationArgs('boss', fx)
@@ -472,8 +472,8 @@ test('跨 invocation 复用 target_handle / target_ref → TARGET_BINDING_INVALI
     assert.equal(reuseHandle['code'], 'TARGET_BINDING_INVALID')
     assert.equal(reuseHandle['effect'], 'none')
 
-    const args3 = v2OperationArgs('weixin', fx)
-    const reuseRef = await callV2Tool(session.client, WEIXIN_V2_TOOL, { ...args3, target_ref: args1['target_ref'] })
+    const args3 = v2OperationArgs('fixture', fx)
+    const reuseRef = await callV2Tool(session.client, FIXTURE_V2_TOOL, { ...args3, target_ref: args1['target_ref'] })
     assert.equal(reuseRef['code'], 'TARGET_BINDING_INVALID')
     assert.equal(reuseRef['effect'], 'none')
 
@@ -487,14 +487,14 @@ test('跨 invocation 复用 target_handle / target_ref → TARGET_BINDING_INVALI
 // ---------- E2E：v2 测试 manifests 注入 + fakeV2Provider 全链路 ----------
 
 /** v2 契约样例 manifest（仅测试注入；生产 TRUSTED_MANIFESTS 仍 v1，v2Gate.test.ts 守门） */
-const V2_WEIXIN_MANIFEST: ProviderManifest = {
-  provider_key: 'weixin',
-  provider_id: 'ai.aidwork.weixin',
-  tools: [WEIXIN_V2_TOOL],
+const V2_FIXTURE_MANIFEST: ProviderManifest = {
+  provider_key: 'fixture',
+  provider_id: 'ai.aidwork.fixture',
+  tools: [FIXTURE_V2_TOOL],
   execution_target: 'local_required',
   protocol_version: 2,
   shared_lock_capable: true,
-  write_tools: new Set([WEIXIN_V2_TOOL]),
+  write_tools: new Set([FIXTURE_V2_TOOL]),
 }
 
 const V2_BOSS_MANIFEST: ProviderManifest = {
@@ -510,8 +510,8 @@ const V2_BOSS_MANIFEST: ProviderManifest = {
 async function startV2ContractStack(dataDir: string): Promise<TestStack> {
   return startTestStack({
     // boss 入口同样指向 fakeV2Provider：双消费方共用同一 v2 契约实现（仅 tool 名不同）
-    providerEntries: { weixin: fakeV2ProviderEntry(), 'boss-recruiting': fakeV2ProviderEntry() },
-    manifests: { weixin: V2_WEIXIN_MANIFEST, 'boss-recruiting': V2_BOSS_MANIFEST },
+    providerEntries: { fixture: fakeV2ProviderEntry(), 'boss-recruiting': fakeV2ProviderEntry() },
+    manifests: { fixture: V2_FIXTURE_MANIFEST, 'boss-recruiting': V2_BOSS_MANIFEST },
     runtimeDataDir: dataDir,
   })
 }
@@ -529,15 +529,15 @@ async function waitForOutboxDrained(stack: TestStack, label = 'outbox drained'):
   await stack.cloud.waitFor(() => stack.outbox.loadAll().length === 0, 10_000, label)
 }
 
-async function runV2E2E(stack: TestStack, dataDir: string, consumer: 'weixin' | 'boss'): Promise<void> {
+async function runV2E2E(stack: TestStack, dataDir: string, consumer: 'fixture' | 'boss'): Promise<void> {
   const fx = makeFixture('aidwork-v2c-e2e-')
   try {
     // E2E 不预填 permit handle：由 Runtime write-authorize 后注入（注入缺失会被 Provider PERMIT_REQUIRED 拒绝）
     const args = v2OperationArgs(consumer, fx)
     delete args['permit_id']
     delete args['permit_token']
-    const tool = consumer === 'weixin' ? WEIXIN_V2_TOOL : BOSS_V2_TOOL
-    const providerKey = consumer === 'weixin' ? 'weixin' : 'boss-recruiting'
+    const tool = consumer === 'fixture' ? FIXTURE_V2_TOOL : BOSS_V2_TOOL
+    const providerKey = consumer === 'fixture' ? 'fixture' : 'boss-recruiting'
     const id = stack.cloud.enqueueInvocation(tool, args, { provider: providerKey })
 
     const result = await waitForOperationResult(stack, id, `v2 e2e ${consumer}`)
@@ -586,11 +586,11 @@ async function runV2E2E(stack: TestStack, dataDir: string, consumer: 'weixin' | 
   }
 }
 
-test('E2E 微信消费方：claim → write-authorize（fakeCloud v2 端点）→ journal → Provider 执行 → operation-result verified 全链路', async () => {
+test('E2E fixture 消费方（第一消费方夹具）：claim → write-authorize（fakeCloud v2 端点）→ journal → Provider 执行 → operation-result verified 全链路', async () => {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'aidwork-v2c-stack-'))
   const stack = await startV2ContractStack(dataDir)
   try {
-    await runV2E2E(stack, dataDir, 'weixin')
+    await runV2E2E(stack, dataDir, 'fixture')
   } finally {
     await stack.stop()
     rmSync(dataDir, { recursive: true, force: true })

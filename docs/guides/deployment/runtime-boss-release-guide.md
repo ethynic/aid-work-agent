@@ -9,8 +9,9 @@
 | `Runtime` | Windows x64 Runtime 安装器 `.exe` |
 | `Boss` | `boss-<版本>.aidplugin.zip` |
 | `Wecom` | `wecom-<版本>.aidplugin.zip` |
-| `Weixin` | `weixin-<版本>.aidplugin.zip` |
 | `Browser` | `browser-<版本>.aidplugin.zip` |
+
+> 2026-12-24 起微信插件停止交付，`-Component Weixin` 与相关参数已随源码删除（历史日志见 [微信打包日志](release-logs/weixin.md)）。
 
 ## 2. 构建机条件
 
@@ -28,7 +29,7 @@ python.exe clients/runtime-plugin-packaging/prepare-localdb.py --output "$env:LO
 
 - 默认从当前检出的提交 `HEAD` 构建，使用 `-SourceRef` 可指定已核对的其他分支、标签或提交。脚本把 Git 源码归档到临时工作区，只叠加入口列出的打包文件，`build-info.json` 记录实际 `baseCommit`。
 - Runtime 必须显式传入三段式稳定版本 `-RuntimeVersion`，例如 `2.0.4`。Runtime 2.0 修复线只递增补丁位。完整 Desktop、Runtime Host 和 Core 各自维护自己的版本。
-- 插件默认读取归档源码中对应的 `package.json`。也可分别使用 `-BossVersion`、`-WecomVersion`、`-WeixinVersion`、`-BrowserVersion` 覆盖所选插件版本。覆盖只写隔离副本，新内容发布时使用新版本。
+- 插件默认读取归档源码中对应的 `package.json`。也可分别使用 `-BossVersion`、`-WecomVersion`、`-BrowserVersion` 覆盖所选插件版本。覆盖只写隔离副本，新内容发布时使用新版本。
 - `-Plan` 不运行 Git 或 npm，不读取签名配置，不生成文件。未显式指定的插件版本及最终版本目录在实际构建时解析。
 
 ### 版本打包日志
@@ -40,7 +41,6 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 | Runtime | [Runtime 打包日志](release-logs/runtime.md) |
 | BOSS 招聘 | [BOSS 招聘打包日志](release-logs/boss.md) |
 | 企业微信 | [企业微信打包日志](release-logs/wecom.md) |
-| 微信 | [微信打包日志](release-logs/weixin.md) |
 | 浏览器 | [浏览器打包日志](release-logs/browser.md) |
 
 出包前写版本号和本版更新内容。验包通过后，按本批 `build-info.json` 的 `builtAt` 补记实际打包时间（含时区），并提交日志。内容写清用户能看到的变化、修复的问题或交付上的调整。同一版本只维护一条，补发沿用原批次记录。
@@ -52,7 +52,6 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 | 组件 | 默认配置 | 替换路径参数 |
 | --- | --- | --- |
 | BOSS、企微 | `configs/runtime-plugin-signers/acceptance-cli-v1/signer.json` | `-Signer` |
-| 微信 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-weixin-v1\signer.json` | `-WeixinSigner` |
 | 浏览器 | `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-browser-v1\signer.json` | `-BrowserSigner` |
 
 将 BOSS、企微原有的 `acceptance-cli-v1` 签名配置及对应私钥一起放入项目约定目录，保留配置中私钥文件的相对路径。整个 `configs/runtime-plugin-signers/` 已由 Git 忽略，只留在构建机并继续使用构建账号的文件权限保护。项目路径缺少配置时，脚本兼容原 `%LOCALAPPDATA%\AidWorkBuild\signers\acceptance-cli-v1\signer.json`。显式指定的签名配置优先。
@@ -67,7 +66,6 @@ Runtime 和各插件独立维护版本日志，按从新到旧排列。每次出
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Runtime -RuntimeVersion 2.0.4
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Boss
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Wecom
-powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Weixin
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Browser
 ```
 

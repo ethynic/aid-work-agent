@@ -315,13 +315,13 @@ class TestClientLlmChatMoonshotBilling:
         mock_conn.return_value.__enter__.return_value.cursor.return_value = cursor
 
         binding = SimpleNamespace(
-            binding_id="cb_wx", tenant_id="tenant_wx",
+            binding_id="cb_client", tenant_id="tenant_client",
             tenant={"credit_balance": 1000.0},
         )
         req = LlmChatRequest(
             messages=[{"role": "user", "content": [{"type": "text", "text": "locate"}]}],
             max_tokens=4096,
-            purpose="weixin-vision-test",
+            purpose="vision-locate-test",
             model="kimi-k3",
         )
         result = asyncio.run(llm_chat(req, binding))

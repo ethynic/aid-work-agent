@@ -52,10 +52,10 @@ test('time filtering, live partial tails and bounded snapshots report their actu
 })
 
 test('startup log projection shows first heartbeat and identifies the slow plugin without arbitrary fields', () => {
-  const payload = '[runtime-startup-plugin] provider=ai.aidwork.weixin pass=initialize phase=payload_verify elapsed_ms=31725 result=ok files=3741'
+  const payload = '[runtime-startup-plugin] provider=ai.aidwork.wecom pass=initialize phase=payload_verify elapsed_ms=31725 result=ok files=3741'
   const plugin = projectRuntimeLog(line(payload).trim())
   assert.equal(plugin.event, 'plugin-startup-timing')
-  assert.equal(plugin.provider, 'ai.aidwork.weixin')
+  assert.equal(plugin.provider, 'ai.aidwork.wecom')
   assert.equal(plugin.durationMs, 31725)
   assert.match(plugin.summary, /现场文件核对.*3741/)
   const background = projectRuntimeLog(line(payload.replace('initialize', 'background')).trim())

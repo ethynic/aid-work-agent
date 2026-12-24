@@ -1,12 +1,12 @@
 /**
- * Provider manifest 注册表：boss 25 工具逐项一致、历史 digest 兼容锚点、weixin/wecom
- * 白名单与写集合（wecom兼容旧工具并补批量读取，Agent面由云端收敛）。
+ * Provider manifest 注册表：boss 25 工具逐项一致、历史 digest 兼容锚点、
+ * 显式协商变体（setManifestOverride）与跨 Provider 白名单隔离。
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { TRUSTED_MANIFEST, isToolAllowed, isWriteTool, manifestDigest } from '../src/manifestVerifier.js'
-import { getProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestFor, TRUSTED_MANIFESTS } from '../src/providers.js'
+import { getProviderManifest, isToolAllowedFor, isWriteToolFor, manifestDigestFor, TRUSTED_MANIFESTS, type ProviderManifest } from '../src/providers.js'
 
 /** 多 Provider 改造前实测的 boss digest（云端核对锚点，逐字节不得漂移） */
 const BOSS_DIGEST_BASELINE = '322acbcb1a74724c54917c0ff88fe1fb106253077b176d234bc600d8bd71fe7e'
@@ -103,44 +103,31 @@ test('boss digest：新增精确选择工具锚点固定，移除新增工具仍
   assert.equal(createHash('sha256').update(legacy).digest('hex'), BOSS_DIGEST_BASELINE)
 })
 
-test('weixin manifest：名称定位只读，默认仅 message_send 为写，v2需显式启用', () => {
-  const weixin = getProviderManifest('weixin')!
-  assert.deepEqual([...weixin.tools], [
-    'weixin_probe',
-    'weixin_name_resolve',
-    'weixin_chat_search',
-    'weixin_message_send',
-  ])
-  assert.equal(weixin.provider_id, 'ai.aidwork.weixin')
-  assert.equal(weixin.execution_target, 'local_required')
-  assert.equal(weixin.protocol_version, 1)
-  assert.equal(weixin.shared_lock_capable, false)
-  for (const tool of weixin.tools) {
-    assert.equal(isWriteToolFor(weixin, tool), tool === 'weixin_message_send', `${tool} 写属性不符合现 CLI 写集合`)
-  }
-  assert.ok(isToolAllowedFor(weixin, 'weixin_message_send'))
-  assert.ok(!isToolAllowedFor(weixin, 'weixin_message_send_v2'), 'v2 工具不得在未协商的 v1 白名单')
-  assert.match(manifestDigestFor('weixin'), /^[0-9a-f]{64}$/)
-  assert.notEqual(manifestDigestFor('weixin'), manifestDigestFor('boss-recruiting'), '各 Provider digest 应独立')
-})
+/** 中性 v2 会话变体夹具（显式协商机制用；生产注册表无此条目，真 v2 交付前保持 v1） */
+const FIXTURE_V2_MANIFEST: ProviderManifest = {
+  provider_key: 'fixture',
+  provider_id: 'ai.aidwork.fixture',
+  tools: ['fixture_probe', 'fixture_message_send_v2'],
+  execution_target: 'local_required',
+  protocol_version: 2,
+  shared_lock_capable: true,
+  write_tools: new Set(['fixture_message_send_v2']),
+}
 
-test('weixin v2 会话变体：仅显式协商后生效（setManifestOverride），运行期判断同源（#6）', async () => {
-  const { setManifestOverride, weixinV2Manifest } = await import('../src/providers.js')
+test('v2 会话变体：仅显式协商后生效（setManifestOverride），运行期判断同源（#6）', async () => {
+  const { setManifestOverride } = await import('../src/providers.js')
   try {
-    setManifestOverride('weixin', weixinV2Manifest())
-    const v2 = getProviderManifest('weixin')!
+    setManifestOverride('fixture', FIXTURE_V2_MANIFEST)
+    const v2 = getProviderManifest('fixture')!
     assert.equal(v2.protocol_version, 2)
     assert.equal(v2.shared_lock_capable, true)
-    assert.ok(!isToolAllowedFor(v2, 'weixin_session_observe'), '观察正文仅在本机工具提供')
-    assert.ok(isToolAllowedFor(v2, 'weixin_message_send_v2'), 'v2 发送在 v2 变体')
-    assert.ok(isWriteToolFor(v2, 'weixin_message_send_v2'), 'v2 发送为写')
-    assert.ok(!isWriteToolFor(v2, 'weixin_session_observe'), '观察只读')
+    assert.ok(isToolAllowedFor(v2, 'fixture_message_send_v2'), 'v2 发送在 v2 变体')
+    assert.ok(isWriteToolFor(v2, 'fixture_message_send_v2'), 'v2 发送为写')
+    assert.ok(!isWriteToolFor(v2, 'fixture_probe'), '读取工具只读')
   } finally {
-    setManifestOverride('weixin', null)
+    setManifestOverride('fixture', null)
   }
-  const reverted = getProviderManifest('weixin')!
-  assert.equal(reverted.protocol_version, 1, '撤销协商后回归真实 v1')
-  assert.ok(!isToolAllowedFor(reverted, 'weixin_message_send_v2'))
+  assert.equal(getProviderManifest('fixture'), undefined, '撤销协商后无覆盖条目')
 })
 
 test('WeCom has no built-in dispatch manifest', () => {
@@ -150,15 +137,14 @@ test('WeCom has no built-in dispatch manifest', () => {
 
 test('白名单：跨 Provider 工具不串道，未知 provider 无 manifest', () => {
   const boss = getProviderManifest('boss-recruiting')!
-  const weixin = getProviderManifest('weixin')!
-  assert.ok(!isToolAllowedFor(weixin, 'boss_greet'), 'weixin manifest 不得放行 boss 工具')
-  assert.ok(!isToolAllowedFor(boss, 'weixin_message_send'), 'boss manifest 不得放行 weixin 工具')
-  assert.ok(!isToolAllowedFor(boss, 'wecom_message_send'), 'boss manifest 不得放行 wecom 工具')
-  assert.ok(!isToolAllowedFor(weixin, 'wecom_message_send'), 'weixin manifest 不得放行 wecom 工具')
-  assert.ok(!isToolAllowed('weixin_message_send'), '兼容 isToolAllowed 仍按 boss 白名单判断')
-  assert.equal(getProviderManifest('nope-unknown'), undefined)
-  assert.deepEqual(Object.keys(TRUSTED_MANIFESTS).sort(), ['boss-recruiting', 'runtime-recovery', 'weixin'])
   const recovery = getProviderManifest('runtime-recovery')!
+  assert.ok(!isToolAllowedFor(recovery, 'boss_greet'), 'recovery manifest 不得放行 boss 工具')
+  assert.ok(!isToolAllowedFor(boss, 'runtime_recovery_observe'), 'boss manifest 不得放行 recovery 工具')
+  assert.ok(!isToolAllowedFor(boss, 'wecom_message_send'), 'boss manifest 不得放行 wecom 工具')
+  assert.ok(!isToolAllowedFor(recovery, 'wecom_message_send'), 'recovery manifest 不得放行 wecom 工具')
+  assert.ok(!isToolAllowed('other_provider_send'), '兼容 isToolAllowed 仍按 boss 白名单判断')
+  assert.equal(getProviderManifest('nope-unknown'), undefined)
+  assert.deepEqual(Object.keys(TRUSTED_MANIFESTS).sort(), ['boss-recruiting', 'runtime-recovery'])
   assert.ok(isToolAllowedFor(recovery, 'runtime_recovery_observe'))
   assert.equal(isWriteToolFor(recovery, 'runtime_recovery_observe'), false)
   assert.equal(isWriteToolFor(boss, 'boss_recovery_probe'), false)

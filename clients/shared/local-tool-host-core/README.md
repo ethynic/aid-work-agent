@@ -6,7 +6,7 @@
 
 `npm run build` 生成 `dist/index.js`/`.d.ts` 及 `legacy/*` exports。`RuntimeHost.open` 接收可信 `home/version/supervisor/adapter`，先取得规范化 home/用户的 OS lease，再初始化平台适配与 DPAPI 管理 secret；管理调用采用 H1 候选0.3，不能用 IPC 联通代替设备就绪。`request`/`observe` 不提供任意文件或业务执行入口。`invoke` 类型是内部执行端口，尚未接入新 H2 binding。
 
-`agent-tool-runtime/src/runtimeHost.ts` 组合原普通调用、sessionTasks/nameBridge 和 Windows DPAPI；CLI 与受管入口共用该组合。只允许一个组合实例占用一个 Node 进程。停止关闭领取/观察/新决策，等待已接受工作、结果回传和 Provider 实际退出，无观察超时强杀。未知启动/停止和崩溃 marker 保持 reconciling，不自动重放业务或删除事实。
+`agent-tool-runtime/src/runtimeHost.ts` 组合原普通调用、会话任务完成凭证核对（`sessionTasks/completionProof`）和 Windows DPAPI；CLI 与受管入口共用该组合。只允许一个组合实例占用一个 Node 进程。停止关闭领取/观察/新决策，等待已接受工作、结果回传和 Provider 实际退出，无观察超时强杀。未知启动/停止和崩溃 marker 保持 reconciling，不自动重放业务或删除事实。
 
 H3 接收资产：在 `clients/agent-tool-runtime` 目录运行 `npm pack`，tgz 包含 `dist/src/**` 与 bundled core/SDK/zod 运行依赖，无 BOSS 和 Runtime 测试。公共构建把 `dist/src/**` 完整复制到 `resources/runtime/host/`，保留 `sessionTasks/` 相对结构、ESM package 元数据及相邻 `node_modules`；入口为 `managed-entry.js`。Main 用固定 Node 22.23.3、私有继承 IPC、可信 home 启动；可传 `--supervisor=desktop`，缺省 `runtime_app`。`process.send` 传 H1 响应/事件；parent disconnect 进入相同 drain，成功释放 lease 后 child 实际退出。不能直接用 Electron exe 启动 Provider。
 

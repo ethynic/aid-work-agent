@@ -353,7 +353,7 @@ INSERT INTO token_cost_prices (model_name, input_price_per_m, output_price_per_m
 VALUES ('GLM-5.3-Flash', 0.8, 2.8, 0.23, TRUE)
 ON CONFLICT (model_name) DO NOTHING;
 
--- kimi-k3（Moonshot 视觉推理模型，weixin-cli 客户端代理端点白名单路由用，is_multimodal=TRUE）
+-- kimi-k3（Moonshot 视觉推理模型，LLM 网关通用 provider，is_multimodal=TRUE）
 -- 单价 2026-08-27 用户确认口径：输入 20 元/M、输出 100 元/M；缓存价未公布，按输入价计
 INSERT INTO token_cost_prices (model_name, input_price_per_m, output_price_per_m, cached_input_price_per_m, is_multimodal)
 VALUES ('kimi-k3', 20.0, 100.0, 20.0, TRUE)

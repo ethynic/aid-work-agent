@@ -1,17 +1,16 @@
 /**
  * 插件调度声明（契约 2.20 修订：声明即调度授权）：清单 tool_declaration 宽松解析、
  * 通用 ProviderManifest 派生（受信面 = 声明 tools 全集，无历史名单交集锚定）、
- * 已交付三插件派生结果与 TRUSTED_MANIFESTS 逐字段一致。
+ * 已交付插件派生结果与 TRUSTED_MANIFESTS 逐字段一致。
  *
- * 三插件 fixture 工具名单与 readOnlyHint 镜像三个 CLI 的 buildManifest 实况
- * （boss 25 工具/14 写、wecom 17 工具/4 写、weixin 8 工具/1 写+v2 写），
- * 与各 CLI tests/manifest.test.ts 的「注解派生写集合 == 原写集合清单」断言互为锁。
- * 声明子集镜像各 CLI buildToolDeclaration 白名单（wecom 12、weixin 4 个 v1 工具）。
+ * boss fixture 工具名单与 readOnlyHint 镜像 boss CLI 的 buildManifest 实况
+ * （boss 25 工具/14 写），与 boss CLI tests/manifest.test.ts 的「注解派生写集合 ==
+ * 原写集合清单」断言互为锁。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseToolDeclaration } from '../dist/plugins/package.js'
-import { assembleStoreManifests, deriveProviderManifest, isToolAllowedFor, providerKeyOfPlugin, TRUSTED_MANIFESTS, weixinV2Manifest } from '../dist/legacy/providers.js'
+import { assembleStoreManifests, deriveProviderManifest, isToolAllowedFor, providerKeyOfPlugin, TRUSTED_MANIFESTS } from '../dist/legacy/providers.js'
 
 // 与 boss CLI TOOL_DEFS 一致（含 boss_recovery_probe）；写集合 = BOSS_WRITE_TOOLS（14）
 const BOSS_TOOLS = [
@@ -27,17 +26,6 @@ const BOSS_WRITE = [
   'boss_accept_resume', 'boss_reject_current', 'boss_interview_demo', 'boss_send_to',
   'boss_send_current', 'boss_select_job', 'boss_resume_detail', 'boss_resume_batch', 'boss_resume_next',
 ]
-// 与当前 weixin CLI TOOL_DEFS 一致；保留标准多模态发送。
-const WEIXIN_TOOLS = [
-  'weixin_probe', 'weixin_chat_search', 'weixin_message_send', 'weixin_history_read',
-  'weixin_session_observe', 'weixin_unread_list', 'weixin_name_resolve',
-]
-const WEIXIN_WRITE = ['weixin_message_send']
-// weixin 声明白名单（CLI buildToolDeclaration）：4 个 v1 工具
-const WEIXIN_DECLARED = [
-  'weixin_probe', 'weixin_chat_search', 'weixin_message_send', 'weixin_name_resolve',
-]
-const WEIXIN_LOCAL_ONLY = ['weixin_history_read', 'weixin_unread_list', 'weixin_session_observe']
 
 const tools = (names, write) => names.map(name => ({ name, annotations: { readOnlyHint: !write.includes(name) } }))
 const declaration = (names, parallel = []) => ({
@@ -72,29 +60,22 @@ test('parseToolDeclaration：缺失、损坏、版本不符、未知或重复名
 
 test('providerKeyOfPlugin：去除 ai.aidwork. 前缀，其余原样', () => {
   assert.equal(providerKeyOfPlugin('ai.aidwork.boss-recruiting'), 'boss-recruiting')
-  assert.equal(providerKeyOfPlugin('ai.aidwork.weixin'), 'weixin')
   assert.equal(providerKeyOfPlugin('ai.aidwork.wecom'), 'wecom')
   assert.equal(providerKeyOfPlugin('ai.aidwork.test-tool'), 'test-tool')
   assert.equal(providerKeyOfPlugin('vendor.plugin'), 'vendor.plugin')
 })
 
-test('BOSS 和微信派生结果保留 legacy manifest 兼容性', () => {
-  const cases = [
-    ['ai.aidwork.boss-recruiting', BOSS_TOOLS, BOSS_WRITE, [], BOSS_TOOLS, 'boss-recruiting'],
-    ['ai.aidwork.weixin', WEIXIN_TOOLS, WEIXIN_WRITE, [], WEIXIN_DECLARED, 'weixin'],
-  ]
-  for (const [pluginId, names, write, parallel, declared, key] of cases) {
-    const derived = deriveProviderManifest(pluginManifest(pluginId, names, write, parallel, declared))
-    const trusted = TRUSTED_MANIFESTS[key]
-    assert.ok(trusted, `TRUSTED_MANIFESTS 必须含 ${key}`)
-    assert.equal(derived.provider_key, trusted.provider_key)
-    assert.equal(derived.provider_id, trusted.provider_id)
-    assert.equal(derived.execution_target, trusted.execution_target)
-    assert.equal(derived.protocol_version, trusted.protocol_version)
-    assert.equal(derived.shared_lock_capable, trusted.shared_lock_capable)
-    assert.deepEqual([...derived.tools].sort(), [...trusted.tools].sort(), `${key} tools 逐工具一致`)
-    assert.deepEqual([...derived.write_tools].sort(), [...trusted.write_tools].sort(), `${key} 写集合逐工具一致`)
-  }
+test('BOSS 派生结果保留 legacy manifest 兼容性', () => {
+  const derived = deriveProviderManifest(pluginManifest('ai.aidwork.boss-recruiting', BOSS_TOOLS, BOSS_WRITE, [], BOSS_TOOLS))
+  const trusted = TRUSTED_MANIFESTS['boss-recruiting']
+  assert.ok(trusted, 'TRUSTED_MANIFESTS 必须含 boss-recruiting')
+  assert.equal(derived.provider_key, trusted.provider_key)
+  assert.equal(derived.provider_id, trusted.provider_id)
+  assert.equal(derived.execution_target, trusted.execution_target)
+  assert.equal(derived.protocol_version, trusted.protocol_version)
+  assert.equal(derived.shared_lock_capable, trusted.shared_lock_capable)
+  assert.deepEqual([...derived.tools].sort(), [...trusted.tools].sort(), 'boss-recruiting tools 逐工具一致')
+  assert.deepEqual([...derived.write_tools].sort(), [...trusted.write_tools].sort(), 'boss-recruiting 写集合逐工具一致')
 })
 
 test('未预知插件与已交付插件同一逻辑：受信面 = 声明 tools 全集', () => {
@@ -108,23 +89,6 @@ test('未预知插件与已交付插件同一逻辑：受信面 = 声明 tools �
   assert.equal(unknown.execution_target, 'local_required')
 })
 
-test('新版微信签名声明接受串行 latest 元数据工具，已交付名称工具仍按旧声明兼容', () => {
-  const currentDeclared = WEIXIN_DECLARED.map(name => name === 'weixin_name_resolve' ? 'weixin_chat_latest' : name)
-  const currentTools = WEIXIN_TOOLS.map(name => name === 'weixin_name_resolve' ? 'weixin_chat_latest' : name)
-  const manifest = pluginManifest('ai.aidwork.weixin', currentTools, WEIXIN_WRITE, [], currentDeclared)
-  const current = deriveProviderManifest(manifest)
-  assert.ok(current.tools.includes('weixin_chat_latest'))
-  assert.ok(!current.tools.includes('weixin_name_resolve'))
-  assert.ok(!current.write_tools.has('weixin_chat_latest'))
-  const assembled = assembleStoreManifests([{
-    plugin_id: 'ai.aidwork.weixin', provider_key: 'weixin', manifest, declaration: manifest.tool_declaration,
-  }])
-  assert.equal(assembled.parallelTools.weixin, undefined)
-  assert.deepEqual(assembled.declaredTools.weixin, currentDeclared)
-  assert.ok(TRUSTED_MANIFESTS.weixin.tools.includes('weixin_name_resolve'))
-  assert.ok(!TRUSTED_MANIFESTS.weixin.tools.includes('weixin_chat_latest'))
-})
-
 test('清单未声明的本机工具不进云端受信面', () => {
   const current = pluginManifest('ai.aidwork.wecom', ['demo_read', 'demo_send', 'demo_internal'],
     ['demo_send', 'demo_internal'], ['demo_read'], ['demo_read', 'demo_send'])
@@ -132,26 +96,6 @@ test('清单未声明的本机工具不进云端受信面', () => {
   assert.equal(TRUSTED_MANIFESTS.wecom, undefined)
   assert.deepEqual(wecom.tools, ['demo_read', 'demo_send'])
   assert.deepEqual([...wecom.write_tools], ['demo_send'])
-
-  const weixin = deriveProviderManifest(pluginManifest('ai.aidwork.weixin', WEIXIN_TOOLS, WEIXIN_WRITE, [], WEIXIN_DECLARED))
-  assert.equal(weixin.tools.length, 4, 'weixin 受信面 = 声明 4 个 v1 工具')
-  for (const tool of [...WEIXIN_LOCAL_ONLY, 'weixin_message_send_v2']) {
-    assert.ok(!weixin.tools.includes(tool), `${tool} 未声明，不得进入受信面`)
-  }
-  assert.deepEqual([...weixin.write_tools].sort(), ['weixin_message_send'], '写集合仅 v1 发送（与 TRUSTED v1 受信面一致）')
-})
-
-test('已安装的旧签名包无法重新启用或上报正文读取工具', () => {
-  const pluginId = 'ai.aidwork.weixin'
-  const manifest = pluginManifest(pluginId, [...WEIXIN_TOOLS, 'weixin_message_send_v2'],
-    [...WEIXIN_WRITE, 'weixin_message_send_v2'], [], WEIXIN_TOOLS)
-  const assembled = assembleStoreManifests([{ plugin_id: pluginId, manifest, declaration: parseToolDeclaration(manifest) }])
-  assert.deepEqual(assembled.declaredTools.weixin, WEIXIN_DECLARED)
-  assert.deepEqual(assembled.parallelTools, {})
-  for (const effective of [assembled.manifests.weixin, TRUSTED_MANIFESTS.weixin, weixinV2Manifest()]) {
-    for (const tool of WEIXIN_LOCAL_ONLY) assert.equal(isToolAllowedFor(effective, tool), false)
-    assert.equal(isToolAllowedFor(effective, 'weixin_probe'), true)
-  }
 })
 
 test('assembleStoreManifests：派生 manifest、并行工具与声明全集同源上报（legacy 直配不参与）', () => {

@@ -12,7 +12,7 @@
 
 - 下载包 `weixin-0.1.0-dev.aidplugin.zip` 的 SHA256 与交付记录一致。使用已安装 Runtime 的固定 Node 和包配套隔离公开根运行 `verify-offline.py`，签名、清单与只读入口通过。Runtime 的插件存储使用同一隔离公开根成功导入该包，重开存储后记录仍为启用。
 - Runtime 1.3.1 自带信任配置下，原生验包返回「插件发布者不受信任或签名无效」。已运行 Runtime 的信任和配对资料保持原样。需要其认可的签名包，或包含对应公开根的验收 Runtime。
-- 微信 4.1.15.13 已切到前台，CLI 仍未核对到已登录会话列表。以合成群名调用现有历史入口返回 `UI_CHANGED`，返回消息数为零。2026-11-23 后续复验确认该版本在已登录状态未暴露原生 UIA 控件。重启更新到 4.2.0.13 后，修复弹窗识别并用 CLI 读通真实群聊。见[微信 CLI 设计 §15](../design/weixin/weixin-cli-design.md#15-环境诊断与窗口恢复)。
+- 微信 4.1.15.13 已切到前台，CLI 仍未核对到已登录会话列表。以合成群名调用现有历史入口返回 `UI_CHANGED`，返回消息数为零。2026-11-23 后续复验确认该版本在已登录状态未暴露原生 UIA 控件。重启更新到 4.2.0.13 后，修复弹窗识别并用 CLI 读通真实群聊。见 微信 CLI 设计 §15（已删除）。
 
 ## 当天总结验证
 
@@ -35,7 +35,7 @@
 
 ## 验收范围
 
-依据[连接中心设计](../system/connection-center-design.md#211-微信-agent)、[微信 CLI 设计](../design/weixin/weixin-cli-design.md#14-单会话最新消息与本机副本)及[Runtime 共同契约](../system/runner-desktop-runtime-integration-contract.md#微信正文仅限本机共同检查点)。
+依据[连接中心设计](../system/connection-center-design.md#211-微信-agent)、微信 CLI 设计（已删除）及[Runtime 共同契约](../system/runner-desktop-runtime-integration-contract.md#微信正文仅限本机共同检查点)。
 
 1. 核对下载包、发布者与已安装 Runtime 的兼容性。记录签名拒绝、插件诊断及实际版本。
 2. 通过本机 `read --domain group-history --target-name <群聊全名>` 核对 Windows 微信当前选中会话的标题和群聊类型后读取。原有 `chat-history` 保留单聊支持，已交付 CLI 拒绝未知的 `group-history` 域。连接中心由用户输入完整群名。

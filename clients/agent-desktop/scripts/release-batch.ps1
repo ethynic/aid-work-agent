@@ -3,10 +3,9 @@
 # （2026-10-21 实跑两次复现，RM API 实证占用者为 VS Code 文件 watcher）会导致
 # ZIP 写入时的 PermissionDenied——失败时用 Restart Manager 诊断占用者并退避重试。
 param(
-    [ValidateSet('Runtime', 'Boss', 'Wecom', 'Weixin', 'Browser')][string]$Component,
+    [ValidateSet('Runtime', 'Boss', 'Wecom', 'Browser')][string]$Component,
     [Alias('Profile')][ValidateSet('acceptance', 'production')][string]$ReleaseProfile = 'acceptance',
     [string]$Signer,
-    [string]$WeixinSigner,
     [string]$BrowserSigner,
     [string]$TrustRoots,
     [string]$ReleasePublicKeyFile,
@@ -14,7 +13,6 @@ param(
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')][string]$RuntimeVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BossVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WecomVersion,
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$WeixinVersion,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')][string]$BrowserVersion,
     [string]$LocaldbPythonDirectory,
     [string]$TargetRuntimeResources,
@@ -30,16 +28,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
-if (!$Component) { throw '请使用 -Component 指定单个组件：Runtime、Boss、Wecom、Weixin 或 Browser' }
+if (!$Component) { throw '请使用 -Component 指定单个组件：Runtime、Boss、Wecom 或 Browser' }
 $category = $Component.ToLowerInvariant()
 $includeRuntime = $category -eq 'runtime'
 $includeBoss = $category -eq 'boss'
 $includeWecom = $category -eq 'wecom'
-$includeWeixin = $category -eq 'weixin'
 $includeBrowser = $category -eq 'browser'
 $includePlugin = !$includeRuntime
 if ($includeRuntime -and !$RuntimeVersion) { throw 'Runtime 打包需要显式传入 -RuntimeVersion，例如 2.0.4' }
-foreach ($option in @('RuntimeVersion', 'BossVersion', 'WecomVersion', 'WeixinVersion', 'BrowserVersion')) {
+foreach ($option in @('RuntimeVersion', 'BossVersion', 'WecomVersion', 'BrowserVersion')) {
     if ($PSBoundParameters.ContainsKey($option) -and $option -ne "${Component}Version") {
         throw "-$option 不适用于所选组件 $Component"
     }
@@ -47,7 +44,6 @@ foreach ($option in @('RuntimeVersion', 'BossVersion', 'WecomVersion', 'WeixinVe
 $pluginDefinition = (@{
     boss = @{ directory = 'clients/boss-resume-assistant'; display = 'BOSS'; build = 'build:main'; version = $BossVersion; signer = 'Signer'; signerPath = $Signer; acceptanceSigner = 'acceptance-cli-v1' }
     wecom = @{ directory = 'clients/wecom-cli'; display = 'WeCom'; build = 'build'; version = $WecomVersion; signer = 'Signer'; signerPath = $Signer; acceptanceSigner = 'acceptance-cli-v1' }
-    weixin = @{ directory = 'clients/weixin-cli'; display = 'Weixin'; build = 'build:main'; version = $WeixinVersion; signer = 'WeixinSigner'; signerPath = $WeixinSigner; acceptanceSigner = 'acceptance-weixin-v1' }
     browser = @{ directory = 'clients/browser-provider'; display = 'Browser'; build = 'build'; version = $BrowserVersion; signer = 'BrowserSigner'; signerPath = $BrowserSigner; acceptanceSigner = 'acceptance-browser-v1' }
 })[$category]
 $localBuildRoot = Join-Path $env:LOCALAPPDATA 'AidWorkBuild'
@@ -144,7 +140,6 @@ if ($Plan) {
         component = $Component; profile = $ReleaseProfile; runtime = $includeRuntime; boss = $includeBoss
         versions = [ordered]@{ runtime = $uiVersion; boss = $pluginVersions['boss'] }
         wecom = $includeWecom; wecomVersion = $pluginVersions['wecom']
-        weixin = $includeWeixin; weixinVersion = $pluginVersions['weixin']
         browser = $includeBrowser; browserVersion = $pluginVersions['browser']
         runtimeSigning = if (!$includeRuntime) { 'not_selected' } elseif ($Unsigned -or $ReleaseProfile -eq 'acceptance') { 'unsigned' } else { 'signed' }
         versionDefaults = 'Runtime requires RuntimeVersion. An unspecified plugin version is resolved from SourceRef during isolation; Plan does not execute git.'
@@ -205,7 +200,7 @@ if (!$WorkspacePrepared) {
     }
     $forward = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $workspace 'clients/agent-desktop/scripts/release-batch.ps1'), '-WorkspacePrepared', '-SourceCommit', $commit, '-OutputDirectory', $OutputDirectory)
     foreach ($key in $PSBoundParameters.Keys) {
-        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'WeixinSigner', 'BrowserSigner', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
+        if ($key -in @('Plan', 'WorkspacePrepared', 'SourceCommit', 'Signer', 'BrowserSigner', 'LocaldbPythonDirectory', 'OutputDirectory', 'ReleasePublicKeyFile', 'PublishTo', 'PublishIdentityFile')) { continue }
         if ($key -eq 'Unsigned') { if ($Unsigned) { $forward += '-Unsigned' }; continue }
         $value = $PSBoundParameters[$key]
         if ($key -in @('TrustRoots', 'TargetRuntimeResources')) { $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value) }
@@ -518,7 +513,7 @@ $sourceState = @('isolated git archive; packaging-only working tree overlay; exp
 $buildInfo = [ordered]@{
     schemaVersion = 1; batch = $batchName; profile = $ReleaseProfile; component = $Component
     builtAt = (Get-Date).ToString('o'); baseCommit = $sourceBaseCommit; workingTree = $sourceState
-    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $pluginVersions['boss']; wecom = $pluginVersions['wecom']; weixin = $pluginVersions['weixin']; browser = $pluginVersions['browser']; node = $nodeSpec.version }
+    versions = [ordered]@{ ui = $uiVersion; host = $hostVersion; core = $coreVersion; nativeInput = $nativeVersion; boss = $pluginVersions['boss']; wecom = $pluginVersions['wecom']; browser = $pluginVersions['browser']; node = $nodeSpec.version }
     hostPackageSha256 = $hostSha; buildInputSha256 = if ($runtimeManifest) { $runtimeManifest.buildInputSha256 } else { $null }
     verification = [ordered]@{
         runtimePackage = if ($includeRuntime) { 'passed' } else { 'not_selected' }
@@ -527,7 +522,6 @@ $buildInfo = [ordered]@{
         nativeInputLoad = if ($includeBoss) { 'passed' } else { 'not_selected' }
         bossTargetRuntime = if ($includeBoss) { $targetVerification } else { 'not_selected' }
         wecomTargetRuntime = if ($includeWecom) { $targetVerification } else { 'not_selected' }
-        weixinTargetRuntime = if ($includeWeixin) { $targetVerification } else { 'not_selected' }
         browserTargetRuntime = if ($includeBrowser) { $targetVerification } else { 'not_selected' }
         nsisInstallation = 'not_run'; oldInventoryUpgrade = 'not_run'; runtimeUiSmoke = 'not_run'; bossBusiness = 'not_run'; visualRecovery = 'not_run'
     }

@@ -8,6 +8,11 @@
 - 覆盖：claim→观察→合批→events→决策→prepare-send→定向 claim→write-authorize→
   journal→发送→operation-result→delivery succeeded；进程终止恢复（invocation
   queued 后 kill，重启接续原 invocation 恰好发送一次）。
+
+状态（2026-12-24）：微信 CLI 及其测试桩 liveWeixinStub.mjs 已随微信 CLI 删除；
+本用例驱动的微信会话自动回复链路自 2026-11-17 Runtime 停止启动会话引擎后已停用。
+用例保留作为后续接入 wechat_rpa_connector 时的链路预期参考，届时按连接器的
+入站/出站链路重写（见 docs/plans/plan-weixin-cli-removal.md），当前整体跳过。
 """
 
 import json
@@ -28,7 +33,15 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_DIR = PROJECT_ROOT / "clients" / "agent-tool-runtime"
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skip(reason=(
+        "微信 CLI 及其测试桩 liveWeixinStub.mjs 已于 2026-12-24 删除；"
+        "本用例驱动的微信会话自动回复链路自 2026-11-17 Runtime 停止启动会话引擎后已停用；"
+        "用例保留作为后续接入 wechat_rpa_connector 时的链路预期参考，届时按连接器的"
+        "入站/出站链路重写，见 docs/plans/plan-weixin-cli-removal.md"
+    )),
+]
 
 
 def _free_port() -> int:

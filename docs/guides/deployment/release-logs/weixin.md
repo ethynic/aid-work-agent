@@ -1,5 +1,7 @@
 # 微信插件打包日志
 
+> **2026-12-24 起微信插件停止交付，源码（`clients/weixin-cli` 及 Runtime 插件接线）已删除**；以下条目保留作历史记录。个人微信能力后续由 `wechat_rpa_connector` 承载，见 `docs/plans/plan-weixin-cli-removal.md`。
+
 ## 0.1.11
 
 打包时间 `2026-12-05 14:36:19 +08:00`（批次 `AID-Work-Weixin-0.1.11-20261205-143345`，源码提交 `8ebeff0c6`）

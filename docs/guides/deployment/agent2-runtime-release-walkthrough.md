@@ -12,9 +12,10 @@
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Runtime -RuntimeVersion 2.0.4 -PublishTo agent2
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Boss -PublishTo agent2
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Wecom -PublishTo agent2
-powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Weixin -PublishTo agent2
 powershell.exe -NoProfile -File clients/agent-desktop/scripts/release-batch.ps1 -Component Browser -PublishTo agent2
 ```
+
+（2026-12-24 起微信插件停止交付，无 `-Component Weixin` 发布。）
 
 命令可加 `-Plan` 预览。只需本地打包时，去掉 `-PublishTo agent2`。给 agent2 预先构建 Runtime 时，用 `-ReleasePublicKeyFile "$env:LOCALAPPDATA\AidWorkBuild\release-channels\agent2-acceptance\runtime-release-public-key.json"` 内置该通道的公钥。配置位于其他目录时按实际路径传入。 [统一打包手册](runtime-boss-release-guide.md)
 

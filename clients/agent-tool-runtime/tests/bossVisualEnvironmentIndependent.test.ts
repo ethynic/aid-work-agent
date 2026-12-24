@@ -50,7 +50,7 @@ writeFileSync(${JSON.stringify(join(home, 'observed.json'))}, JSON.stringify({
 }));
 const {startFakeProvider}=await import(${JSON.stringify(pathToFileURL(fakeProviderEntry()).href)}); await startFakeProvider();`)
     writeFileSync(join(home, 'config.json'), JSON.stringify({ server: cloud.baseUrl, device_id: device.device_id,
-      providers: { 'boss-recruiting': { entry }, wecom: { entry }, weixin: { entry } } }))
+      providers: { 'boss-recruiting': { entry }, wecom: { entry } } }))
     configureRuntimeHome(home); await saveDeviceToken(device.token)
     adapter = new LegacyExecution(process.execPath, home, undefined, true)
     await adapter.initialize()
@@ -63,7 +63,7 @@ const {startFakeProvider}=await import(${JSON.stringify(pathToFileURL(fakeProvid
       async verifyEnabledPlugins() {},
       async verifyForExecution() {},
       resetExecutionChecks() {},
-      resolveEntries: () => ({ 'boss-recruiting': entry, wecom: entry, weixin: entry }),
+      resolveEntries: () => ({ 'boss-recruiting': entry, wecom: entry }),
       declaredPlugins: () => [{ plugin_id: manifest.provider_id, provider_key: 'wecom', manifest, declaration,
         envelope: { manifest_digest: `sha256:${'e'.repeat(64)}` } }],
     } })
@@ -76,8 +76,6 @@ const {startFakeProvider}=await import(${JSON.stringify(pathToFileURL(fakeProvid
     assert.equal('AID_WECOM_SERVER_TOKEN' in (wecomManager as unknown as { providerEnv: Record<string, string> }).providerEnv, polluted)
     await wecomManager.ensureStarted()
     assert.deepEqual(JSON.parse(readFileSync(join(home, 'observed.json'), 'utf8')), { bossUrl: true, bossBinding: true, legacyUrl: false, legacyToken: false, vendorPresent: false })
-    await providers.get('weixin').ensureStarted()
-    assert.deepEqual(JSON.parse(readFileSync(join(home, 'observed.json'), 'utf8')), { bossUrl: false, bossBinding: false, legacyUrl: false, legacyToken: false, vendorPresent: false })
   } finally {
     await adapter?.stop(); await cloud.stop(); configureRuntimeHome(undefined)
     for (const key of envKeys) { if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key] }

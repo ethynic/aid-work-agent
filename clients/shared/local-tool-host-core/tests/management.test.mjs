@@ -357,7 +357,7 @@ test('plugin list reads the installed snapshot without running a new readiness p
   const a = adapter(); let changed
   a.observePlugins = fn => { changed = fn }
   a.refreshPlugins = async () => { assert.fail('Listing installed tools must not run package or login diagnostics') }
-  a.plugins = () => [{ installation_id: 'i', plugin_id: 'ai.aidwork.weixin', display_name: '微信', release_id: 'r', enabled: true, ready: false }]
+  a.plugins = () => [{ installation_id: 'i', plugin_id: 'ai.aidwork.wecom', display_name: '企业微信', release_id: 'r', enabled: true, ready: false }]
   const { host } = await open(t, a)
   const before = (await request(host, 'getState')).result.revision
   const list = (await request(host, 'plugins.list')).result
@@ -402,7 +402,7 @@ test('list does not wait for diagnostics and publishes later observed readiness 
   const a = adapter(); let changed; let ready = false
   a.observePlugins = callback => { changed = callback }
   a.refreshPlugins = async () => { assert.fail('List is a cached query, not a diagnostics command') }
-  a.plugins = () => [{ installation_id: 'i', plugin_id: 'ai.aidwork.weixin', display_name: '微信', release_id: 'r', enabled: true, ready }]
+  a.plugins = () => [{ installation_id: 'i', plugin_id: 'ai.aidwork.wecom', display_name: '企业微信', release_id: 'r', enabled: true, ready }]
   const { host } = await open(t, a)
   const before = (await request(host, 'plugins.list')).result
   assert.equal(before.plugins[0].ready, false)

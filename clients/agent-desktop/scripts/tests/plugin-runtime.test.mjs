@@ -56,7 +56,7 @@ test('installation preflight uses the target public roots and Host tools, not th
     assert.equal((await verifyPluginRuntime(home, bossPath, 'boss')).result, 'BOSS_TARGET_RUNTIME_PASS')
     writeFileSync(join(home, 'host/productTrust.js'),
       'export const providerIdsOfTrust = roots => [...new Set(roots.flatMap(root => root.providers))]')
-    for (const provider of ['weixin', 'browser']) {
+    for (const provider of ['browser']) {
       const optionalManifest = { ...manifest, provider_id: 'ai.aidwork.' + provider, tools: [{ name: provider + '_fixture' }] }
       const optionalPayload = await zipBytes([['runtime-manifest.json', Buffer.from(JSON.stringify(optionalManifest))], ['index.js', cli]])
       const optional = await createOfflinePackage(optionalPayload, optionalManifest,

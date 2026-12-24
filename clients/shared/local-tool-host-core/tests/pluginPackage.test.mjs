@@ -5,7 +5,7 @@ import yazl from 'yazl'
 import { verifyOfflinePackage, readSafeZip, sha256, canonicalJson, safePackagePath, PACKAGE_LIMITS } from '../dist/plugins/package.js'
 
 const pair = generateKeyPairSync('ed25519')
-const trust = [{ key_id: 'isolated-test', public_key: pair.publicKey.export({ type: 'spki', format: 'pem' }), providers: ['ai.aidwork.weixin'] }]
+const trust = [{ key_id: 'isolated-test', public_key: pair.publicKey.export({ type: 'spki', format: 'pem' }), providers: ['ai.aidwork.wecom'] }]
 const platform = { platform: 'win32', arch: 'x64', node_version: '22.23.3', node_abi: '127', runtime_version: '0.2.14' }
 const zip = entries => new Promise((resolve, reject) => {
   const file = new yazl.ZipFile(); const chunks = []
@@ -15,8 +15,8 @@ const zip = entries => new Promise((resolve, reject) => {
 })
 async function archive(options = {}) {
   const entry = Buffer.from('export {}')
-  const manifest = { provider_id: 'ai.aidwork.weixin', provider_version: '1.0.0', manifest_version: 1, display_name: '微信', description: 'isolated test',
-    protocol: 'mcp', transport: 'stdio', execution_target: 'local_required', entrypoint: ['dist/cli.js', 'mcp', '--stdio'], tools: [{ name: 'weixin_status', inputSchema: { type: 'object' } }], schema_digest: 'sha256:existing-schema',
+  const manifest = { provider_id: 'ai.aidwork.wecom', provider_version: '1.0.0', manifest_version: 1, display_name: '测试插件', description: 'isolated test',
+    protocol: 'mcp', transport: 'stdio', execution_target: 'local_required', entrypoint: ['dist/cli.js', 'mcp', '--stdio'], tools: [{ name: 'wecom_status', inputSchema: { type: 'object' } }], schema_digest: 'sha256:existing-schema',
     distribution: { platform: 'win32', arch: 'x64', node: { version: '22.23.3', modules_abi: '127' }, required_files: [{ path: 'dist/cli.js', size: entry.length, sha256: sha256(entry) }] }, ...options.manifest }
   const payload = options.payload ?? await zip([['runtime-manifest.json', canonicalJson(manifest)], ['dist/cli.js', entry], ...options.extraFiles ?? []])
   const unsigned = { envelope_version: 1, provider_release_id: 'isolated-1', provider_id: manifest.provider_id, provider_version: manifest.provider_version,
@@ -29,12 +29,12 @@ async function archive(options = {}) {
 
 test('official signed offline release verifies exact Node/ABI and every runtime file', async () => {
   const result = await verifyOfflinePackage(await archive(), trust, platform)
-  assert.equal(result.manifest.provider_id, 'ai.aidwork.weixin'); assert.equal(result.files.size, 2)
+  assert.equal(result.manifest.provider_id, 'ai.aidwork.wecom'); assert.equal(result.files.size, 2)
 })
 test('package-provided key cannot authorize a publisher or a different Provider', async () => {
   const bytes = await archive()
   await assert.rejects(verifyOfflinePackage(bytes, [], platform), error => error.code === 8)
-  await assert.rejects(verifyOfflinePackage(bytes, [{ ...trust[0], providers: ['ai.aidwork.wecom'] }], platform), error => error.code === 8)
+  await assert.rejects(verifyOfflinePackage(bytes, [{ ...trust[0], providers: ['ai.aidwork.boss-recruiting'] }], platform), error => error.code === 8)
   const other = generateKeyPairSync('ed25519')
   await assert.rejects(verifyOfflinePackage(bytes, [{ ...trust[0], public_key: other.publicKey.export({ type: 'spki', format: 'pem' }) }], platform), error => error.code === 8)
   await assert.rejects(verifyOfflinePackage(bytes, [{ ...trust[0], public_key: pair.privateKey.export({ type: 'pkcs8', format: 'pem' }) }], platform), error => error.code === 8, 'An otherwise valid signer private key must not be accepted as a public trust asset')
