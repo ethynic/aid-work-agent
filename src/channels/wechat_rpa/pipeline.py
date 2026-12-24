@@ -29,7 +29,8 @@ MERGE_WINDOW_SEC = 30          # 刷屏合并窗口（实验验证值）
 MERGE_SETNX_TTL = MERGE_WINDOW_SEC + 5
 REPLY_EXPIRE_SEC = 600         # 出站回复过期放弃（10 分钟后不再发送）
 TRIGGER_MODES = ("mention_only", "mention_or_business", "all")
-# 敏感域词表（设计 §6.3，可配置——Phase 1 内置）
+# 敏感域词表（设计 §6.3）：默认词表仅作回落——租户在渠道配置 config.sensitive_words
+# 自行定义（2026-12-24 定版），留空/未配置/非法形态一律回落默认（fail-closed）
 SENSITIVE_WORDS = ("退款", "投诉", "发票", "合同", "报价单")
 U2005 = "\u2005"
 
@@ -53,8 +54,38 @@ def verify_connector_token(config: Dict[str, Any], token: str) -> bool:
     return False
 
 
-def is_sensitive(text: str) -> bool:
-    return any(w in (text or "") for w in SENSITIVE_WORDS)
+def resolve_sensitive_words(config: Dict[str, Any]) -> tuple:
+    """租户级敏感词表解析（渠道配置 config.sensitive_words，2026-12-24 定版）。
+
+    兼容 list[str] 与逗号/顿号/分号分隔字符串两种形态（前端存数组，兼容手工改库）；
+    未配置 / 空列表 / 全空白项 → 回落默认词表 SENSITIVE_WORDS（fail-closed：租户
+    不会因漏配而绕过敏感域闸门）。
+    """
+    raw = (config or {}).get("sensitive_words")
+    if isinstance(raw, str):
+        import re
+        raw = re.split(r"[,，、;；\n\r\s]+", raw)
+    if isinstance(raw, (list, tuple)):
+        words = tuple(w.strip() for w in raw if isinstance(w, str) and w.strip())
+        if words:
+            return words
+    return SENSITIVE_WORDS
+
+
+def first_sensitive_hit(text: str, words) -> str:
+    """返回首个命中的敏感词（审计用），无命中返回空串。"""
+    text = text or ""
+    for w in words:
+        if w in text:
+            return w
+    return ""
+
+
+def is_sensitive(text: str, words=None) -> bool:
+    for w in (words if words is not None else SENSITIVE_WORDS):
+        if w in (text or ""):
+            return True
+    return False
 
 
 def strip_own_mention(text: str, account_name: str) -> str:
@@ -417,12 +448,17 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
         return
 
     # 置信度分级（设计 §6.3）：敏感域词表命中 → 转人工草稿；其余自动出队
-    if is_sensitive(question) or is_sensitive(reply_text):
+    # 词表租户级可配置（config.sensitive_words，2026-12-24 定版），未配置回落默认
+    sensitive_words = resolve_sensitive_words(config)
+    hit_word = first_sensitive_hit(question, sensitive_words) \
+        or first_sensitive_hit(reply_text, sensitive_words)
+    if hit_word:
         enqueue_outbound(bind_id, tenant_id, "group:%s" % chat_id if chat_type == "group" else chat_id,
                          chat_type, reply_text, source_client_msg_id,
                          draft=True, draft_reason="sensitive")
         update_messages_metadata(msg_ids, {"triggered": True, "answer": "draft_sensitive"})
-        write_audit_record(session_id, tenant_id, question, "draft", "敏感域转人工确认")
+        write_audit_record(session_id, tenant_id, question, "draft",
+                           "敏感词「%s」命中，转人工确认" % hit_word)
         return
 
     sender_name = _last_sender_name(msg_ids)

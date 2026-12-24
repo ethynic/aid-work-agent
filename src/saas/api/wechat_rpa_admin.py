@@ -72,6 +72,7 @@ async def binding_detail(config_id: str, request: Request):
             "trigger_mode": config.get("trigger_mode") or "mention_or_business",
             "rate_profile": config.get("rate_profile") or "default",
             "monitored_targets": config.get("monitored_targets") or [],
+            "sensitive_words": list(config.get("sensitive_words") or []),
         },
         "heartbeat": {
             "online": bool(snap.get("wechat_online")),

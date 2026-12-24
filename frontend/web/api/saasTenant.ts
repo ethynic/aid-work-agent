@@ -522,6 +522,7 @@ export interface WechatRpaBindingDetail {
     trigger_mode: string
     rate_profile: string
     monitored_targets: Array<{ target_type: string; chat_name: string; chat_id: string }>
+    sensitive_words?: string[]
   }
   heartbeat: {
     online: boolean

@@ -132,6 +132,31 @@ class TestSensitive:
     def test_clean(self):
         assert is_sensitive("篮球鞋多少钱") is False
 
+    def test_tenant_words_override(self):
+        from src.channels.wechat_rpa.pipeline import resolve_sensitive_words
+        # 租户自定义词表覆盖默认
+        words = resolve_sensitive_words({"sensitive_words": ["押金", "换电"]})
+        assert is_sensitive("押金什么时候退", words)
+        assert is_sensitive("关于退款的问题", words) is False  # 默认词不在自定义表内
+
+    def test_tenant_words_str_form(self):
+        from src.channels.wechat_rpa.pipeline import resolve_sensitive_words
+        # 字符串形态（手工改库兼容）：中英分隔符均可
+        words = resolve_sensitive_words({"sensitive_words": "押金，投诉、违约;发票"})
+        assert "押金" in words and "投诉" in words and "违约" in words and "发票" in words
+
+    def test_tenant_words_empty_falls_back_to_default(self):
+        from src.channels.wechat_rpa.pipeline import SENSITIVE_WORDS, resolve_sensitive_words
+        # 未配置 / 空 / 全空白 → 回落默认词表（fail-closed）
+        for cfg in ({}, {"sensitive_words": []}, {"sensitive_words": [" ", ""]},
+                    {"sensitive_words": ""}, {"sensitive_words": 123}):
+            assert resolve_sensitive_words(cfg) == SENSITIVE_WORDS
+
+    def test_first_hit_returns_matched_word(self):
+        from src.channels.wechat_rpa.pipeline import first_sensitive_hit
+        assert first_sensitive_hit("我想投诉快递", ("投诉", "发票")) == "投诉"
+        assert first_sensitive_hit("正常咨询", ("投诉", "发票")) == ""
+
 
 class TestCoarseFilter:
     def test_self_message(self):
