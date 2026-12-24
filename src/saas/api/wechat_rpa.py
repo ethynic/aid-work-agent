@@ -323,6 +323,10 @@ async def outbound_poll(bind_id: str, request: Request,
                 row = dict(zip(_COLS, r))
             items.append({
                 "outbound_id": row["outbound_id"] or row["id"],
+                # 游标推进必须基于 serial id（轮询 WHERE id > cursor 同基准）。
+                # 用 outbound_id 会在手工数据 outbound_id≠id 时把队列顶死：
+                # cursor=900001 后 WHERE id > 900001 永远为空（2026-12-24 TC-07 踩坑）
+                "_row_id": row["id"],
                 "target_id": row["target_id"],
                 "chat_type": row["chat_type"],
                 "kind": row["kind"],
@@ -334,7 +338,7 @@ async def outbound_poll(bind_id: str, request: Request,
                 "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
                 "reference_msg": None,
             })
-    return {"cursor": items[-1]["outbound_id"] if items else cursor, "items": items}
+    return {"cursor": items[-1]["_row_id"] if items else cursor, "items": items}
 
 
 @router.post("/outbound/{bind_id}/ack")
