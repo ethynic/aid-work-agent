@@ -15,6 +15,7 @@ SESSION_SOURCE_TYPES: Tuple[str, ...] = (
     "dingtalk",
     "feishu",
     "web_c",
+    "wechat_rpa",
 )
 
 RULE_CATALOG: List[Dict[str, Any]] = [

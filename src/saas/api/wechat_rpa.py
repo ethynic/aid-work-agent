@@ -118,7 +118,7 @@ def _parse_inbound_message(raw: Any, bind_id: str) -> Optional[Dict[str, Any]]:
     return msg
 
 
-def _persist_batch(row: Dict[str, Any], batch_id: str,
+def _persist_batch(row: Dict[str, Any], bind_id: str, batch_id: str,
                    messages: List[Dict[str, Any]]) -> tuple:
     """同步落库：channel_sessions（session 组装）+ channel_messages + channel_message_dedup。
 
@@ -229,6 +229,15 @@ async def inbound(bind_id: str, request: Request):
     if len(raw_messages) > MAX_BATCH:
         raise HTTPException(status_code=400, detail="单批超过 %d 条" % MAX_BATCH)
     messages = [m for m in (_parse_inbound_message(r, bind_id) for r in raw_messages) if m]
+    # 零成本粗筛（设计 §6.4）：self_message（机器人自己的回复被监控器读回）
+    # 不入库不判定——防回复自环（lan-72 实测）；粗筛命中按 duplicates 口径回报
+    from src.channels.wechat_rpa.pipeline import coarse_filter
+    _cfg = row.get("config") or {}
+    _pre_filter = len(messages)
+    messages = [m for m in messages
+                if not coarse_filter(m, _cfg.get("account_wxid") or "",
+                                     _cfg.get("account_name") or "")]
+    coarse_skipped = _pre_filter - len(messages)
     # 批次原始报文 tlog（设计 §5.1，排查用；INFO 纪律：主日志 DEBUG）
     tlog("wechat_rpa入站", "batch={batch} bind={bind} count={count}",
          batch=batch_id[:64], bind=bind_id, count=len(messages))
@@ -247,7 +256,19 @@ async def inbound(bind_id: str, request: Request):
     messages = pre_passed
 
     if messages:
-        accepted, _db_dups = _persist_batch(row, batch_id, messages)
+        # 落库失败时回滚 SETNX 预检键：否则连接器重试会被幂等预检吞掉（accepted=0
+        # 但连接器视为已上报），消息在 SETNX→落库的失败窗口内被静默丢弃
+        try:
+            accepted, _db_dups = _persist_batch(row, bind_id, batch_id, messages)
+        except Exception:
+            for msg in messages:
+                try:
+                    delete_cached(CacheKeys.WECHAT_RPA_IDEMPOTENT,
+                                  "%s:%s" % (bind_id, msg["client_msg_id"]))
+                except Exception:
+                    logger.warning("wechat_rpa inbound 幂等键回滚失败 bind=%s msg=%s",
+                                   bind_id, msg.get("client_msg_id"))
+            raise
         # duplicates = 预检去重 + 批内/DB 冲突未接受数
         duplicates = pre_dups + (len(messages) - len(accepted))
     else:
@@ -259,7 +280,7 @@ async def inbound(bind_id: str, request: Request):
     for msg in accepted:
         asyncio.create_task(_schedule_safe(row, msg, tenant_id))
 
-    return {"accepted": len(accepted), "duplicates": duplicates}
+    return {"accepted": len(accepted), "duplicates": duplicates + coarse_skipped}
 
 
 async def _schedule_safe(row: Dict[str, Any], msg: Dict[str, Any], tenant_id: str) -> None:
@@ -282,25 +303,32 @@ async def outbound_poll(bind_id: str, request: Request,
     row = _load_bind(bind_id, _bearer_token(request))
     _require_enabled(row)
     from src.db.database import get_db_connection
+    _COLS = ("id", "outbound_id", "target_id", "chat_type", "kind",
+             "reply_to_client_msg_id", "text", "expire_at")
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-            " text, extract(epoch from expire_at) FROM wechat_rpa_outbound"
+            " text, extract(epoch from expire_at) AS expire_at FROM wechat_rpa_outbound"
             " WHERE bind_id = %s AND status = 'pending' AND id > %s"
             "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
             " ORDER BY id LIMIT %s",
             (bind_id, cursor, limit))
         items = []
         for r in cur.fetchall():
+            # 游标可能为 dict 行（DictCursor）或 tuple 行——统一按列名取值
+            if isinstance(r, dict):
+                row = r
+            else:
+                row = dict(zip(_COLS, r))
             items.append({
-                "outbound_id": r[1] or r[0],
-                "target_id": r[2],
-                "chat_type": r[3],
-                "kind": r[4],
-                "reply_to_client_msg_id": r[5],
-                "text": r[6],
-                "expire_at": int(r[7]) if r[7] else None,
+                "outbound_id": row["outbound_id"] or row["id"],
+                "target_id": row["target_id"],
+                "chat_type": row["chat_type"],
+                "kind": row["kind"],
+                "reply_to_client_msg_id": row["reply_to_client_msg_id"],
+                "text": row["text"],
+                "expire_at": int(row["expire_at"]) if row["expire_at"] else None,
                 "reference_msg": None,
             })
     return {"cursor": items[-1]["outbound_id"] if items else cursor, "items": items}

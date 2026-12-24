@@ -18,6 +18,7 @@ CHANNEL_TYPE_NAME = {
     "dingtalk": "钉钉",
     "feishu": "飞书",
     "web_c": "官网客服",
+    "wechat_rpa": "微信",
 }
 
 

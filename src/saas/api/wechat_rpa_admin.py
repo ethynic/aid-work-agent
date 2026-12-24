@@ -111,23 +111,33 @@ async def outbound_records(config_id: str, request: Request, limit: int = 50):
             " text, metadata, expire_at, created_at, sent_at, acked_at"
             " FROM wechat_rpa_outbound WHERE bind_id = %s"
             " ORDER BY id DESC LIMIT %s", (config_id, limit))
+        _COLS = ("outbound_id", "target_id", "chat_type", "kind", "status", "verified",
+                 "error", "text", "metadata", "expire_at", "created_at", "sent_at", "acked_at")
         items = []
         for r in cur.fetchall():
-            metadata = r[8] if isinstance(r[8], dict) else {}
+            # 游标可能为 dict 行（DictCursor）或 tuple 行——统一按列名取值
+            row = r if isinstance(r, dict) else dict(zip(_COLS, r))
+            metadata = row["metadata"] if isinstance(row["metadata"], dict) else {}
+            if isinstance(metadata, str):
+                import json as _json
+                try:
+                    metadata = _json.loads(metadata)
+                except ValueError:
+                    metadata = {}
             items.append({
-                "outbound_id": r[0],
-                "target_id": r[1],
-                "chat_type": r[2],
-                "kind": r[3],
-                "status": r[4],
-                "verified": bool(r[5]),
-                "error": r[6],
-                "text": r[7],
+                "outbound_id": row["outbound_id"],
+                "target_id": row["target_id"],
+                "chat_type": row["chat_type"],
+                "kind": row["kind"],
+                "status": row["status"],
+                "verified": bool(row["verified"]),
+                "error": row["error"],
+                "text": row["text"],
                 "draft_reason": metadata.get("draft_reason") or "",
-                "expire_at": str(r[9]) if r[9] else None,
-                "created_at": str(r[10]) if r[10] else None,
-                "sent_at": str(r[11]) if r[11] else None,
-                "acked_at": str(r[12]) if r[12] else None,
+                "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
+                "created_at": str(row["created_at"]) if row["created_at"] else None,
+                "sent_at": str(row["sent_at"]) if row["sent_at"] else None,
+                "acked_at": str(row["acked_at"]) if row["acked_at"] else None,
             })
     return {"success": True, "items": items}
 
@@ -145,17 +155,27 @@ async def draft_list(config_id: str, request: Request):
             " WHERE bind_id = %s AND status = 'pending'"
             "   AND metadata IS NOT NULL AND metadata::jsonb->>'draft' IS NOT NULL"
             " ORDER BY id DESC LIMIT 100", (config_id,))
+        _COLS = ("outbound_id", "target_id", "chat_type", "text", "metadata",
+                 "expire_at", "created_at")
         items = []
         for r in cur.fetchall():
-            metadata = r[4] if isinstance(r[4], dict) else {}
+            # 游标可能为 dict 行（DictCursor）或 tuple 行——统一按列名取值
+            row = r if isinstance(r, dict) else dict(zip(_COLS, r))
+            metadata = row["metadata"] if isinstance(row["metadata"], dict) else {}
+            if isinstance(metadata, str):
+                import json as _json
+                try:
+                    metadata = _json.loads(metadata)
+                except ValueError:
+                    metadata = {}
             items.append({
-                "outbound_id": r[0],
-                "target_id": r[1],
-                "chat_type": r[2],
-                "text": r[3],
+                "outbound_id": row["outbound_id"],
+                "target_id": row["target_id"],
+                "chat_type": row["chat_type"],
+                "text": row["text"],
                 "draft_reason": metadata.get("draft_reason") or "",
-                "expire_at": str(r[5]) if r[5] else None,
-                "created_at": str(r[6]) if r[6] else None,
+                "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
+                "created_at": str(row["created_at"]) if row["created_at"] else None,
             })
     return {"success": True, "items": items}
 

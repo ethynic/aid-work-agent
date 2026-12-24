@@ -98,7 +98,7 @@ class RunnerFinalizer:
             if runner['source'] == 'web_c':
                 from src.saas.services.web_c_runner_persist import persist_web_c_turn_in_tx
                 persist_web_c_turn_in_tx(cursor, runner, result, snapshot)
-            elif runner['source'] not in ('wecom_kf', 'feishu', 'dingtalk', 'wecom'):
+            elif runner['source'] not in ('wecom_kf', 'feishu', 'dingtalk', 'wecom', 'wechat_rpa'):
                 write_history(cursor, runner, result)
             cursor.execute('''DELETE FROM agent_runner_session_claims WHERE owner_runner_id=%s
                     AND scope_key=%s AND session_kind=%s AND session_id=%s RETURNING owner_runner_id''',

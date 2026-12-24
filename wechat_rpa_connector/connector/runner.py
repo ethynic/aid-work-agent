@@ -109,6 +109,8 @@ class BindRuntime:
             self.settings.text_truncate_chars)
         if msg is None:
             return
+        log.debug("inbound 缓冲 bind=%s msg=%s at_self=%s",
+                  self.bind_id, msg["client_msg_id"], msg["at_self"])
         if self.buffer.add(msg):
             log.debug("inbound 缓冲 bind=%s msg=%s at_self=%s",
                       self.bind_id, msg["client_msg_id"], msg["at_self"])

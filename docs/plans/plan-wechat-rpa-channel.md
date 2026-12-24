@@ -5,9 +5,9 @@
 | 阶段 | 内容 | 状态 | 完成记录 |
 |------|------|------|---------|
 | M0 | 连接器仓库骨架与解密链路移植 | ✅ 已开发（f1e496920）；lan-72 wx1 真机部署完成（2026-12-23，被动扫描 19/20 库 + doctor 通过，见 [部署文档](../deploy/wechat-rpa-connector-72.md)；密钥格式三断层修复在 fix/wechat-rpa-monitor-keys-format 待合并） | README/vendor 台账 |
-| M1 | 读链路端到端（密钥提取 → 监控 → 水位 → 缓冲 → 攒批上报） | 🔧 部分完成（连接器侧已开发 84 单测绿；lan-72 wx1 读链路已通（baseline_ready、水位表 5 表）；24h 双实例长跑/分表漂移验收待做） | vendor/wx_monitor_v2 JSON 行补丁 |
+| M1 | 读链路端到端（密钥提取 → 监控 → 水位 → 缓冲 → 攒批上报） | ✅ 真机已通（2026-12-23 lan-72 wx1 全链实测：密钥 19/20 → 监控 → 上报 200；根因修复 stdout 块缓冲补丁 E；24h 双实例长跑/分表漂移验收待做） | vendor/wx_monitor_v2 JSON 行补丁 + flush |
 | M2 | 平台端入站收口与消息管线 | ✅ 已开发（三接口+同步收口落库+判定管线；隔离库用例 4 绿；p95 联调待环境） | src/saas/api/wechat_rpa.py |
-| M3 | 回答与出站链路（置信度分级 → 出站队列 → RPA 发送 → ACK） | 🔧 部分完成（平台侧置信度/草稿/出站队列已随 M2 交付；连接器发送 driver+ACK 幂等+熔断已开发；wx2 真机收发验收待环境） | connector/sender.py |
+| M3 | 回答与出站链路（置信度分级 → 出站队列 → RPA 发送 → ACK） | ✅ 真机已通（2026-12-23 lan-72 wx1 端到端：@ 直答 + LLM 判定两路径、回复入队、RPA 发送 sent+verified、ACK 闭环；sender 按真机 pelorus 口径重写；self_message 自环双层防护落地；批量/草稿分支与 wx2 真机验收待做） | connector/sender.py（look-based 重写） |
 | M4 | 规模化调度与风控 | 🔧 部分完成（风控参数表 Redis 计数+熔断+suppressed 标注已交付；合并窗口即按群收敛；100 群压测脚本待 M6） | src/channels/wechat_rpa/rate_limit.py |
 | M5 | 运维告警与管理后台 | ✅ 已开发（告警扫描+通知双闸门+健康页段、绑定配置页+状态机+草稿确认、守护/升级脚本、协议告知文本；真机掉线演练与绑定页走查待环境） | src/channels/wechat_rpa/alerts.py |
 | M6 | 规模长跑验证与验收收口 | 📋 待开发 | — |

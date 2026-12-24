@@ -84,6 +84,8 @@ class MonitorSupervisor:
                 try:
                     obj = json.loads(raw.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
+                    log.warning("monitor 行 JSON 解析失败 bind=%s line=%r",
+                                self.bind_id, raw[:120])
                     continue
                 if isinstance(obj, dict) and obj.get("kind") == "msg":
                     try:

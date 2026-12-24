@@ -1,7 +1,10 @@
 """摄入层：监控器 JSON 行 → 平台入站消息。含 at_self 解析（U+2005）与目标群过滤。"""
 
 import json
+import logging
 import re
+
+log = logging.getLogger("wrc.ingest")
 
 # 微信 @ 渲染使用的特殊空格（设计 §5.1/§6.2）
 U2005 = "\u2005"
@@ -61,10 +64,23 @@ def message_from_monitor_obj(obj, account_name, account_wxid, target_filter,
                              text_limit) -> dict:
     """监控器 JSON 消息对象 → 平台入站消息体；不匹配/非文本返回 None。
 
-    过滤口径（设计 §6.4 粗筛）：目标外群丢弃；text 为空（纯图片等占位类）丢弃，
-    媒体占位由平台端落库，连接器不上报空消息。
+    过滤口径（设计 §6.4 粗筛）：本人消息丢弃（机器人自己的回复被监控器读回，
+    不拦会造成回复自环——lan-72 实测；DB sender_wxid 是裸 wxid，目录名形态的
+    account_wxid 带实例后缀，两种形态比对 + 昵称兜底）；目标外群丢弃；text 为空
+    （纯图片等占位类）丢弃，媒体占位由平台端落库，连接器不上报空消息。
     """
     if not isinstance(obj, dict) or obj.get("kind") != "msg":
+        return None
+    sender_wxid = obj.get("sender_wxid") or ""
+    sender_name = obj.get("sender_name") or ""
+    if (account_wxid and sender_wxid
+            and (sender_wxid == account_wxid
+                 or account_wxid.startswith(sender_wxid + "_"))):
+        log.debug("ingest 丢弃本人消息 wxid=%r", sender_wxid)
+        return None
+    # wxid 侧判定优先；昵称兜底仅在 wxid 缺失时生效（避免同昵称成员误杀）
+    if account_name and not sender_wxid and sender_name == account_name:
+        log.debug("ingest 丢弃本人消息 name=%r", sender_name)
         return None
     chat_id = obj.get("chat_id") or ""
     chat_name = obj.get("chat_name") or ""

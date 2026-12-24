@@ -73,10 +73,21 @@ def resolve_chat_id(target_id: str) -> tuple:
     return ("group" if target_id.endswith("@chatroom") else "direct"), target_id
 
 
-def coarse_filter(msg: Dict[str, Any], account_wxid: str) -> Optional[str]:
-    """零成本粗筛（设计 §6.4）：命中返回跳过原因，通过返回 None。"""
+def coarse_filter(msg: Dict[str, Any], account_wxid: str,
+                  account_name: str = "") -> Optional[str]:
+    """零成本粗筛（设计 §6.4）：命中返回跳过原因，通过返回 None。
+
+    self_message 判定：DB sender_wxid 是裸 wxid（wxid_xxx），配置 account_wxid
+    取自 xwechat_files 目录名带实例后缀（wxid_xxx_b255）——裸 wxid 是目录名前缀，
+    两者都要比对；再以账号昵称兜底（lan-72 实测机器人回复被读回后 wxid 两形
+    态不一致，漏判导致回复自环）。
+    """
     sender_wxid = msg.get("sender_wxid") or ""
-    if account_wxid and sender_wxid == account_wxid:
+    if account_wxid and sender_wxid and (
+            sender_wxid == account_wxid
+            or account_wxid.startswith(sender_wxid + "_")):
+        return "self_message"
+    if account_name and (msg.get("sender_name") or "") == account_name:
         return "self_message"
     text = (msg.get("text") or "").strip()
     if not text:
@@ -117,7 +128,7 @@ def update_messages_metadata(msg_ids: List[str], patch: Dict[str, Any]) -> None:
                 cur.execute(
                     "SELECT metadata FROM channel_messages WHERE message_id = %s", (mid,))
                 row = cur.fetchone()
-                meta = row[0] if row else None
+                meta = (row["metadata"] if row else None) if isinstance(row, dict) else (row[0] if row else None)
                 if isinstance(meta, str):
                     try:
                         meta = json.loads(meta)
@@ -179,7 +190,7 @@ def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: st
             if not row:
                 conn.rollback()
                 return None
-            outbound_id = row[0]
+            outbound_id = row["id"] if isinstance(row, dict) else row[0]
             # outbound_id 语义列 = id（显式落列，连接器 cursor 以此为准）
             cur.execute("UPDATE wechat_rpa_outbound SET outbound_id = %s WHERE id = %s",
                         (outbound_id, outbound_id))
@@ -395,6 +406,32 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
         return
     outbound_id = enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
                                    source_client_msg_id)
+    # 助手回复落 channel_messages（幂等键=出站 id 派生）：finalizer 对 wechat_rpa
+    # 不走 write_history（与 wecom_kf 同理由，避免入站 user 行双写），下一轮上下文
+    # 重建按渠道消息表口径需要 assistant 行在此补齐
+    if outbound_id:
+        try:
+            with get_db_connection() as conn:
+                cur = conn.cursor()
+                now = time.strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute(
+                    "INSERT INTO channel_messages"
+                    " (message_id, session_id, tenant_id, role, content, message_type,"
+                    "  metadata, created_at)"
+                    " VALUES (%s, %s, %s, 'assistant', %s, 'text', %s, %s)"
+                    " ON CONFLICT (message_id) DO NOTHING",
+                    ("msg_out_%s" % outbound_id, session_id, tenant_id, rendered,
+                     json.dumps({"bind_id": bind_id, "outbound_id": outbound_id,
+                                 "source_client_msg_id": source_client_msg_id},
+                                ensure_ascii=False), now))
+                cur.execute(
+                    "UPDATE channel_sessions SET last_message_at = %s, updated_at = %s"
+                    " WHERE session_id = %s", (now, now, session_id))
+                conn.commit()
+        except Exception:
+            logger.opt(exception=True).error(
+                "wechat_rpa 回复落 channel_messages 失败 bind=%s outbound=%s",
+                bind_id, outbound_id)
     update_messages_metadata(msg_ids, {"triggered": True, "answer": "queued",
                                        "outbound_id": outbound_id})
 
@@ -409,7 +446,7 @@ def _last_sender_name(msg_ids: List[str]) -> str:
             cur.execute(
                 "SELECT metadata FROM channel_messages WHERE message_id = %s", (msg_ids[-1],))
             row = cur.fetchone()
-            meta = row[0] if row else None
+            meta = (row["metadata"] if row else None) if isinstance(row, dict) else (row[0] if row else None)
             if isinstance(meta, str):
                 meta = json.loads(meta)
             return (meta or {}).get("sender_name") or ""

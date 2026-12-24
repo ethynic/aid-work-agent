@@ -14,6 +14,7 @@ verified 语义（设计 §5.2）：回读树核实输入框已清空 → verifi
 
 import logging
 import random
+import re
 import threading
 import time
 
@@ -26,7 +27,16 @@ except ImportError:  # pragma: no cover
 
 
 class SelkiesDesktop:
-    """selkies desktop API 客户端（每绑定一个）。"""
+    """selkies desktop API 客户端（pelorus computer-use 工具面，每绑定一个）。
+
+    实测 API 口径（lan-72 pelorus，2026-12-23，真机核实）：
+    - 动作面 = POST /tool，工具：look / click / type / key / scroll / window /
+      launch / screenshot / wait
+    - 控件引用 ``[eN]`` **只来自 look 输出**；重新 look 后旧引用失效
+    - GET /window/{id}/tree 控件树**无 ref 字段**，不可用于点击定位
+    - ``key`` 工具参数名是 ``keys``（复数）
+    - 窗口列表条目字段为 ``title``（无 name）
+    """
 
     def __init__(self, base_url, username, password, timeout=15.0):
         self.base_url = base_url.rstrip("/")
@@ -54,52 +64,73 @@ class SelkiesDesktop:
             resp.raise_for_status()
             return resp.json()
 
-    # ---- 查询 ----
+    # ---- look 输出解析（引用只来自 look，重新 look 后旧引用失效）----
 
-    def find_wechat_window(self):
-        """GET /desktop 找微信主窗口 id（窗口 id 每次现查）。"""
-        data = self._get("/desktop")
-        for w in self._iter_nodes(data):
-            name = str(w.get("name") or "")
-            if "微信" in name or "WeChat" in name:
-                return w.get("id")
-        return None
+    _REF_RE = re.compile(r"\[e(\d+)\]")
 
-    def window_tree(self, wid):
-        return self._get("/window/%s/tree" % wid)
+    def _look(self, window=None):
+        """look 工具：无参=窗口清单，带 window=控件清单（文本）。"""
+        out = self._tool("look", **({"window": window} if window else {}))
+        return out.get("text") or "" if isinstance(out, dict) else str(out or "")
 
-    @staticmethod
-    def _iter_nodes(obj):
-        """深度遍历树 JSON，yield 所有 dict 节点。"""
-        if isinstance(obj, dict):
-            yield obj
-            for v in obj.values():
-                yield from SelkiesDesktop._iter_nodes(v)
-        elif isinstance(obj, list):
-            for v in obj:
-                yield from SelkiesDesktop._iter_nodes(v)
+    @classmethod
+    def _parse_lines(cls, look_text):
+        """look 文本 → [(ref, line)]（仅保留带引用的控件行）。"""
+        rows = []
+        for raw in look_text.splitlines():
+            m = cls._REF_RE.match(raw.strip())
+            if m:
+                rows.append(("e" + m.group(1), raw.strip()))
+        return rows
 
-    def find_ref(self, tree, needle, role=None):
-        """按名称子串（可选 role 过滤）找第一个控件引用 [eN]。"""
-        for n in self._iter_nodes(tree):
-            name = str(n.get("name") or "")
-            if needle in name and (role is None or n.get("role") == role):
-                ref = n.get("ref")
-                if ref:
-                    return ref, n
+    @classmethod
+    def _quoted(cls, line):
+        m = re.search(r'"([^"]*)"', line)
+        return m.group(1) if m else ""
+
+    def _find_line(self, look_text, needle, role=None):
+        """按名称子串（可选 role 前缀匹配）找第一个带引用的控件行。"""
+        for ref, line in self._parse_lines(look_text):
+            name = self._quoted(line)
+            if needle in name and (role is None or role in line):
+                return ref, line
         return None, None
 
-    def find_textbox(self, tree):
-        """找输入框：Tree 内所有 TextBox 取 bounds 面积最大者。"""
-        best, best_area = None, 0
-        for n in self._iter_nodes(tree):
-            if n.get("role") not in ("TextBox", "textarea", "entry"):
+    def _find_list_item(self, look_text, chat_name):
+        """会话列表项：名称前缀精确匹配（look 名称含未读数/预览/时间）。"""
+        for ref, line in self._parse_lines(look_text):
+            if "list item" in line and self._quoted(line).startswith(chat_name):
+                return ref
+        return None
+
+    def _find_focused_text(self, look_text):
+        """输入框：带 [focused] 标记的 text 控件（实测聊天输入框形如
+        `[eN] text "群名" [focused]`）。"""
+        m = re.search(r'\[e(\d+)\] text [^\n]*\[focused\]', look_text)
+        return ("e" + m.group(1)) if m else None
+
+    def _find_send_button(self, look_text):
+        """发送按钮（未禁用态）。"""
+        for ref, line in self._parse_lines(look_text):
+            m = re.search(r'button "发送"(\s*\[disabled\])?\s*$', line)
+            if m and not m.group(1):
+                return ref
+        return None
+
+    def find_wechat_window(self):
+        """GET /desktop 窗口列表找微信主窗口 id（窗口 id 每次现查）。
+
+        窗口列表条目字段为 title（无 name）——两者都匹配。
+        """
+        data = self._get("/desktop")
+        windows = data.get("windows") if isinstance(data, dict) else data
+        for w in (windows or []):
+            if not isinstance(w, dict):
                 continue
-            b = n.get("bounds") or {}
-            area = max(1, (b.get("width") or 0) * (b.get("height") or 0))
-            if area >= best_area:
-                best, best_area = n, area
-        return best
+            name = str(w.get("title") or "") + str(w.get("name") or "")
+            if name == "微信" or name == "wechat" or "微信" in name or "WeChat" in name:
+                return w.get("id")
+        return None
 
     # ---- 动作 ----
 
@@ -111,83 +142,113 @@ class SelkiesDesktop:
         return self._tool("type", text=text)
 
     def press(self, key):
-        return self._tool("key", key=key)
+        # pelorus key 工具参数名为 keys（复数）
+        return self._tool("key", keys=key)
 
     def screenshot(self):
         return self._tool("screenshot")
 
-    # ---- 发送主流程 ----
+    # ---- 发送主流程（look-based，2026-12-23 真机口径重写）----
 
     def send_text(self, chat_name: str, text: str) -> tuple:
         """打开目标会话 → 敲入 → 发送 → 回读核实。
 
         返回 (status, verified, error)：status ∈ sent/failed。
+        会话定位优先 look 会话列表按名称前缀精确匹配（look 是名称寻址，
+        不受列表顺序影响）；列表没有才走搜索框（设计纪律：禁按坐标点行）。
         """
         try:
             wid = self.find_wechat_window()
             if wid is None:
                 return "failed", False, "wechat window not found"
-            tree = self.window_tree(wid)
-            # 1) 搜索定位目标会话（会话列表顺序会变，禁按坐标点行，踩坑 4.4）
-            search_ref, _ = self.find_ref(tree, "搜索", role="TextBox")
-            if search_ref is None:
-                search_ref, _ = self.find_ref(tree, "搜索")
-            if search_ref is None:
-                return "failed", False, "search box not found"
-            self.click(search_ref)
-            time.sleep(0.3)
-            self.type_text(chat_name)
-            time.sleep(1.0)
-            # 搜索结果在独立弹窗（踩坑 4.5）：遍历全部窗口找匹配 list item
-            hit = self._click_search_result(chat_name)
-            if hit is None:
-                # 兜底：主窗口回车选中第一个结果
-                self.press("Return")
-            time.sleep(0.5)
-            # 2) 敲入正文并发送
-            tree = self.window_tree(wid)
-            box = self.find_textbox(tree)
-            if box is None:
+
+            # 1) 打开会话
+            out = self._look(wid)
+            ref = self._find_list_item(out, chat_name)
+            if ref is None:
+                search_ref, _ = self._find_line(out, "搜索", role="TextBox")
+                if search_ref is None:
+                    search_ref, _ = self._find_line(out, "搜索")
+                if search_ref is None:
+                    return "failed", False, "search box not found"
+                self.click(search_ref)
+                time.sleep(0.3)
+                self.type_text(chat_name)
+                time.sleep(1.2)
+                # 重新 look 取新引用（搜索弹窗/列表已变）
+                out = self._look(wid)
+                ref = self._find_list_item(out, chat_name)
+                if ref is not None:
+                    self.click(ref)
+                    time.sleep(0.5)
+                else:
+                    # 兜底：回车选中第一个结果
+                    self.press("Return")
+                    time.sleep(0.5)
+            else:
+                self.click(ref)
+                time.sleep(0.5)
+
+            # 2) 输入框（focused text 控件）敲入正文
+            # 真机实测：开群后输入框 [focused] 标记出现有时延（渲染节奏不定，
+            # 单次 look 常扑空）——重试 look，并按「text 控件名 == 会话名」兜底
+            # （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）
+            inp = None
+            for _ in range(5):
+                out = self._look(wid)
+                inp = self._find_focused_text(out)
+                if inp:
+                    break
+                time.sleep(1.2)
+            if inp is None:
+                out = self._look(wid)
+                for ref, line in self._parse_lines(out):
+                    if "text " in line and self._quoted(line) == chat_name:
+                        inp = ref
+                        break
+            if inp is None:
+                log.warning("wechat 发送失败 chat=%r 输入框未定位（look 重试 5 次）", chat_name)
                 return "failed", False, "input box not found"
-            self.click(box)
-            self.type_text(text)
-            self.press("Return")
-            # 3) 回读核实：输入框已清空 → verified（踩坑 4.3：重新取树）
-            time.sleep(0.8)
-            tree = self.window_tree(wid)
-            box2 = self.find_textbox(tree)
-            value = str((box2 or {}).get("value") or (box2 or {}).get("text") or "")
-            verified = value.strip() == ""
+            self.click(inp)
+            time.sleep(0.2)
+            # 换行折叠：pelorus type 遇 \n 等价回车，多行回复会逐行提前发出；
+            # Phase 1 折叠为单条气泡（排版让位于完整性）
+            self.type_text(text.replace("\r", " ").replace("\n", " "))
+            time.sleep(0.4)
+
+            # 3) 发送：优先点「发送」按钮——群聊回复带 @ 前缀会唤起选人弹层，
+            # Return 会被弹层劫持（选中成员而非发送）；弹层开着时按钮点击实测可发。
+            # 按钮缺失（禁用/改版）兜底 Return。
+            out = self._look(wid)
+            send_ref = self._find_send_button(out)
+            if send_ref is not None:
+                self.click(send_ref)
+            else:
+                self.press("Return")
+            time.sleep(1.2)
+            out = self._look(wid)
+            if not self._sent_check(out, chat_name, text):
+                # 回读未见 → 输入框仍有内容（弹层吞了/渲染延迟），补一次发送动作
+                inp2 = self._find_focused_text(out)
+                send_ref2 = self._find_send_button(out)
+                if inp2 is not None and send_ref2 is not None:
+                    self.click(send_ref2)
+                    time.sleep(1.2)
+                    out = self._look(wid)
+            verified = self._sent_check(out, chat_name, text)
             return "sent", verified, None
         except Exception as e:
             return "failed", False, repr(e)[:200]
 
-    def _click_search_result(self, chat_name):
-        """搜索弹窗中点击精确匹配的会话项。"""
-        try:
-            data = self._get("/desktop")
-            windows = data.get("windows") if isinstance(data, dict) else data
-            for w in (windows or []):
-                if not isinstance(w, dict):
-                    continue
-                wid = w.get("id")
-                if wid is None:
-                    continue
-                try:
-                    tree = self.window_tree(wid)
-                except Exception:
-                    continue
-                for n in self._iter_nodes(tree):
-                    role = n.get("role") or ""
-                    name = str(n.get("name") or "")
-                    if "item" in role.lower() and name == chat_name:
-                        ref = n.get("ref")
-                        if ref:
-                            self.click(ref)
-                            return True
-        except Exception:
-            pass
-        return None
+    def _sent_check(self, look_text, chat_name, text):
+        """回读核实：消息列表出现本次文本（look 的消息历史 item 含正文）。"""
+        probe = text.strip()[:24]
+        if not probe:
+            return False
+        for ref, line in self._parse_lines(look_text):
+            if "list item" in line and probe in self._quoted(line):
+                return True
+        return False
 
 
 class OutboundSender:
@@ -271,6 +332,10 @@ class OutboundSender:
         else:
             chat_name = self.chat_name_resolver(target_id) or ""
             status, verified, error = self.desktop.send_text(chat_name, text)
+            if status != "sent":
+                # 临时排查日志：失败原因（error 虽随 ACK 落库，熔断排查需本地可见）
+                log.warning("wechat 发送失败 bind=%s outbound=%s chat=%r err=%s",
+                            self.bind_id, oid, chat_name, error)
             results.append((status, verified, error))
             if status == "sent":
                 # 敲入完成即记录（未 ACK 重投时防重复敲入，设计 §5.2 ACK 幂等）

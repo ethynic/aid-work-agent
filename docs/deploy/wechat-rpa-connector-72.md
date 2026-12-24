@@ -178,6 +178,27 @@ ssh ubuntu@192.168.200.72 'docker run --rm \
 8. **仓库 compose 片段缺口**：`deploy/wechat-rpa-connector.compose.yml` 未挂载
    db_storage（连接器容器读不到聊天库），现网 compose 已补只读挂载；后续按仓库片段
    部署时必须补同款挂载。
+9. **`python -I` 使 PYTHONUNBUFFERED 失效（读链路根因，补丁 E）**：连接器以
+   `python -I` 启动监控器，isolated mode 忽略 PYTHONUNBUFFERED，stdout 8KB 块缓冲
+   下少量消息行永远攒不满 → pump 线程 pipe_read 阻塞收不到任何行；水位/状态文件走
+   独立文件写入所以表象全部正常。症状三证据：水位推进 + pump 零行 + 线程 wchan
+   = pipe_read。修复 = 消息行写后显式 flush（2026-12-23）。
+10. **pelorus API 实际口径（M3 sender 整体重写）**：动作面 = `/tool` 的
+    look/click/type/key/scroll/window/screenshot/wait；控件引用 `[eN]` 只来自
+    look 输出且重新 look 后失效；`GET /window/{id}/tree` 控件树**无 ref 字段**
+    不可用于点击；`key` 工具参数名是 **keys**（复数）；窗口列表字段是 **title**
+    （原实现读 name，find_wechat_window 恒 None）。聊天输入框 = look 输出中带
+    `[focused]` 标记的 text 控件；@ 选人弹层 = list item 精确名匹配。
+11. **平台端联调修复清单（2026-12-23 夜，分支 fix/wechat-rpa-inbound-persist）**：
+    ① `_persist_batch` 缺 bind_id 参数 NameError → 入站 500；② SETNX 预检失败
+    不回滚 → 重试被幂等吞掉（消息静默丢失），已加落库异常回滚；③ runner source
+    枚举缺 wechat_rpa（contracts/api 两处 Literal）→ list_session 422；④ history
+    session_kind 判定缺 → 上下文重建读错表；⑤ finalizer 双写排除 + 回复幂等落
+    channel_messages（msg_out_{outbound_id}）；⑥ tools/context、trace_semantics、
+    anti_abuse、auto_register 渠道登记补齐。
+12. **监控器水位语义**：连接器/监控器重启 = 重新基线跳过历史消息；绑定配置
+    （监控对象）经心跳 60s 内下发，配置晚于消息到达时消息按目标过滤丢弃——
+    添加监控对象后应重发一条消息验证，不要用配置前的消息。
 
 ## 6. 运维入口
 
