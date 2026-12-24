@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import datetime
 import json
 import time
 import uuid
@@ -76,6 +77,24 @@ _CONNECTABLE_STATUSES = (None, "", "active", "enabled", "verified", "pending")
 def _require_enabled(row: Dict[str, Any]) -> None:
     if row.get("status") not in _CONNECTABLE_STATUSES:
         raise _AuthError(status_code=403, detail="绑定未启用")
+
+
+def _expire_epoch(value) -> Optional[int]:
+    """expire_at → 绝对 epoch 秒（在 api 进程内按本地时区解释，与入队侧同基准）。
+
+    兼容 psycopg datetime 对象 / 字符串 / 已是 epoch 三种形态；None=不限期。
+    """
+    if not value:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, datetime.datetime):
+        return int(value.timestamp())
+    try:
+        return int(datetime.datetime.strptime(str(value)[:19],
+                                              "%Y-%m-%d %H:%M:%S").timestamp())
+    except ValueError:
+        return None
 
 
 # ============== 绑定详情（连接器自举首拉，设计 §3.5）==============
@@ -332,10 +351,12 @@ async def outbound_poll(bind_id: str, request: Request,
                 "kind": row["kind"],
                 "reply_to_client_msg_id": row["reply_to_client_msg_id"],
                 "text": row["text"],
-                # expire_at 以入库原始本地时间串下发（连接器 _to_epoch 按本地时区解析）。
-                # 禁用 extract(epoch from ...)：PG 对无时区 timestamp 按 UTC 解释，
-                # 比本地时间快 8h，过期判断永不成立（2026-12-24 真机 TC-07 发现）
-                "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
+                # expire_at 在 api 进程内转绝对 epoch 秒（naive datetime.timestamp()
+                # 按进程本地时区解释，与入队侧 time.localtime 同基准，恒一致）。
+                # 不可用 extract(epoch from ...)：PG 对无时区 timestamp 按 UTC 解释，
+                # 比本地时间快 8h；也不可下发原始时间串：连接器容器时区可能是 UTC，
+                # 字符串解析同样歪 8h（2026-12-24 真机 TC-07 两次踩坑定版）
+                "expire_at": _expire_epoch(row["expire_at"]),
                 "reference_msg": None,
             })
     return {"cursor": items[-1]["_row_id"] if items else cursor, "items": items}
