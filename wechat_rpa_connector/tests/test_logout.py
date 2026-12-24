@@ -3,6 +3,7 @@
 import pytest
 from unittest.mock import MagicMock
 
+import connector.logout as lo
 from connector.logout import execute_logout
 from connector.sender import SelkiesDesktop
 
@@ -87,7 +88,32 @@ def _login_window_script():
     ]
 
 
+LOCKED = '[e1] button\nlabel "Linux 微信已被锁定"\n[e2] button "解锁以继续使用" [focused]'
+
+
 class TestExecuteLogout:
+    def test_locked_unlocked_then_exit(self, monkeypatch):
+        # 锁定态：点解锁 → a11y 恢复 → 菜单退出（真机 2026-12-24 盲区分支）
+        fake_time = FakeTime()
+        monkeypatch.setattr(lo, "time", fake_time)
+        d = FakeDesktop([
+            {"windows": [_w(MAIN_WID)], "look": {MAIN_WID: LOCKED}},   # 锁定
+            {"windows": [_w(MAIN_WID)], "look": {MAIN_WID: MORE}},      # 解锁完成
+            {"windows": [_w(MAIN_WID), _w(8, "", True)], "look": {8: EXIT_DIALOG}},
+            {"windows": [_w(9, "微信", True)], "look": {9: '[e1] button "进入微信"'}},
+        ])
+        out = execute_logout(d)
+        assert out["ok"] is True and "exit" in out["via"]
+        # 点击序列含解锁按钮（至少：解锁 + 更多菜单 + 退出确认）
+        assert len(d.clicks) >= 3
+
+    def test_locked_stays_locked_reports_error(self, monkeypatch):
+        fake_time = FakeTime()
+        monkeypatch.setattr(lo, "time", fake_time)
+        d = FakeDesktop([{"windows": [_w(MAIN_WID)], "look": {MAIN_WID: LOCKED}}] * 8)
+        out = execute_logout(d)
+        assert out["ok"] is False and out["via"] == "locked"
+
     def test_exit_dialog_on_first_item(self, monkeypatch):
         import connector.logout as lo
         fake_time = FakeTime()
