@@ -1088,12 +1088,15 @@ class NotificationRepository:
                     f"?task={quote(str(task_id), safe='')}")
         if event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
                           'wechat_rpa.config_drift'):
-            # wechat_rpa 断联通知跳渠道配置页（绑定列表含告警徽章与登录二维码
-            # 展示，绑定详情弹层由此页打开）；缺租户（异常形态）不拼假地址。
+            # wechat_rpa 断联通知跳渠道配置页并自动打开该绑定详情弹层（告警徽章
+            # 与登录二维码展示；?binding= 深链由 ChannelConfig 消费）；缺租户
+            # （异常形态）不拼假地址。
             tenant = subject.tenant_id
             if not tenant:
                 return None
-            return f"/t/{quote(str(tenant), safe='')}/channels"
+            bind_id = quote(str(params.get('bind_id') or ''), safe='')
+            return (f"/t/{quote(str(tenant), safe='')}/channels"
+                    + (f"?binding={bind_id}" if bind_id else ""))
         if event_type != 'abuse.rule_triggered':
             return None
         tenant_id = params.get('tenant_id') or subject.tenant_id

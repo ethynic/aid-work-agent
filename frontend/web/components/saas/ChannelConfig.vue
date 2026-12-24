@@ -2735,9 +2735,19 @@ async function handleDelete(configId: string) {
   }
 }
 
-onMounted(() => {
-  loadChannels()
+onMounted(async () => {
+  await loadChannels()
   loadAvailableSubagents()
   loadTenantUsers()
+  // 断联通知深链（/channels?binding=xxx）：自动打开对应绑定详情弹层
+  // （告警徽章 + 登录二维码展示；链接来自站内信 _inbox_link）
+  const bindId = String(route.query.binding || '')
+  if (bindId) {
+    const ch = channels.value.find((c: any) => c.config_id === bindId)
+    if (ch && ch.channel_type === 'wechat_rpa') {
+      openWrcDetail(ch)
+    }
+    router.replace({ query: { ...route.query, binding: undefined } })
+  }
 })
 </script>

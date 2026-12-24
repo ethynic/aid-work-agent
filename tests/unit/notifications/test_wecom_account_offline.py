@@ -460,15 +460,19 @@ class TestWechatRpaInboxWhitelist:
                            'wechat_rpa.config_drift'):
             assert event_type in NotificationRepository.INBOX_EVENT_TYPES
 
-    def test_inbox_link_channels_page(self):
+    def test_inbox_link_channels_page_with_binding_deeplink(self):
         from unittest.mock import MagicMock
         from src.notifications.repository import NotificationRepository
         subject = MagicMock(tenant_id='t1')
         for event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
                            'wechat_rpa.config_drift'):
             link = NotificationRepository._inbox_link(
-                event_type, {}, subject, notification_ref='n1')
-            assert link == '/t/t1/channels'
+                event_type, {'bind_id': 'bind_1'}, subject, notification_ref='n1')
+            assert link == '/t/t1/channels?binding=bind_1'
+        # 缺 bind_id（异常形态）不带深链参数
+        link = NotificationRepository._inbox_link(
+            'wechat_rpa.account_offline', {}, subject, notification_ref='n1')
+        assert link == '/t/t1/channels'
         # 无租户（异常形态）不拼假地址
         subject_none = MagicMock(tenant_id=None)
         assert NotificationRepository._inbox_link(
