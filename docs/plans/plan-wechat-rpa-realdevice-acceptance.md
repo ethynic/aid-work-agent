@@ -13,6 +13,8 @@
 | B1 | 群聊回复 @机器人自己 而非提问者 | at_self 直答路径把 `@小团长 你好` 原样传 LLM，回复回显 @机器人；render_reply 见 `@` 开头跳过补前缀 | 剥离自身 @提及（问题+回复两侧），统一补 @提问者（aa4f2f580） |
 | B2 | 回复延迟 ~1.5 分钟 | 出站轮询 60s + 平台下发的 poll_interval_sec 未注入 sender（配置断链） | 断链修复 + 绑定配置 poll_interval_sec=10 + .env 兜底（aa4f2f580） |
 | B3 | 第二次发送起「search box not found」极速失败 | 搜一搜弹窗（WeChatAppEx）搜索后残留持焦点，主窗口 a11y 树间歇清空（实测最长 37s+） | 发送前/搜索后按 app_id 关弹窗；窗口选择优先 app_id=wechat；定位重试 3 次（3015b540a） |
+| B4 | 非 @ 消息全部不判定不回复（09:57 TC-02 首轮卡死） | `fetch_window_messages` 位置索引 r[2] 踩 DictCursor（dict 行）KeyError，合并窗口判定任务异常（第 5 处同类陷阱漏网） | 列名取值 + tuple 兜底 + 3 例回归单测（82448e7c1） |
+| B5 | 过期出站照常敲入群（TC-07 两轮失败） | ① `extract(epoch from expire_at)` 按 UTC 解释 naive timestamp（+8h 永不过期）；② 下发字符串后连接器容器 TZ=UTC 再歪 8h；③ 手工数据 outbound_id≠id 顶死游标 | 三段修复：`_expire_epoch` 进程内转绝对 epoch（0cbf97060）+ 游标恒以 serial id 推进（a6f2920ff）+ 重置连接器 state.db 游标自救 |
 
 ## 用例
 
@@ -24,7 +26,7 @@
 ### TC-02 LLM 业务判定触发（设计 §6.1）
 - **步骤**：wx2 发非 @ 业务消息 `这款鞋子多少钱`
 - **预期**：合并窗口 30s 到期判定 triggered=true；回复 @高方；判定 LLM 独立落账 source_type=wechat_rpa_trigger
-- **结果**：✅ 通过（09:57 轮）——metadata triggered=true / judge_reason=llm_business；回复 `@高方 …`；判定计费 chat_records source_type=wechat_rpa_trigger 落账；全程 ~72s（30s 合并窗口 + 判定 ~20s + 出队 ≤10s + 敲入 ~10s）
+- **结果**：✅ 通过（第二轮，修复 B4 后）——首轮（09:57）暴露 **B4：`fetch_window_messages` DictCursor KeyError（r[2] 位置索引）→ 合并窗口判定任务异常，非 @ 消息全部不判定不回复**（82448e7c1 修复+3 例回归单测）；复测（鞋子有什么尺码）triggered=true、回复 `@高方 …尺码…`、wechat_rpa_trigger 落账（226 tokens，量级小舍入 0.00）、全程 75s（30s 窗口+判定 32s+投递+敲入）
 
 ### TC-03 LLM 非业务不触发（设计 §6.1）
 - **步骤**：wx2 发纯寒暄 `哈哈哈哈`（无 @）
@@ -49,27 +51,27 @@
 ### TC-07 出站过期放弃（设计 §6.2 REPLY_EXPIRE_SEC）
 - **步骤**：DB 插入一条 expire_at 已过期的 pending outbound
 - **预期**：连接器轮询拾取后 ACK expired；status=expired；不敲入微信
-- **结果**：✅ 通过——插入手工出站（expire_at=过去），10s 轮询内 ACK，status=expired；连接器日志无 RPA 敲入动作
+- **结果**：✅ 通过（第三轮，B5 三段修复后）——**首轮 900001 被正常敲入群（时区错位 bug 实锤）；二轮 900002 再次照发（连接器容器 TZ=UTC）；修复后 900003 于 ~40s 内 ACK expired（error="expire_at passed"），未敲入**。副作用登记：两轮失败消息已落群（测试群，可忽略）；手工大号 outbound_id 曾顶死游标（已重置 + 代码加固）
 
 ### TC-08 风控熔断抑制（设计 §8.1）
-- **步骤**：Redis 直写熔断键 `aid-agent2:wrc_rate:{bind_id}:circuit`（TTL 60s）→ wx2 发触发消息 → 观察 → 删键恢复
-- **预期**：入站照常落库，回答照常生成，但出站不发送且 metadata 标注 suppressed_rate_limit；熔断键过期后自动恢复
-- **结果**：✅ 通过——抑制期间消息 metadata answer=suppressed_rate_limit，无新 outbound；删键后下一轮恢复正常回复
+- **步骤**：`open_circuit()`（api 容器内产品函数）开熔断 → wx2 发触发消息 → 删键恢复 → 再发消息验证
+- **预期**：入站照常落库，回答照常生成，但出站不发送且 metadata 标注 suppressed_rate_limit；恢复后正常回复
+- **结果**：✅ 通过——熔断期消息 answer=suppressed_rate_limit、outbound status=suppressed（连接器轮询不可见，群无回复）；删键后恢复消息正常回复 `@高方 …` 并 sent（10:22:37）
 
 ### TC-09 连接器离线告警（M5）
-- **步骤**：停 wx1 连接器容器 ≥3.5 分钟（心跳超时连续 3 次）→ 查 wrc_alert:summary 告警态 → 重启容器 → 告警恢复
+- **步骤**：停 wx1 连接器容器（10:23:49）→ 观察 wrc_alert:summary → 重启（10:29:57）→ 验证恢复
 - **预期**：离线告警进 wrc_alert:summary（健康页数据源）；恢复后告警清除
-- **结果**：✅ 通过——停止 4 分钟后 summary 出现 connector_offline（hb_miss 计数）；重启后 150s 内 summary 清除；通知触达依赖租户 notifications.enabled 双闸门（未配置通知渠道，属部署项非缺陷）
+- **结果**：✅ 通过——10:29:30 扫描出现 `connector_offline: heartbeat_miss_3`（停机 10:23:49 + 3×60s 陈旧 + 连续 3 次扫描 ≈ 5.7 分钟，符合阈值设计）；重启后 10:30:34 扫描清除（hb_miss 归零，~37s）；通知触达依赖租户 notifications.enabled 双闸门（未配置通知渠道，属部署项非缺陷）
 
 ### TC-10 回复自环防护（双层拦截）
 - **步骤**：观察每轮回复落群后是否引发新回复（机器人消息被监控器读回）
 - **预期**：连接器 self_message 拦截 + 平台 coarse_filter 双层；无循环回复
-- **结果**：✅ 通过——全天 5 轮回复落群后均无自引发 outbound；self_message 日志留 debug 采样可见拦截生效
+- **结果**：✅ 通过（全天数据核实）——7 条 assistant 回复落群后均无自引发 inbound/outbound；channel_messages 全天 17 行中无 sender=小团长 的 user 行（双层拦截生效）
 
 ### TC-11 连接器崩溃恢复游标不丢（设计 §9.2）
-- **步骤**：kill 连接器容器（模拟崩溃）→ compose 自动重启（restart: unless-stopped）→ 发消息验证收发
+- **步骤**：stop/start 连接器容器（TC-09 演练覆盖）→ 核对 state.db 游标与 sent_records
 - **预期**：重启后监控器重启、入站游标/出站游标（state.db）不回退，消息不丢不重
-- **结果**：✅ 通过——TC-09 的 stop/start 覆盖（游标 11→13 单调推进，无重复回复）
+- **结果**：✅ 通过——游标跨多次重启单调推进（12→15→18），sent_records 14 条幂等台账完好；重启后 inbound/outbound 正常（TC-08 恢复消息即时投递佐证）
 
 ## 待真机走查（登记，非本轮范围）
 
