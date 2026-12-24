@@ -334,6 +334,7 @@ class OutboundSender:
         self.stop_event = threading.Event()
         self.cursor = 0
         self.consecutive_fail = 0
+        self.unverified_streak = 0  # sent_unverified 连续计数（F2：与 failed 分开，3 倍阈值才熔断）
         self.circuit_open = False
         self.paused = False  # 平台侧配置漂移/停用态：暂停发送（消息仍拉取暂存，按 expire_at 过期放弃）
         # 出站轮询间隔：None = 用 default_poll_interval_sec；平台下发配置后由 BindRuntime 注入
@@ -420,19 +421,33 @@ class OutboundSender:
             self._ack([(oid, status, verified, error)])
 
     def _record_outcome(self, status, verified):
+        # F2（2026-12-24 真机）：sent_unverified 与 failed 不再同门槛计入熔断。
+        # 微信客户端重登后渲染慢，_sent_check look 回读连续找不到新消息文本（消息
+        # 实际已落群），verified=0 连锁触发熔断降级压住后续发送（outbound 被压
+        # 6.5 分钟需重启恢复）。改为：failed 维持原阈值熔断（真实失败从严）；
+        # unverified 单独计数、3 倍阈值才熔断（回读口径不稳定的容忍度更高），
+        # 且 verified=True 恢复时双清零。
         if status == "failed":
             self.stats["failed"] += 1
             self.consecutive_fail += 1
+            self.unverified_streak = 0
         elif status == "sent" and not verified:
             self.stats["sent_unverified"] += 1
-            self.consecutive_fail += 1  # sent_unverified 从严计入熔断（设计 §5.2）
+            self.unverified_streak += 1
+            self.consecutive_fail = 0
         else:
             self.stats["sent"] += 1
             self.consecutive_fail = 0
+            self.unverified_streak = 0
+        unverified_break = self.settings.send_fail_circuit_break * 3
         if self.consecutive_fail >= self.settings.send_fail_circuit_break:
             self.circuit_open = True
             log.error("发送连续失败熔断 bind=%s fails=%d（绑定降级，人工介入后重启恢复）",
                       self.bind_id, self.consecutive_fail)
+        elif self.unverified_streak >= unverified_break:
+            self.circuit_open = True
+            log.error("发送连续未核实熔断 bind=%s unverified=%d（回读核实连续失败，"
+                      "绑定降级，人工介入后重启恢复）", self.bind_id, self.unverified_streak)
 
     def _ack(self, results):
         payload = [{"outbound_id": oid, "status": status, "verified": verified,

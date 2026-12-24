@@ -214,6 +214,7 @@ class BindRuntime:
             "sender": {
                 "circuit_open": self.sender.circuit_open,
                 "consecutive_fail": self.sender.consecutive_fail,
+                "unverified_streak": self.sender.unverified_streak,
                 **self.sender.stats,
             },
             "targets_status": self._targets_status(status),
