@@ -105,11 +105,6 @@ export default {
           all: '全部消息判定',
           hint: '群聊按此模式判定是否回复；非 {\'@\'} 消息需 LLM 判定，判定本身消耗少量积分（与是否触发无关）；{\'@\'} 提及、私聊等短路路径不经判定、无判定积分',
         },
-        sensitiveWords: {
-          label: '敏感词（转人工确认）',
-          placeholder: '如：退款，投诉，发票',
-          hint: '提问或回复中包含敏感词时，回复不会直接发出，而是转入绑定详情的草稿列表等待人工确认；多词用逗号分隔；留空使用默认词表（退款、投诉、发票、合同、报价单）',
-        },
         targets: {
           label: '监控对象列表',
           hint: '同一微信群只能绑定一个数字员工；群 ID 由连接器心跳上报的近期会话中选择回填，群里出现新消息后才会进入候选列表',
@@ -161,15 +156,6 @@ export default {
           noHeartbeat: '尚无心跳',
           targetsLabel: '监控对象',
           noTargets: '未配置监控对象',
-          draftsLabel: '低置信草稿（需人工确认）',
-          noDrafts: '暂无待确认草稿',
-          confirmSend: '确认发送',
-          discardDraft: '丢弃',
-          discardConfirm: '确定丢弃该草稿？丢弃后不会发送。',
-          draftReason: {
-            sensitive: '命中敏感域词表',
-            low_confidence: '低置信度',
-          },
           outboundLabel: '出站记录（最近 50 条）',
           noOutbound: '暂无出站记录',
           obSentVerified: '已发送（已核实）',

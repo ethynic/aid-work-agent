@@ -5359,3 +5359,8 @@
         'wechat_rpa.account_offline', '微信账号掉线', TRUE, '{}'::jsonb, 'tenant_admins', TRUE
     FROM tenants t WHERE t.status = 'active'
     ON CONFLICT (tenant_id,event_type,name) DO NOTHING;
+- datetime: "2026-12-24 13:20:00"
+  remark: "wechat_rpa 移除人工草稿闸门（2026-12-24 产品裁决）：存量 pending 草稿行置 discarded，避免功能下线后遗留草稿永久悬挂 pending"
+  statements: |
+    UPDATE wechat_rpa_outbound SET status = 'discarded'
+    WHERE status = 'pending' AND metadata::jsonb->>'draft' IS NOT NULL;

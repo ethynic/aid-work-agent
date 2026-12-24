@@ -522,7 +522,6 @@ export interface WechatRpaBindingDetail {
     trigger_mode: string
     rate_profile: string
     monitored_targets: Array<{ target_type: string; chat_name: string; chat_id: string }>
-    sensitive_words?: string[]
   }
   heartbeat: {
     online: boolean
@@ -569,37 +568,10 @@ export interface WechatRpaOutboundRecord {
   verified: boolean
   error: string | null
   text: string
-  draft_reason: string
   expire_at: string | null
   created_at: string | null
   sent_at: string | null
   acked_at: string | null
-}
-
-export async function getWechatRpaDrafts(configId: string): Promise<{ success: boolean; items: WechatRpaOutboundRecord[] }> {
-  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts`, {
-    headers: getSaasAuthHeader()
-  })
-  if (!res.ok) throw new Error('获取草稿列表失败')
-  return res.json()
-}
-
-export async function confirmWechatRpaDraft(configId: string, outboundId: number): Promise<{ success: boolean }> {
-  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts/${outboundId}/confirm`, {
-    method: 'POST',
-    headers: getSaasAuthHeader()
-  })
-  if (!res.ok) throw new Error('确认草稿失败')
-  return res.json()
-}
-
-export async function discardWechatRpaDraft(configId: string, outboundId: number): Promise<{ success: boolean }> {
-  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/drafts/${outboundId}/discard`, {
-    method: 'POST',
-    headers: getSaasAuthHeader()
-  })
-  if (!res.ok) throw new Error('丢弃草稿失败')
-  return res.json()
 }
 
 /** 轮换连接器 token：新明文仅此一次返回 */

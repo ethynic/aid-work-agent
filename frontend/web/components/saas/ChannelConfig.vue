@@ -477,13 +477,6 @@
             <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.triggerMode.hint') }}</p>
           </div>
 
-          <!-- 敏感词（转人工草稿）：租户自定义词表，留空用默认词表 -->
-          <div>
-            <label class="text-sm text-muted mb-1 block">{{ $t('saasChannel.channelConfig.wechatRpa.sensitiveWords.label') }}</label>
-            <BaseInput v-model="wrcSensitiveWordsText" :placeholder="$t('saasChannel.channelConfig.wechatRpa.sensitiveWords.placeholder')" />
-            <p class="mt-1 text-xs text-muted">{{ $t('saasChannel.channelConfig.wechatRpa.sensitiveWords.hint') }}</p>
-          </div>
-
           <!-- 监控对象列表（平台端维护；chat_id 从连接器心跳候选清单回填） -->
           <div>
             <div class="flex items-center justify-between mb-1">
@@ -2245,15 +2238,6 @@ function resetWrcState() {
   wrcRecentStale.value = false
 }
 
-// 敏感词表单值：config.sensitive_words（数组）↔ 逗号分隔文本双向转换；
-// 留空=使用默认词表（保存时空列表剔除键，后端回落默认）
-const wrcSensitiveWordsText = computed({
-  get: () => Array.isArray(form.value.config.sensitive_words)
-    ? (form.value.config.sensitive_words as string[]).join(', ')
-    : String(form.value.config.sensitive_words ?? ''),
-  set: (v: string) => { form.value.config.sensitive_words = v },
-})
-
 function syncWrcTargetsFromConfig() {
   const t = form.value.config.monitored_targets
   wrcTargets.value = Array.isArray(t) ? t.map((x: any) => ({
@@ -2651,11 +2635,6 @@ async function saveChannel(): Promise<boolean> {
         }
       }
       payload.config.monitored_targets = targets
-      // 敏感词：文本 → 数组规整（中英逗号/顿号/分号/空白均可作分隔）；留空剔除键=默认词表
-      const rawWords = String(form.value.config.sensitive_words ?? '')
-        .split(/[,，、;；\s]+/).map(w => w.trim()).filter(Boolean)
-      if (rawWords.length) payload.config.sensitive_words = rawWords
-      else delete payload.config.sensitive_words
       // 服务端拥有字段不随快照回传（token 哈希仅服务端维护）
       delete payload.config.connector_token_hash
       delete payload.config.connector_token

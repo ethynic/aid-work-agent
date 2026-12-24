@@ -1,8 +1,9 @@
 """wechat_rpa 绑定管理后台 API（M5，设计 §4.1/§4.2 + §5.3）。
 
 绑定详情（心跳状态/告警态/风控快照）、监控对象 chat_id 回填候选清单、出站记录、
-低置信草稿确认/丢弃、token 轮换、状态机流转。归属 /api/saas/channels 前缀下，
+token 轮换、状态机流转。归属 /api/saas/channels 前缀下，
 鉴权与租户隔离同 channel_config.py（require_admin + tenant 校验）。
+「低置信/敏感词人工草稿」功能已按产品裁决移除（2026-12-24）。
 
 连接器侧接口（inbound/outbound/heartbeat）在 src/saas/api/wechat_rpa.py，勿混。
 """
@@ -72,7 +73,6 @@ async def binding_detail(config_id: str, request: Request):
             "trigger_mode": config.get("trigger_mode") or "mention_or_business",
             "rate_profile": config.get("rate_profile") or "default",
             "monitored_targets": config.get("monitored_targets") or [],
-            "sensitive_words": list(config.get("sensitive_words") or []),
         },
         "heartbeat": {
             "online": bool(snap.get("wechat_online")),
@@ -134,93 +134,12 @@ async def outbound_records(config_id: str, request: Request, limit: int = 50):
                 "verified": bool(row["verified"]),
                 "error": row["error"],
                 "text": row["text"],
-                "draft_reason": metadata.get("draft_reason") or "",
                 "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
                 "created_at": str(row["created_at"]) if row["created_at"] else None,
                 "sent_at": str(row["sent_at"]) if row["sent_at"] else None,
                 "acked_at": str(row["acked_at"]) if row["acked_at"] else None,
             })
     return {"success": True, "items": items}
-
-
-@router.get("/{config_id}/drafts")
-async def draft_list(config_id: str, request: Request):
-    """低置信/敏感域人工草稿列表（metadata.draft 非空且仍 pending，连接器不可见）。"""
-    _load_own_bind(request, config_id)
-    from src.db.database import get_db_connection
-    with get_db_connection() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT outbound_id, target_id, chat_type, text, metadata, expire_at, created_at"
-            " FROM wechat_rpa_outbound"
-            " WHERE bind_id = %s AND status = 'pending'"
-            "   AND metadata IS NOT NULL AND metadata::jsonb->>'draft' IS NOT NULL"
-            " ORDER BY id DESC LIMIT 100", (config_id,))
-        _COLS = ("outbound_id", "target_id", "chat_type", "text", "metadata",
-                 "expire_at", "created_at")
-        items = []
-        for r in cur.fetchall():
-            # 游标可能为 dict 行（DictCursor）或 tuple 行——统一按列名取值
-            row = r if isinstance(r, dict) else dict(zip(_COLS, r))
-            metadata = row["metadata"] if isinstance(row["metadata"], dict) else {}
-            if isinstance(metadata, str):
-                import json as _json
-                try:
-                    metadata = _json.loads(metadata)
-                except ValueError:
-                    metadata = {}
-            items.append({
-                "outbound_id": row["outbound_id"],
-                "target_id": row["target_id"],
-                "chat_type": row["chat_type"],
-                "text": row["text"],
-                "draft_reason": metadata.get("draft_reason") or "",
-                "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
-                "created_at": str(row["created_at"]) if row["created_at"] else None,
-            })
-    return {"success": True, "items": items}
-
-
-@router.post("/{config_id}/drafts/{outbound_id}/confirm")
-@audit_action(BehaviorAction.UPDATE, BehaviorResourceType.CONFIG, id_arg="config_id")
-async def draft_confirm(config_id: str, outbound_id: int, request: Request):
-    """人工确认草稿发送：清除 draft 标记回到 pending，连接器下一轮轮询取走。"""
-    _load_own_bind(request, config_id)
-    from src.db.database import get_db_connection
-    with get_db_connection() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "UPDATE wechat_rpa_outbound"
-            " SET metadata = jsonb_set(metadata - 'draft' - 'draft_reason',"
-            "                         '{confirmed_by_manual}', 'true')"
-            " WHERE outbound_id = %s AND bind_id = %s AND status = 'pending'"
-            "   AND metadata::jsonb->>'draft' IS NOT NULL",
-            (outbound_id, config_id))
-        updated = cur.rowcount
-        conn.commit()
-    if not updated:
-        raise ApiError(status_code=404, error="草稿不存在或已处理", error_code="not_found")
-    return {"success": True, "updated": updated}
-
-
-@router.post("/{config_id}/drafts/{outbound_id}/discard")
-@audit_action(BehaviorAction.UPDATE, BehaviorResourceType.CONFIG, id_arg="config_id")
-async def draft_discard(config_id: str, outbound_id: int, request: Request):
-    """丢弃草稿：status=discarded（连接器轮询只取 pending，不影响其他记录）。"""
-    _load_own_bind(request, config_id)
-    from src.db.database import get_db_connection
-    with get_db_connection() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "UPDATE wechat_rpa_outbound SET status = 'discarded'"
-            " WHERE outbound_id = %s AND bind_id = %s AND status = 'pending'"
-            "   AND metadata::jsonb->>'draft' IS NOT NULL",
-            (outbound_id, config_id))
-        updated = cur.rowcount
-        conn.commit()
-    if not updated:
-        raise ApiError(status_code=404, error="草稿不存在或已处理", error_code="not_found")
-    return {"success": True, "updated": updated}
 
 
 @router.post("/{config_id}/rotate-token")

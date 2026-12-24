@@ -102,11 +102,6 @@ export default {
           all: 'Evaluate all messages',
           hint: 'Group messages are judged by this mode; non-mention messages go through LLM judgment, which consumes a small amount of credits regardless of the outcome; mentions and direct chats short-circuit without judgment and incur no judgment credits',
         },
-        sensitiveWords: {
-          label: 'Sensitive words (manual confirmation)',
-          placeholder: 'e.g. refund, complaint, invoice',
-          hint: 'If a question or reply contains a sensitive word, the reply is held as a draft in the binding detail for manual confirmation instead of being sent; separate words with commas; leave empty to use the default list (refund, complaint, invoice, contract, quotation)',
-        },
         targets: {
           label: 'Monitored targets',
           hint: 'One WeChat group can only be bound to one agent; the group ID is filled by picking from recent chats reported by the connector heartbeat; a group enters the candidate list only after a new message appears in it',
@@ -158,15 +153,6 @@ export default {
           noHeartbeat: 'No heartbeat yet',
           targetsLabel: 'Monitored targets',
           noTargets: 'No monitored targets',
-          draftsLabel: 'Low-confidence drafts (manual confirmation)',
-          noDrafts: 'No drafts to confirm',
-          confirmSend: 'Confirm send',
-          discardDraft: 'Discard',
-          discardConfirm: 'Discard this draft? It will not be sent.',
-          draftReason: {
-            sensitive: 'Sensitive-domain keyword matched',
-            low_confidence: 'Low confidence',
-          },
           outboundLabel: 'Outbound records (latest 50)',
           noOutbound: 'No outbound records',
           obSentVerified: 'Sent (verified)',

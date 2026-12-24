@@ -330,6 +330,8 @@ async def outbound_poll(bind_id: str, request: Request,
             "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
             " text, expire_at FROM wechat_rpa_outbound"
             " WHERE bind_id = %s AND status = 'pending' AND id > %s"
+            # draft 过滤保留为存量防线：人工草稿闸门已按产品裁决移除（2026-12-24），
+            # 该条件保证任何遗留/恢复出的草稿行永不被连接器取走
             "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
             " ORDER BY id LIMIT %s",
             (bind_id, cursor, limit))
