@@ -96,6 +96,8 @@ class BindRuntime:
         self.trigger_mode = config.get("trigger_mode") or "mention_or_business"
         self.poll_interval_sec = float(
             detail.get("poll_interval_sec") or self.settings.default_poll_interval_sec)
+        # 出站发送线程独立循环，轮询间隔须同步注入（否则 sender 恒用默认 60s）
+        self.sender.poll_interval_sec = self.poll_interval_sec
         if config.get("account_name") and not self.local.get("account_name"):
             self.account_name = config["account_name"]
         status = detail.get("status") or "active"
@@ -229,6 +231,7 @@ class BindRuntime:
         poll = resp.get("poll_interval_sec")
         if isinstance(poll, (int, float)) and poll > 0:
             self.poll_interval_sec = float(poll)
+            self.sender.poll_interval_sec = self.poll_interval_sec
         if resp.get("disabled"):
             self.disabled = True
         # 配置漂移（M5，设计 §4.2）：绑定进入漂移告警态期间不自动回复——
