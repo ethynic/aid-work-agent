@@ -317,15 +317,22 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
                 " ORDER BY created_at ASC LIMIT 50",
                 (session_id, start))
             for r in cur.fetchall():
-                meta = r[2]
+                # DictCursor（dict 行）/ tuple 游标双形态兼容：列名取值优先，禁位置索引
+                if isinstance(r, dict):
+                    message_id = r.get("message_id")
+                    text = r.get("content") or ""
+                    meta = r.get("metadata")
+                    created_at = r.get("created_at")
+                else:  # pragma: no cover - tuple 游标兜底
+                    message_id, text, meta, created_at = r[0], r[1], r[2], r[3]
                 if isinstance(meta, str):
                     try:
                         meta = json.loads(meta)
                     except (ValueError, TypeError):
                         meta = {}
                 rows.append({
-                    "message_id": r[0], "text": r[1] or "", "metadata": meta or {},
-                    "created_at": r[3],
+                    "message_id": message_id, "text": text,
+                    "metadata": meta or {}, "created_at": created_at,
                 })
     except Exception:
         logger.opt(exception=True).error("wechat_rpa 合并窗口消息读取失败 session=%s", session_id)

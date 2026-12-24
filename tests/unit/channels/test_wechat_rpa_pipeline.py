@@ -185,3 +185,57 @@ class TestMergeWindow:
         assert try_acquire_merge_window("b1", "s1") is True
         assert try_acquire_merge_window("b1", "s1") is False
         assert try_acquire_merge_window("b1", "s2") is True
+
+
+class TestFetchWindowMessages:
+    """合并窗口消息读取：DictCursor dict 行取列名（2026-12-24 真机 KeyError:2 事故回归）。"""
+
+    def _run(self, fetchall):
+        from contextlib import contextmanager
+
+        from src.channels.wechat_rpa import pipeline
+
+        class FakeCursor:
+            def execute(self, *a, **k):
+                pass
+
+            def fetchall(self):
+                return fetchall()
+
+        class FakeConn:
+            def cursor(self):
+                return FakeCursor()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        @contextmanager
+        def fake_conn():
+            yield FakeConn()
+
+        with patch("src.channels.wechat_rpa.pipeline.get_db_connection", fake_conn):
+            return pipeline.fetch_window_messages("s1", 0.0)
+
+    def test_dict_rows(self):
+        rows = self._run(lambda: [
+            {"message_id": "m1", "content": "你好", "metadata": '{"sender_name": "高方"}',
+             "created_at": "2026-12-24 09:00:00"},
+            {"message_id": "m2", "content": "在吗", "metadata": None,
+             "created_at": "2026-12-24 09:00:05"},
+        ])
+        assert rows[0]["message_id"] == "m1"
+        assert rows[0]["text"] == "你好"
+        assert rows[0]["metadata"].get("sender_name") == "高方"
+        assert rows[1]["metadata"] == {}
+
+    def test_tuple_rows(self):
+        rows = self._run(lambda: [("m1", "你好", '{"a": 1}', "2026-12-24 09:00:00")])
+        assert rows[0]["message_id"] == "m1"
+        assert rows[0]["metadata"] == {"a": 1}
+
+    def test_broken_meta_json(self):
+        rows = self._run(lambda: [("m1", "你好", "not-json", "2026-12-24 09:00:00")])
+        assert rows[0]["metadata"] == {}
