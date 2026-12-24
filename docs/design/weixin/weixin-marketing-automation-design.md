@@ -4,6 +4,8 @@
 
 版本：V1.2 · 2026-10-11 · 状态：✅ 已实现并真机验收（P0–P5 交付，2026-10-11 确认真机验证通过）。原实施计划与调研文档已注销。
 
+> **执行端状态（2026-12-24）**：本功能原执行端（Windows 微信 CLI 及其 Runtime 插件）已删除，当前暂无可用执行端；功能与服务端链路保留，待接入 `wechat_rpa_connector` 后恢复执行，见 `docs/plans/plan-weixin-cli-removal.md`。
+
 关联：[底座设计](../desktop-automation/desktop-cli-automation-design.md) · [灰度发布与回滚手册](../../guides/deployment/weixin-marketing-rollout.md)。
 
 ## 1. 产品定位与范围

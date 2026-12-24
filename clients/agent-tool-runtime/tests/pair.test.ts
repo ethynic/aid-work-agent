@@ -73,14 +73,14 @@ test('pair 缺少 --code：退出码 1', async () => {
 })
 
 test('重新配对保留管理员显式配置，避免身份替换顺带丢失 Provider 配置', async () => {
-  saveConfig({ server: cloud.baseUrl, device_id: 'old-device', name: 'legacy-name', bossCliEntry: 'C:\\local\\boss.js', providers: { weixin: { entry: 'C:\\local\\weixin.js', v2Send: true } } })
+  saveConfig({ server: cloud.baseUrl, device_id: 'old-device', name: 'legacy-name', bossCliEntry: 'C:\\local\\boss.js', providers: { fixture: { entry: 'C:\\local\\fixture.js' } } })
   cloud.issueCode('REPAIR01')
   assert.equal(await main(['pair', '--code', 'REPAIR01']), 0)
   const config = loadConfig()!
   assert.notEqual(config.device_id, 'old-device')
   assert.equal(config.name, 'legacy-name')
   assert.equal(config.bossCliEntry, 'C:\\local\\boss.js')
-  assert.deepEqual(config.providers, { weixin: { entry: 'C:\\local\\weixin.js', v2Send: true } })
+  assert.deepEqual(config.providers, { fixture: { entry: 'C:\\local\\fixture.js' } })
 })
 
 test('旧 config 含历史 skills 键时重新配对成功，新配置与 pending 均不再携带 skills', async () => {

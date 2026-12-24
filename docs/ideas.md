@@ -80,7 +80,7 @@
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
 | 20261209-1158 | 数据分析支持百万行数据库表 | 🔧 部分完成 | 清洗快速路径、执行框架、大表取数、缓存与关联已完成，集成验收中。 | [设计](system/design-data-analysis-large-table-design.md) | — |
-| 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | 🔧 部分完成（发送回归通过） | 两私聊实发 34/34，异常修复和发送回归通过独立验证。 | [设计](design/weixin/weixin-cli-design.md#16-输入与操作可靠性) · [开发指南](guides/development/desktop-client-operation-reliability.md) | [计划](plans/plan-weixin-cli-input-reliability.md) |
+| 20261203-weixin-input-reliability | 微信 CLI 输入与操作可靠性 | ⛔ 已停止（随微信 CLI 删除） | Windows 微信 CLI 于 2026-12-24 删除，不再继续。 | [开发指南](guides/development/desktop-client-operation-reliability.md)（设计与计划已删除，见 git 历史） | — |
 | 20261104-2038 | 企微会话每日总结工作台与专属定时配置 | 🔧 部分完成 | 手动日报已显式路由到 main，待 agent2 发布验收。 | [设计](design/wecom/wecom-conversation-operations-design.md) | [计划](plans/plan-wecom-daily-summary-workbench.md) |
 | 20261203-1130 | 企微自动聊天停住（Halt）全量自动检测与恢复 | 🔧 部分完成（待真机验收） | 运行中会话自动复检恢复，历史停止任务启动后续跑，页面提供恢复指引。 | [设计](design/wecom/wecom-proxy-halt-recovery-design.md) | [计划](plans/plan-wecom-proxy-halt-recovery.md) |
 | 20261103-1508 | 企微附件原件与持续任务后续优化 | 📋 待开发（用户暂缓） | 附件原件、预览及Runner恢复交互另行实施，不阻塞日志日报。 | [设计边界](design/wecom/wecom-conversation-operations-design.md#8-后置范围与验收原则) | [后续计划](plans/plan-wecom-conversation-followups.md) |
@@ -99,6 +99,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
+| 20261224-2200 | 微信业务功能接入 wechat_rpa_connector | 📋 待开发 | 微信 Agent（群聊跟踪、好友申请、今日总结）与微信营销自动化改由新连接器执行。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [后续接入](plans/plan-wechat-rpa-channel.md) |
 | 20261222-1847 | 企微账号掉线群推送 | 🔧 部分完成（待真机验收） | 自动聊天配置的企微账号未登录、未运行或设备离线时，推送群机器人或邮箱并发站内信 | [设计](design/wecom/wecom-conversation-operations-design.md)（§9.3） | [计划](plans/plan-wecom-proxy-event-driven.md#p77-企微账号掉线群推送2026-12-22) |
 | 20261224-1900 | wechat_rpa 断联通知附登录二维码 | 🔧 部分完成（开发完成待部署验证） | 掉线期连接器心跳抓屏解码登录二维码上报（wrc_qr 180s），account_offline 通知附 1h 票据扫码直链；登录账号与接管账号不符（config_drift）按断联触达新增 wechat_rpa.config_drift 事件；绑定详情页掉线时内嵌二维码。遗留：真实登录窗解码需账号所有者配合登出后实测。 | [设计](weixin/wechat-rpa-channel-design.md)（§5.3） | — |
 | 20261216-1130 | wechat_rpa 微信渠道（个人微信 RPA） | 🔧 部分完成（M0~M5 真机验收 11 用例全过 2026-12-24：@前缀/轮询/弹窗/DictCursor/时区五修复；M6 长跑待开发） | 连接器+渠道适配器接入个人微信：群/单聊监控、触发判定、知识库回答、计费审计与风控限频、运维告警与绑定管理后台；Phase 1 仅触发式回复，主动消息分档灰度。 | [设计](weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-wechat-rpa-channel.md)；[真机验收用例](plans/plan-wechat-rpa-realdevice-acceptance.md) |

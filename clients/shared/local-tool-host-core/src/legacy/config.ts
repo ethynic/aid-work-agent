@@ -33,10 +33,8 @@ export interface RuntimeConfig {
   name?: string
   /** boss CLI 入口绝对路径（本地管理员配置，禁止云端下发；折算为 providers['boss-recruiting'].entry 的高优先级来源） */
   bossCliEntry?: string
-  /** 各 Provider 入口（key → entry 绝对路径，本地管理员配置，禁止云端下发；无 entry 的 Provider 视为未安装）。
-   * v2Send（可选，显式协商）：仅隔离测试/真实 v2 Provider 具备 weixin_message_send_v2
-   * 时开启——开启后受信 manifest 升级 v2 变体并上报 v2 发送能力（#6 能力真实性） */
-  providers?: Record<string, { entry: string; v2Send?: boolean }>
+  /** 各 Provider 入口（key → entry 绝对路径，本地管理员配置，禁止云端下发；无 entry 的 Provider 视为未安装） */
+  providers?: Record<string, { entry: string }>
   /** 端侧会话任务引擎开关（C2；默认关闭，显式开启后与 pollLoop 并存运行） */
   sessionTasks?: boolean
 }
@@ -121,7 +119,7 @@ export function machineFingerprint(): string {
 /**
  * 设备能力上报。显式传 config（cli/测试）；缺省读当前 config.json。
  *
- * - providers：已配置入口的可用 provider key 数组（无 entry 的 manifest 不进数组，如默认未安装的 weixin）
+ * - providers：已配置入口的可用 provider key 数组（无 entry 的 manifest 不进数组）
  * - protocol_version：Runtime 侧统一操作协议版本（v2 支持按 invocation 级 provider 路由）
  * - provider_manifests：各可用 provider 的 manifest 摘要（provider_id/manifest_digest/protocol_version）
  * - provider_id：第一个可用 provider 的 id（云端 catalog 兼容字段；boss-only 环境与历史一致）
@@ -155,12 +153,12 @@ export function deviceCapabilities(config?: RuntimeConfig | null, wecomBusinessR
       if (b === 'boss-recruiting') return 1
       return a < b ? -1 : a > b ? 1 : 0
     })
-  // 实际生效 manifest：商店派生 > v2Send 显式协商覆盖 > TRUSTED 回退
+  // 实际生效 manifest：商店派生 > 显式协商覆盖 > TRUSTED 回退
   const currentManifestFor = (key: string) => storeManifests[key] ?? effectiveManifestFor(key) ?? TRUSTED_MANIFESTS[key]!
   const manifests: Record<string, { provider_id: string; manifest_digest: string; protocol_version: number }> = {}
   for (const key of available) {
-    // D5：上报/摘要统一读**实际生效** manifest（含 v2Send 显式协商变体）——
-    // 运行时校验、能力上报与摘要计算三者同源，显式开启 v2 后不再上报旧 v1 摘要
+    // D5：上报/摘要统一读**实际生效** manifest（含显式协商变体）——
+    // 运行时校验、能力上报与摘要计算三者同源
     const current = currentManifestFor(key)
     const manifest = key === 'wecom'
       ? { ...current, tools: current.tools.filter(name =>
@@ -175,18 +173,9 @@ export function deviceCapabilities(config?: RuntimeConfig | null, wecomBusinessR
     }
   }
   const first = available[0]
-  // 微信 UIA 会话观察只供本机调用，设备不再发布云端会话任务能力。
   const capabilities: string[] = ['local_v2']
-  if (available.includes('weixin')) {
-    // #6/D5 能力真实性：v2 发送能力与实际生效 manifest 的工具集合同源判定——
-    // 显式协商（v2Send）使 manifest 升级 v2 变体后才上报；旧 Provider 不得宣称
-    const effectiveWeixin = currentManifestFor('weixin')
-    if (effectiveWeixin.tools.includes('weixin_message_send_v2')) {
-      capabilities.push('weixin_message_send_v2')
-    }
-  }
-  // wecom 工具能力（M11b Phase 1）：粒度对齐 weixin（能力串 = MCP 工具名，云端按
-  // 工具名做发布/分配门禁）——与实际生效 manifest 同源（真实能力上报，未接入的
+  // wecom 工具能力（M11b Phase 1）：能力串 = MCP 工具名，云端按
+  // 工具名做发布/分配门禁——与实际生效 manifest 同源（真实能力上报，未接入的
   // search/select/watch_poll/add_customer 不出现）；Provider 未安装（无 entry）不上报
   if (available.includes('wecom')) {
     const effectiveWecom = currentManifestFor('wecom')

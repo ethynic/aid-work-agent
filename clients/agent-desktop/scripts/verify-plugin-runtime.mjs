@@ -5,12 +5,12 @@ import { pathToFileURL } from 'node:url'
 
 const providerIds = {
   boss: 'ai.aidwork.boss-recruiting', wecom: 'ai.aidwork.wecom',
-  weixin: 'ai.aidwork.weixin', browser: 'ai.aidwork.browser',
+  browser: 'ai.aidwork.browser',
 }
 
 // Read only the target's public resources. Do not import a plugin or modify its trust store.
 export async function verifyPluginRuntime(resources, packagePath, provider = 'wecom') {
-  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss, wecom, weixin or browser as the target provider')
+  if (!Object.hasOwn(providerIds, provider)) throw new Error('Expected boss, wecom or browser as the target provider')
   const runtime = existsSync(join(resources, 'runtime/trust-roots.json')) ? join(resources, 'runtime') : resolve(resources)
   const core = join(runtime, 'host/node_modules/@aid/local-tool-host-core')
   const version = JSON.parse(readFileSync(join(core, 'package.json'), 'utf8')).version

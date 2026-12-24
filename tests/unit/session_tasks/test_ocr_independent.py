@@ -1,6 +1,4 @@
 import json
-import subprocess
-from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
 import pytest
@@ -38,12 +36,40 @@ def test_verified_fuzzy_echo_unique_capacity(monkeypatch,sent,observed,manual):
     monkeypatch.setattr(decisions,'load_text',lambda conn,tenant,task,key,**kw:payloads[key])
     assert decisions.check_manual_intervention(conn,'tenant','task',[{'text':observed[-1]}], scenario_key='weixin.conversation.v1') is manual
 
-def test_python_ts_shared_boundaries():
-    pairs=[['这是用于测试数字不能错误合并的长消息𐄇','这是用于测试数字不能错误合并的长消息𐄈'],['这是一条用于测试英文否定词边界识别方式的很长消息请not发送','这是一条用于测试英文否定词边界识别方式的很长消息请发送'],['你好\ufeff世界','你好世界'],['“你好，世界！”','你好 世界'],['ＡＢＣ','abc'],['abcdefghij','abcdefghiX'],['好','不好'],['金额−100元','金额-100元'],['金额-100元','金额100元'],['今天会议时间为12:30请确认','今天会议时间为13:30请确认'],['今天会议已经确认请等待😀','今天会议已经确认请等待😢'],['a'*19999+'b','a'*19999+'c']]
-    root=Path(__file__).resolve().parents[3]
-    script="import {ocrTextMatches} from './clients/weixin-cli/dist/src/platform/ocrTextMatch.js';let s='';for await(const c of process.stdin)s+=c;console.log(JSON.stringify(JSON.parse(s).map(([a,b])=>ocrTextMatches(a,b))));"
-    result=subprocess.run(['node','--input-type=module','-e',script],input=json.dumps(pairs),text=True,capture_output=True,cwd=root,check=True)
-    assert json.loads(result.stdout)==[ocr_text_matches(a,b) for a,b in pairs]
+def test_boundary_pairs():
+    """OCR 边界回归（纯 Python）。
+
+    TS 参照实现（weixin-cli 的 ocrTextMatch.js）已于 2026-12-24 随微信 CLI 删除，
+    不再做双实现对照；下列边界样例沿用原对照用例的输入，期望值取自当前
+    Python 实现 src/session_tasks/ocr_matching.py（本次删除未改动该实现）。"""
+    cases=[
+        # 数字字形不同（𐄇/𐄈）不合并
+        ('这是用于测试数字不能错误合并的长消息𐄇','这是用于测试数字不能错误合并的长消息𐄈',False),
+        # 英文否定词 not 需词边界
+        ('这是一条用于测试英文否定词边界识别方式的很长消息请not发送','这是一条用于测试英文否定词边界识别方式的很长消息请发送',False),
+        # 零宽 BOM 忽略
+        ('你好\ufeff世界','你好世界',True),
+        # 全角标点/空格差异可容忍
+        ('“你好，世界！”','你好 世界',True),
+        # 全角字母归一
+        ('ＡＢＣ','abc',True),
+        # 末尾单字符差异（≥10 长度，≤1/10 编辑距离）
+        ('abcdefghij','abcdefghiX',True),
+        # 单字符短串差异
+        ('好','不好',False),
+        # Unicode 数学减号归一
+        ('金额−100元','金额-100元',True),
+        # 缺失负号是实质差异
+        ('金额-100元','金额100元',False),
+        # 时间数字变化是实质差异
+        ('今天会议时间为12:30请确认','今天会议时间为13:30请确认',False),
+        # emoji 变化是实质差异
+        ('今天会议已经确认请等待😀','今天会议已经确认请等待😢',False),
+        # 超长串末尾差异
+        ('a'*19999+'b','a'*19999+'c',True),
+    ]
+    for a,b,expected in cases:
+        assert ocr_text_matches(a,b) is expected,(a[:40],b[:40])
 
 
 def test_myers_matches_reference_edit_distance():
@@ -64,13 +90,9 @@ def test_myers_matches_reference_edit_distance():
         expected=(a==b) or (min(len(a),len(b))>=10 and previous[-1]<=max(len(a),len(b))//10)
         assert ocr_text_matches(a,b) is expected,(a,b,previous[-1])
 
-def test_twenty_thousand_periodic_changes_are_bounded_and_match_ts():
+def test_twenty_thousand_periodic_changes_are_bounded():
     import time
     a='甲'*20000;b=('甲'*9+'乙')*2000
     started=time.perf_counter()
     assert ocr_text_matches(a,b)
     assert time.perf_counter()-started<3
-    root=Path(__file__).resolve().parents[3]
-    script="import {ocrTextMatches} from './clients/weixin-cli/dist/src/platform/ocrTextMatch.js';console.log(ocrTextMatches('甲'.repeat(20000),'甲'.repeat(9).concat('乙').repeat(2000)));"
-    result=subprocess.run(['node','--input-type=module','-e',script],cwd=root,capture_output=True,text=True,check=True,timeout=10)
-    assert result.stdout.strip()=='true'

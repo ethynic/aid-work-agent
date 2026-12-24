@@ -68,7 +68,7 @@ function Valid-DeviceConfig([object]$Value) {
         if (-not (Record $Value.providers)) { return $false }
         foreach ($property in $Value.providers.PSObject.Properties) {
             $p=$property.Value
-            if (-not (Only $p @('entry','v2Send')) -or -not (Has $p 'entry') -or $p.entry -isnot [string] -or ((Has $p 'v2Send') -and $p.v2Send -isnot [bool])) { return $false }
+            if (-not (Only $p @('entry')) -or -not (Has $p 'entry') -or $p.entry -isnot [string]) { return $false }
         }
     }
     if (Has $Value 'skills') { if (-not (Only $Value.skills @('dir','python'))) { return $false }; foreach ($p in $Value.skills.PSObject.Properties) { if ($p.Value -isnot [string]) { return $false } } }

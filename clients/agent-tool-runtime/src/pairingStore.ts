@@ -34,10 +34,9 @@ function validConfig(value: unknown): value is RuntimeConfig {
   if (['name', 'bossCliEntry'].some(key => value[key] !== undefined && typeof value[key] !== 'string')
     || (value.sessionTasks !== undefined && typeof value.sessionTasks !== 'boolean')) return false
   if (value.providers !== undefined && (!isRecord(value.providers) || Object.values(value.providers).some(provider =>
-    !isRecord(provider) || !exactKeys(provider, ['entry', 'v2Send']) || typeof provider.entry !== 'string'
-    || (provider.v2Send !== undefined && typeof provider.v2Send !== 'boolean')))) return false
+    !isRecord(provider) || !exactKeys(provider, ['entry']) || typeof provider.entry !== 'string'))) return false
   // 历史 pending 事务兼容：skills 配置已从产品移除，仅按既有原子结构读取存量事务，
-  // 落盘前由 recoverPairing 剥离；子结构非法仍拒绝。
+  // 字段本身被运行时忽略；子结构非法仍拒绝。
   if (value.skills !== undefined && (!isRecord(value.skills) || !exactKeys(value.skills, ['dir', 'python'])
     || Object.values(value.skills).some(item => typeof item !== 'string'))) return false
   return true

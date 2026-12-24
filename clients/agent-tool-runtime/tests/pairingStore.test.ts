@@ -19,8 +19,9 @@ afterEach(() => {
 })
 
 test('interrupted pairing rolls both files forward together, retaining locally configured providers', async () => {
+  // pending 事务整体通过校验后原样落盘，本地配置的 provider 随配置保留。
   const cipher = Buffer.from('test encrypted bytes').toString('base64')
-  const config = { server: 'https://new.example', device_id: 'new-device', providers: { weixin: { entry: 'C:\\installed\\weixin.js', v2Send: true } } }
+  const config = { server: 'https://new.example', device_id: 'new-device', providers: { wecom: { entry: 'C:\\installed\\wecom.js' } } }
   atomicWrite(join(home, 'pairing.pending.json'), JSON.stringify({ config, encrypted_token: cipher }))
   // A crash occurred after committing the credential and before committing config.
   writeFileSync(join(home, 'credentials.bin'), cipher)

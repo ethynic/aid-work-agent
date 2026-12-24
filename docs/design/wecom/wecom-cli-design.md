@@ -98,7 +98,7 @@ W24 CR 回炉：搜索动作在任何 Ctrl+A/Delete 前，先 Ctrl+F，再用企
 >
 > 上位规范：[第一方 CLI / MCP Provider 架构与开发规范](../../system/first-party-cli-mcp-provider-standard.md)
 >
-> 姊妹实现：[weixin-cli 设计](../weixin/weixin-cli-design.md)（操作模式与契约来源）
+> 姊妹实现：weixin-cli 设计（已删除：微信 CLI 于 2026-12-24 下线，操作模式与契约来源的历史出处）
 >
 > 本文档是 wecom-cli 的唯一现行架构设计文档，整合自已删除的真机探测与方案设计
 > （2026-08-29）及 README 里程碑记录（过程明细见 git 历史；工程内

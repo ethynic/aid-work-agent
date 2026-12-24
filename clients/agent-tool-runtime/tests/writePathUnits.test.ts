@@ -149,7 +149,7 @@ test('journal：追加 JSONL（含 permit_id/payload_hash/operation/may_have_sta
       request_id: 'req-1',
       permit_id: 'permit-1',
       payload_hash: 'h'.repeat(64),
-      operation: 'weixin.message.send',
+      operation: 'fixture.message.send',
       phase: 'may_have_started' as const,
     }
     appendJournalEntry(root, entry)
@@ -162,7 +162,7 @@ test('journal：追加 JSONL（含 permit_id/payload_hash/operation/may_have_sta
     assert.equal(parsed.invocation_id, 'inv-1')
     assert.equal(parsed.permit_id, 'permit-1')
     assert.equal(parsed.payload_hash, 'h'.repeat(64))
-    assert.equal(parsed.operation, 'weixin.message.send')
+    assert.equal(parsed.operation, 'fixture.message.send')
     assert.equal(parsed.phase, 'may_have_started')
     // 敏感项不落盘：journal 结构里没有 permit_token/claim_token 字段
     assert.ok(!('permit_token' in parsed) && !('claim_token' in parsed))
@@ -389,36 +389,6 @@ test('resultOutbox：loadAll 忽略解析失败的残留文件（不抛错、不
     const all = outbox.loadAll()
     assert.equal(all.length, 1)
     assert.equal(all[0]!.invocation_id, 'inv-ok')
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-test('resultOutbox：旧微信历史、未读预览和会话观察正文不会在启动时补传', async () => {
-  const root = tmpRoot('weixin-private-replay')
-  try {
-    const outbox = new ResultOutbox(resultOutboxDir(root))
-    const v1 = { success: true, claim_token: 'legacy', effect: 'none' }
-    outbox.saveLegacy('history', { ...v1, message: '已读取与「chat」的聊天记录 1 条', data: {
-      target: 'chat', total: 1, messages: [{ sender: 'peer', text: 'private' }],
-    } })
-    outbox.saveLegacy('unread', { ...v1, message: '未读会话 1 个', data: {
-      unread: [{ name: 'chat', preview: 'private', unread_count: 1 }],
-    } })
-    outbox.save('observe', { ...v2Payload(), data: {
-      observation_id: 'observed', conversation_binding_id: 'chat', ordered_messages: [{ text: 'private' }],
-    } })
-    outbox.saveLegacy('other', { ...v1, data: { unread: [{ session_name: 'other channel', last_message: 'valid' }] } })
-    const uploads: string[] = []
-    const api = Object.assign(stubApi(async (id) => { uploads.push(id); return { state: 'succeeded', effect: 'none' } }), {
-      result: async (id: string) => { uploads.push(id); return { state: 'succeeded', effect: 'none' } },
-    })
-    const counts = await replayPendingOutbox(api, outbox, { maxAttempts: 1 })
-    assert.deepEqual(uploads, ['other'])
-    assert.deepEqual(counts, { acked: 1, rejected: 3, kept: 0, skippedGaveUp: 0 })
-    for (const id of ['history', 'unread', 'observe']) {
-      assert.equal(outbox.load(id)?.gave_up_reason, 'WEIXIN_READ_LOCAL_ONLY')
-    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

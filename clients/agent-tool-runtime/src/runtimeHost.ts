@@ -47,7 +47,7 @@ import { ProcessSupervision } from './processSupervision.js'
 import { resumeConnectionRecovery, recoverManagementRepairExecution } from './connectionRecoveryStore.js'
 import { connectionFailure } from './connectionDiagnosis.js'
 import { recordFreshConnectionEpoch } from './connectionRecoveryResources.js'
-import { getProviderManifest, assembleStoreManifests, setManifestOverride, weixinV2Manifest } from './providers.js'
+import { getProviderManifest, assembleStoreManifests } from './providers.js'
 
 function providerEnvironment(): Record<string, string> {
   const env: Record<string, string> = {}
@@ -395,20 +395,10 @@ export class LegacyExecution implements HostAdapter {
         try { await this.pluginStore?.verifyForExecution(key, entry, atLaunch) }
         catch { throw new ProviderCheckError() }
       },
-      providerEnv: { wecom: { ...wecomLegacyEnv, ...pairedEnv }, 'boss-recruiting': pairedEnv,
-        ...(storeManifests.weixin ? { weixin: {
-          AID_WEIXIN_SERVER_URL: server,
-          ...(storeManifests.weixin.tools.includes('weixin_friend_add') ? pairedEnv : {}),
-        } } : {}) } })
+      providerEnv: { wecom: { ...wecomLegacyEnv, ...pairedEnv }, 'boss-recruiting': pairedEnv } })
     this.providers = providers
     this.runFailure = null
     this.stopping = false
-    // 签名商店声明同时约束运行与能力上报。旧 v2Send 标志只用于仍在运行的遗留直配。
-    setManifestOverride('weixin', null)
-    if (!storeManifests.weixin && entries.weixin && config.providers?.['weixin']?.v2Send === true) {
-      setManifestOverride('weixin', weixinV2Manifest())
-      logInfo('[runtime] weixin 遗留直配显式配置 v2Send=true，采用兼容 manifest')
-    }
     if (store.hasDeclarations) logInfo(`[runtime] 商店声明插件: ${Object.keys(storeManifests).join(', ')}`)
     logInfo(`[runtime] providers: ${Object.keys(entries).join(', ')}`)
     // v2 写路径数据目录（journal/ + result-outbox/，跟随 runtime home；启动重投共用同一 outbox 实例）

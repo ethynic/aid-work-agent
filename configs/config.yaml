@@ -91,8 +91,8 @@ llm:
     base_url: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
     max_concurrent_per_key: 2
     queue_timeout: 30
-  # Moonshot（Kimi）：仅供客户端代理端点按 model 白名单显式路由（weixin-cli kimi-k3 视觉定位，
-  # 见 docs/design/weixin/weixin-cli-billing.md），不参与主链路 provider/failover 默认值
+  # Moonshot（Kimi）：LLM 网关通用 provider（failover 候选链、公众号视觉候选顺序使用），
+  # 不参与主链路 provider 默认值
   moonshot:
     api_keys: ${MOONSHOT_API_KEYS:-}
     model: ${MOONSHOT_MODEL_CODE:-kimi-k3}
@@ -457,8 +457,8 @@ client_usage_report:
   enabled: false
   default_credit_price: 0.0  # 未列出命令的单次价格（价格设 0 = 免费）
   # command_credit_prices:
-  #   "my-client:weixin_add_friend": 1.0   # 带 client_name 前缀：同命令按客户端差异化定价
-  #   weixin_send_message: 0.5             # 纯命令名：所有客户端通用
+  #   "my-client:client_sync_records": 1.0   # 带 client_name 前缀：同命令按客户端差异化定价
+  #   client_sync_records: 0.5               # 纯命令名：所有客户端通用
 
 # Desktop Agent D1：默认关闭；启用时必须通过环境变量提供至少 32 字节的签名密钥。
 desktop_agent:

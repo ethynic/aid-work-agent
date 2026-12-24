@@ -20,7 +20,7 @@ export function fakeProviderEntry(): string {
   return path.join(here, 'fakeProvider.js')
 }
 
-/** 双消费方 v2 契约假 Provider 入口（P1-D：weixin_message_send_v2 / boss_send_to_v2） */
+/** 双消费方 v2 契约假 Provider 入口（P1-D：fixture_message_send_v2 / boss_send_to_v2） */
 export function fakeV2ProviderEntry(): string {
   return path.join(here, 'fakeV2Provider.js')
 }
@@ -29,6 +29,15 @@ export function wecomTestManifests(toolFlags: Record<string, boolean>): Record<s
   const tools = Object.entries(toolFlags).map(([name, readOnlyHint]) => ({ name, annotations: { readOnlyHint } }))
   return { wecom: deriveProviderManifest({
     provider_id: 'ai.aidwork.wecom', tools,
+    tool_declaration: { version: 1, tools: tools.map(({ name }) => ({ name })) },
+  } as unknown as Parameters<typeof deriveProviderManifest>[0]) }
+}
+
+/** 中性夹具 provider 的 v1 manifest（路由/门禁等通用测试用，与 TRUSTED 注册表无关） */
+export function fixtureTestManifests(toolFlags: Record<string, boolean>): Record<string, ProviderManifest> {
+  const tools = Object.entries(toolFlags).map(([name, readOnlyHint]) => ({ name, annotations: { readOnlyHint } }))
+  return { fixture: deriveProviderManifest({
+    provider_id: 'ai.aidwork.fixture', tools,
     tool_declaration: { version: 1, tools: tools.map(({ name }) => ({ name })) },
   } as unknown as Parameters<typeof deriveProviderManifest>[0]) }
 }
@@ -44,7 +53,7 @@ export interface TestStackOptions {
   desktopCheck?: () => Promise<boolean>
   onHeartbeatAttempt?: (ts: number) => void
   onEvent?: (msg: string) => void
-  /** 额外 Provider 入口（如 weixin → fakeProvider；默认仅 boss-recruiting） */
+  /** 额外 Provider 入口（如 fixture/wecom → fakeProvider；默认仅 boss-recruiting） */
   providerEntries?: Record<string, string>
   /** 桌面锁 resource_key（默认该 stack device_id 派生，天然每栈唯一） */
   desktopResourceKey?: string

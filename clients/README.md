@@ -2,7 +2,7 @@
 
 ## 构建入口
 
-- Runtime 安装器和 BOSS、企微、微信、浏览器离线插件各自出包，见[统一打包手册](../docs/guides/deployment/runtime-boss-release-guide.md)。安装使用对应交付 ZIP 中的“先读我.md”。
+- Runtime 安装器和 BOSS、企微、浏览器离线插件各自出包，见[统一打包手册](../docs/guides/deployment/runtime-boss-release-guide.md)。安装使用对应交付 ZIP 中的“先读我.md”。
 - agent2 验收通道见[单组件打包与发布教程](../docs/guides/deployment/agent2-runtime-release-walkthrough.md)。
 - 完整桌面对话客户端见[桌面客户端构建手册](../docs/guides/clients/desktop-agent-client-build-manual.md)。
 - 插件容器格式和构建资产见[插件打包说明](runtime-plugin-packaging/README.md)。
@@ -35,7 +35,7 @@
 ```json
 {
   "client_ref_id": "uuid-v4（幂等键，8-100 字符，网络重试复用同一个）",
-  "command": "weixin_add_friend",
+  "command": "client_sync_records",
   "kind": "action",
   "quantity": 1,
   "arguments_summary": {"target": "张三"},

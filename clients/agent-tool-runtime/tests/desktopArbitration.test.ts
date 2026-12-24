@@ -8,29 +8,41 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { desktopLockName, deriveResourceKey } from '../src/desktopLock.js'
-import { startTestStack, fakeProviderEntry } from './helpers/runtimeStack.js'
+import { startTestStack, fakeProviderEntry, wecomTestManifests } from './helpers/runtimeStack.js'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** 外部进程占住指定锁名（不经被测代码，保证真实进程互斥不被 mock） */
+/** 外部进程占住指定锁名（不经被测代码，保证真实进程互斥不被 mock）。
+ * 前一个用例刚释放同一根机器作用域管道时，Windows 的管道句柄仍在异步回收，
+ * 首个 listen 可能撞上 EADDRINUSE：子进程对该错误短隔重试，直到自己的总期限
+ * （8s）或成功；其余错误仍写 stderr 并非零退出。父进程收集 stderr（不再丢弃），
+ * 等待 HELD 的期限不短于子进程重试总期限，断言失败时带上 stderr 便于排查。 */
 async function holdLockExternally(name: string, holdMs: number): Promise<{ exited: Promise<void> }> {
   const holder = spawn(process.execPath, ['--input-type=module', '-e', `
     import net from 'node:net'
     const server = net.createServer((s) => s.destroy())
-    server.listen(${JSON.stringify(name)}, () => {
+    const retryDeadline = Date.now() + 8_000
+    const listen = () => server.listen(${JSON.stringify(name)}, () => {
       process.stdout.write('HELD\\n')
       setTimeout(() => process.exit(0), ${holdMs})
     })
-    server.on('error', (err) => { process.stderr.write(String(err)); process.exit(1) })
-  `], { stdio: ['ignore', 'pipe', 'ignore'] })
+    server.on('error', (err) => {
+      if (err.code === 'EADDRINUSE' && Date.now() < retryDeadline) { setTimeout(listen, 50); return }
+      process.stderr.write(String(err)); process.exit(1)
+    })
+    listen()
+  `], { stdio: ['ignore', 'pipe', 'pipe'] })
   const exited = new Promise<void>((resolve) => holder.on('exit', () => resolve()))
   let out = ''
+  let errText = ''
   holder.stdout.on('data', (c: Buffer) => { out += c.toString() })
-  const deadline = Date.now() + 5_000
+  holder.stderr.on('data', (c: Buffer) => { errText += c.toString() })
+  // 等待期限不短于子进程的 EADDRINUSE 重试总期限（8s）
+  const deadline = Date.now() + 10_000
   while (!out.includes('HELD') && Date.now() < deadline) await sleep(20)
-  assert.ok(out.includes('HELD'), '外部持锁进程应已监听管道')
+  assert.ok(out.includes('HELD'), `外部持锁进程应已监听管道（stderr=${errText.trim() || '<空>'}）`)
   return { exited }
 }
 
@@ -69,7 +81,7 @@ test('仲裁超时：外部进程占锁 → DESKTOP_RESOURCE_BUSY（effect none�
 test('仲裁互斥：两个 stack 同 resource_key 串行执行（一个持锁时另一个排队等待获得）', async () => {
   const resourceKey = deriveResourceKey(randomUUID())
   const stackA = await startTestStack({ desktopResourceKey: resourceKey })
-  const stackB = await startTestStack({ desktopResourceKey: resourceKey, providerEntries: { weixin: fakeProviderEntry() } })
+  const stackB = await startTestStack({ desktopResourceKey: resourceKey, providerEntries: { wecom: fakeProviderEntry() }, manifests: wecomTestManifests({ wecom_probe: true }) })
   try {
     // A 先注入长任务（boss 链路）
     const idA = stackA.cloud.enqueueInvocation('boss_greet', { durationMs: 1_200, stepMs: 100 }, { provider: 'boss-recruiting' })
@@ -81,9 +93,9 @@ test('仲裁互斥：两个 stack 同 resource_key 串行执行（一个持锁�
       15_000,
       'A 业务进度（已持锁）',
     )
-    // 此时 B（weixin 实例路由）注入短任务：必须排队等 A 释放锁后才能执行
+    // 此时 B（wecom 实例路由）注入短任务：必须排队等 A 释放锁后才能执行
     const tEnqueueB = Date.now()
-    const idB = stackB.cloud.enqueueInvocation('weixin_probe', { durationMs: 100 }, { provider: 'weixin' })
+    const idB = stackB.cloud.enqueueInvocation('wecom_probe', { durationMs: 100 }, { provider: 'wecom' })
     await stackB.cloud.waitFor(() => stackB.cloud.getInvocation(idB)?.state === 'succeeded', 20_000, 'B succeeded')
     await stackA.cloud.waitFor(() => stackA.cloud.getInvocation(idA)?.state === 'succeeded', 20_000, 'A succeeded')
     // 排队证据：B 自身工作仅 100ms，总耗时却须覆盖 A 的剩余持锁时间（≥ 数百 ms）
@@ -98,7 +110,7 @@ test('R24 机器作用域锁：同机两个不同 device_id 的栈共享同一�
   // 机器作用域 key：deriveResourceKey() 不再接收 device_id——同机同 Windows 用户+会话恒同锁
   const resourceKey = deriveResourceKey()
   const stackA = await startTestStack({ desktopResourceKey: resourceKey })
-  const stackB = await startTestStack({ desktopResourceKey: resourceKey, providerEntries: { weixin: fakeProviderEntry() } })
+  const stackB = await startTestStack({ desktopResourceKey: resourceKey, providerEntries: { wecom: fakeProviderEntry() }, manifests: wecomTestManifests({ wecom_probe: true }) })
   try {
     assert.notEqual(stackA.deviceId, stackB.deviceId, '前提：两栈是不同 device_id（云端配对各异）')
     const idA = stackA.cloud.enqueueInvocation('boss_greet', { durationMs: 1_200, stepMs: 100 }, { provider: 'boss-recruiting' })
@@ -110,7 +122,7 @@ test('R24 机器作用域锁：同机两个不同 device_id 的栈共享同一�
       'A 业务进度（已持锁）',
     )
     const tEnqueueB = Date.now()
-    const idB = stackB.cloud.enqueueInvocation('weixin_probe', { durationMs: 100 }, { provider: 'weixin' })
+    const idB = stackB.cloud.enqueueInvocation('wecom_probe', { durationMs: 100 }, { provider: 'wecom' })
     await stackB.cloud.waitFor(() => stackB.cloud.getInvocation(idB)?.state === 'succeeded', 20_000, 'B succeeded')
     await stackA.cloud.waitFor(() => stackA.cloud.getInvocation(idA)?.state === 'succeeded', 20_000, 'A succeeded')
     const bTotal = Date.now() - tEnqueueB

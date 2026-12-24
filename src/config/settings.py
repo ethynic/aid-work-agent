@@ -163,8 +163,8 @@ class LLMConfig(BaseModel):
     deepseek: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     # DeepSeek 协议经七牛云兼容端点（与官方 deepseek 槽独立，供 failover 链使用）
     deepseek_qn: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
-    # Moonshot（Kimi）：首期仅供客户端代理端点按 model 白名单显式路由（如 kimi-k3 视觉定位），
-    # 不参与 LLM_PROVIDER 主链路默认值，见 docs/design/weixin/weixin-cli-billing.md
+    # Moonshot（Kimi）：LLM 网关通用 provider（failover 候选链、公众号视觉候选顺序使用），
+    # 不参与 LLM_PROVIDER 主链路默认值
     moonshot: LLMProviderConfig = Field(default_factory=LLMProviderConfig)
     failover: FailoverConfig = Field(default_factory=FailoverConfig)
     # 轻量小模型（低成本简单任务：报告/复盘/评分/空态摘要），独立于主链路 model。
@@ -1157,7 +1157,7 @@ def create_settings(config_path: Optional[Path] = None) -> Settings:
     if os.getenv("ZHIPU_BASE_URL"):
         zhipu_cfg["base_url"] = os.getenv("ZHIPU_BASE_URL")
 
-    # Moonshot（Kimi）：客户端代理端点 model 白名单路由用（weixin-cli 视觉定位）
+    # Moonshot（Kimi）：LLM 网关通用 provider（公众号视觉候选顺序等使用）
     moonshot_cfg = yaml_config.setdefault("llm", {}).setdefault("moonshot", {})
     if os.getenv("MOONSHOT_API_KEYS"):
         moonshot_cfg["api_keys"] = os.getenv("MOONSHOT_API_KEYS")

@@ -73,24 +73,6 @@ const BOSS_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'boss_resume_next',
 ])
 
-// 遗留直配微信 Provider 的兼容清单；商店插件始终以自己的签名声明为准。
-// 已交付的直配插件可继续使用 v1 发送。v2Send=true 只为遗留直配保留兼容变体。
-const WEIXIN_TOOLS = [
-  'weixin_probe',
-  'weixin_name_resolve',
-  'weixin_chat_search',
-  'weixin_message_send',
-] as const
-
-// 已安装旧签名包可能仍声明这些工具。云端执行不能调用返回微信正文的本机工具。
-const LOCAL_ONLY_WEIXIN_TOOLS = new Set(['weixin_history_read', 'weixin_unread_list', 'weixin_session_observe'])
-
-const WEIXIN_WRITE_TOOLS: ReadonlySet<string> = new Set(['weixin_message_send'])
-
-/** v2 会话变体（显式协商时启用）：追加 v2 发送，协议 2 + 共享锁 */
-const WEIXIN_V2_TOOLS = [...WEIXIN_TOOLS, 'weixin_message_send_v2'] as const
-const WEIXIN_V2_WRITE_TOOLS: ReadonlySet<string> = new Set(['weixin_message_send', 'weixin_message_send_v2'])
-
 export const TRUSTED_MANIFESTS: Readonly<Record<string, ProviderManifest>> = {
   'runtime-recovery': { provider_key: 'runtime-recovery', provider_id: 'ai.aidwork.runtime-recovery',
     tools: ['runtime_recovery_observe'], execution_target: 'local_required', protocol_version: 1,
@@ -104,32 +86,13 @@ export const TRUSTED_MANIFESTS: Readonly<Record<string, ProviderManifest>> = {
     shared_lock_capable: false,
     write_tools: BOSS_WRITE_TOOLS,
   },
-  weixin: {
-    provider_key: 'weixin',
-    provider_id: 'ai.aidwork.weixin',
-    tools: WEIXIN_TOOLS,
-    execution_target: 'local_required',
-    protocol_version: 1,
-    shared_lock_capable: false,
-    write_tools: WEIXIN_WRITE_TOOLS,
-  },
-
-}
-
-const _manifestOverrides: Partial<Record<string, ProviderManifest>> = {}
-
-/** 显式协商的 manifest 变体（#6）：cli 启动时按 config.providers.<key>.v2Send
- * 注入——运行期全部能力判断（v2 门禁/写集合/白名单）与上报同源生效 */
-export function setManifestOverride(key: string, manifest: ProviderManifest | null): void {
-  if (manifest === null) delete _manifestOverrides[key]
-  else _manifestOverrides[key] = manifest
 }
 
 export function getProviderManifest(key: string): ProviderManifest | undefined {
-  return _manifestOverrides[key] ?? TRUSTED_MANIFESTS[key]
+  return TRUSTED_MANIFESTS[key]
 }
 
-/** 实际生效 manifest（含显式协商变体）；无则 undefined（调用方回退 TRUSTED） */
+/** 实际生效 manifest；无则 undefined（调用方回退 TRUSTED） */
 export function effectiveManifestFor(key: string): ProviderManifest | undefined {
   return getProviderManifest(key)
 }
@@ -145,21 +108,8 @@ export function manifestDigestOf(manifest: ProviderManifest): string {
   return createHash('sha256').update(stable).digest('hex')
 }
 
-/** weixin v2 会话变体工厂（测试/未来真实 v2 Provider 显式协商用） */
-export function weixinV2Manifest(): ProviderManifest {
-  return {
-    provider_key: 'weixin',
-    provider_id: 'ai.aidwork.weixin',
-    tools: WEIXIN_V2_TOOLS,
-    execution_target: 'local_required',
-    protocol_version: 2,
-    shared_lock_capable: true,
-    write_tools: WEIXIN_V2_WRITE_TOOLS,
-  }
-}
-
 export function isToolAllowedFor(manifest: ProviderManifest, toolName: string): boolean {
-  return !LOCAL_ONLY_WEIXIN_TOOLS.has(toolName) && manifest.tools.includes(toolName)
+  return manifest.tools.includes(toolName)
 }
 
 export function isWriteToolFor(manifest: ProviderManifest, toolName: string): boolean {
@@ -180,7 +130,7 @@ export function manifestDigestFor(key: string): string {
 
 // ----- 商店插件声明派生（契约 2.20：签名清单声明 → Runtime 通用接入） -----
 
-/** 商店插件 plugin_id → provider key：去除 `ai.aidwork.` 前缀（已交付三插件与 legacy key 一致） */
+/** 商店插件 plugin_id → provider key：去除 `ai.aidwork.` 前缀（已交付插件与 legacy key 一致） */
 export function providerKeyOfPlugin(pluginId: string): string {
   return pluginId.startsWith('ai.aidwork.') ? pluginId.slice('ai.aidwork.'.length) : pluginId
 }
@@ -189,7 +139,7 @@ export function providerKeyOfPlugin(pluginId: string): string {
  * 验签清单 → 通用 ProviderManifest 派生（Runtime 消费端唯一入口）。
  *
  * - 契约 2.20 修订：声明即调度授权——受信面 = tool_declaration.tools 全集（内部命令
- *   不声明的工具不进受信面）；排除仅供本机读取微信消息的保留工具名。
+ *   不声明的工具不进受信面）。
  *   store 门禁已保证到达此处的清单带有效声明（声明名 ⊆ 清单 tools、无重复）。
  * - write_tools = 声明工具的 annotations.readOnlyHint !== true（缺省按写，保守）
  * - protocol_version=1 / shared_lock_capable=false / execution_target=local_required（验签已固定）
@@ -200,7 +150,7 @@ export function deriveProviderManifest(manifest: RuntimeManifest): ProviderManif
   const declaration = (manifest as { tool_declaration?: { tools?: unknown } }).tool_declaration
   const names = [...new Set((Array.isArray(declaration?.tools) ? declaration.tools : [])
     .map(tool => (tool as { name?: unknown } | null)?.name)
-    .filter((name): name is string => typeof name === 'string' && name !== '' && !LOCAL_ONLY_WEIXIN_TOOLS.has(name)))]
+    .filter((name): name is string => typeof name === 'string' && name !== ''))]
   const readOnlyHints = new Map((Array.isArray(manifest.tools) ? manifest.tools : [])
     .map(tool => tool as { name?: unknown; annotations?: { readOnlyHint?: unknown } } | null)
     .filter((def): def is { name: string; annotations?: { readOnlyHint?: unknown } } => typeof def?.name === 'string' && def.name !== '')

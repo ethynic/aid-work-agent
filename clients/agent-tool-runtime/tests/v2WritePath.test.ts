@@ -1,7 +1,7 @@
 /**
  * v2 写路径 E2E（宪章 P1-C 交付物 5）：许可 → journal → 执行 → operation-result → outbox。
  *
- * 测试栈注入 v2 契约样例 manifest（weixin protocol_version=2 + shared_lock_capable=true），
+ * 测试栈注入 v2 契约样例 manifest（fixture protocol_version=2 + shared_lock_capable=true），
  * 生产 TRUSTED_MANIFESTS 不受影响（真 v2 未交付前仍是 1/false，v2Gate.test.ts 守门）。
  */
 import assert from 'node:assert/strict'
@@ -21,14 +21,14 @@ import { ProviderCheckError } from '../src/providerManager.js'
 import type { ProviderManifest } from '../src/providers.js'
 
 /** v2 契约样例 manifest（仅测试注入；宪章 P1-D 前生产注册表不变） */
-const V2_WEIXIN_MANIFEST: ProviderManifest = {
-  provider_key: 'weixin',
-  provider_id: 'ai.aidwork.weixin',
-  tools: ['weixin_probe_v2', 'weixin_message_send_v2'],
+const V2_FIXTURE_MANIFEST: ProviderManifest = {
+  provider_key: 'fixture',
+  provider_id: 'ai.aidwork.fixture',
+  tools: ['fixture_probe_v2', 'fixture_message_send_v2'],
   execution_target: 'local_required',
   protocol_version: 2,
   shared_lock_capable: true,
-  write_tools: new Set(['weixin_message_send_v2']),
+  write_tools: new Set(['fixture_message_send_v2']),
 }
 
 interface V2StackOpts {
@@ -44,8 +44,8 @@ interface V2StackOpts {
 
 async function startV2Stack(opts: V2StackOpts = {}): Promise<TestStack> {
   return startTestStack({
-    providerEntries: { weixin: fakeProviderEntry() },
-    manifests: { weixin: V2_WEIXIN_MANIFEST },
+    providerEntries: { fixture: fakeProviderEntry() },
+    manifests: { fixture: V2_FIXTURE_MANIFEST },
     runtimeDataDir: opts.runtimeDataDir,
     device: opts.device,
     cloud: opts.cloud,
@@ -59,8 +59,8 @@ async function startV2Stack(opts: V2StackOpts = {}): Promise<TestStack> {
 function v2Args(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     protocol_version: 2,
-    operation: 'weixin.message.send',
-    provider_key: 'weixin',
+    operation: 'fixture.message.send',
+    provider_key: 'fixture',
     target_ref: 'target-1',
     target_handle: 'handle:target-1',
     target_version: 'tv-1',
@@ -91,14 +91,14 @@ async function waitForOperationResult(stack: TestStack, id: string, label: strin
 
 test('插件首验失败保留 started 租约，写动作不申请许可、不进 journal，并回执确定未执行', async () => {
   const checks: Array<{ key: string; atLaunch: boolean }> = []
-  const stack = await startTestStack({ providerEntries: { weixin: fakeProviderEntry() }, manifests: { weixin: V2_WEIXIN_MANIFEST },
+  const stack = await startTestStack({ providerEntries: { fixture: fakeProviderEntry() }, manifests: { fixture: V2_FIXTURE_MANIFEST },
     providerOptions: { verifyProvider: async (key, _entry, atLaunch) => {
       checks.push({ key, atLaunch }); throw new ProviderCheckError()
     } },
   })
   try {
     const args = v2Args()
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', args, { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', args, { provider: 'fixture' })
     const { payload } = await waitForOperationResult(stack, id, '首验失败的确定回执')
     assert.equal(payload.code, 'PROVIDER_NOT_AVAILABLE')
     assert.equal(payload.effect, 'none')
@@ -108,12 +108,12 @@ test('插件首验失败保留 started 租约，写动作不申请许可、不�
     assert.equal(stack.cloud.callsFor(id).filter(call => call.type === 'started').length, 1)
     assert.equal(stack.cloud.callsFor(id).some(call => call.type === 'write_authorize'), false)
     assert.equal(existsSync(path.join(stack.dataDir, 'journal', `${id}.jsonl`)), false)
-    assert.equal(stack.providers.get('weixin').isRunning, false)
-    assert.deepEqual(checks, [{ key: 'weixin', atLaunch: false }])
-    await assert.rejects(stack.providers.get('weixin').ensureStarted(), ProviderCheckError,
+    assert.equal(stack.providers.get('fixture').isRunning, false)
+    assert.deepEqual(checks, [{ key: 'fixture', atLaunch: false }])
+    await assert.rejects(stack.providers.get('fixture').ensureStarted(), ProviderCheckError,
       'Direct launch without native helper must still honor the guard')
-    assert.deepEqual(checks[1], { key: 'weixin', atLaunch: true })
-    assert.equal(stack.providers.get('weixin').isRunning, false)
+    assert.deepEqual(checks[1], { key: 'fixture', atLaunch: true })
+    assert.equal(stack.providers.get('fixture').isRunning, false)
   } finally {
     await stack.stop()
     rmSync(stack.dataDir, { recursive: true, force: true })
@@ -157,7 +157,7 @@ test('快乐路径：permit → journal → 执行 → verified → operation-re
   try {
     const clicks = clicksPath(dataDir)
     const args = v2Args({ clicks_file: clicks, durationMs: 60 })
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', args, { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', args, { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'v2 happy path')
     const payload = result.payload
 
@@ -190,7 +190,7 @@ test('快乐路径：permit → journal → 执行 → verified → operation-re
     assert.equal(journal['invocation_id'], id)
     assert.equal(journal['permit_id'], inv.permit?.permit_id)
     assert.equal(journal['payload_hash'], args['payload_hash'])
-    assert.equal(journal['operation'], 'weixin.message.send')
+    assert.equal(journal['operation'], 'fixture.message.send')
     assert.equal(journal['phase'], 'may_have_started')
     assert.ok(!('permit_token' in journal) && !('claim_token' in journal))
 
@@ -213,7 +213,7 @@ test('许可拒绝（服务端 4xx）→ PERMIT_DENIED，effect none，不执行
     stack.cloud.writeAuthorizeDenyStatus = 403
     stack.cloud.writeAuthorizeDenyCode = 'ADAPTER_DENIED'
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'permit denied')
     assert.equal(result.payload['code'], 'PERMIT_DENIED')
     assert.equal(result.payload['effect'], 'none')
@@ -234,7 +234,7 @@ test('许可网络失败 → PERMIT_UNAVAILABLE，可重试，不执行', async 
   try {
     stack.cloud.writeAuthorizeMode = 'network'
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'permit network fail')
     assert.equal(result.payload['code'], 'PERMIT_UNAVAILABLE')
     assert.equal(result.payload['effect'], 'none')
@@ -253,7 +253,7 @@ test('许可到达即过期（服务端 deadline 已过）→ PERMIT_UNAVAILABLE
   try {
     stack.cloud.writeAuthorizeDeadlineAt = new Date(Date.now() - 1_000).toISOString()
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'permit expired on arrival')
     assert.equal(result.payload['code'], 'PERMIT_UNAVAILABLE')
     assert.equal(result.payload['effect'], 'none')
@@ -279,7 +279,7 @@ test('journal 写入失败（数据根目录不可写）→ JOURNAL_WRITE_FAILED
     // 该栈 dataDir 已固定，改用一个直接构造 runner 的方式成本高——用第二栈指向 blocked 目录
     const stack2 = await startV2Stack({ runtimeDataDir: blockedDataDir })
     try {
-      const id = stack2.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+      const id = stack2.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
       const result = await waitForOperationResult(stack2, id, 'journal fsync fail')
       assert.equal(result.payload['code'], 'JOURNAL_WRITE_FAILED')
       assert.equal(result.payload['effect'], 'none')
@@ -301,7 +301,7 @@ test('Provider 崩溃（v2 写动作）→ unknown/unknown 不可重试，回执
   const stack = await startV2Stack({ runtimeDataDir: dataDir })
   try {
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks, crash: true }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks, crash: true }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'v2 crash unknown')
     assert.equal(result.payload['code'], 'EXECUTION_UNKNOWN')
     assert.equal(result.payload['effect'], 'unknown')
@@ -325,7 +325,7 @@ test('断网回执：执行完成后回执网络断 → 重启（同设备/同�
   try {
     stack1.cloud.operationResultInterceptor = () => (resultOffline ? 'destroy' : undefined)
     const clicks = clicksPath(dataDir)
-    const id = stack1.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'weixin' })
+    const id = stack1.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'fixture' })
     // 等执行完成 + 至少 2 次失败重试（outbox attempts 可观测）
     await stack1.cloud.waitFor(
       () => (stack1.outbox.load(id)?.attempts ?? 0) >= 2,
@@ -379,7 +379,7 @@ test('R20 锁内许可：外部持锁期间无 writeAuthorize 调用且 provider
   try {
     const clicks = clicksPath(dataDir)
     const { exited } = await holdLockExternally(desktopLockName(resourceKey), 1_500)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'fixture' })
     // 锁等待发生在 started 之后（租约由 forwarder 续期）
     await stack.cloud.waitFor(() => stack.cloud.callsFor(id).some((c) => c.type === 'started'), 15_000, 'started during external hold')
     // 外部持锁窗口内：无 writeAuthorize、无终态、provider 零调用（许可不被锁等待耗尽）
@@ -409,7 +409,7 @@ test('R20 防御检查：许可签发后即失效（本地单调时钟上限 0�
   const stack = await startV2Stack({ runtimeDataDir: dataDir, permitLocalCapMs: 0 })
   try {
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'defensive permit expiry abort')
     assert.equal(result.payload['code'], 'PERMIT_UNAVAILABLE')
     assert.equal(result.payload['effect'], 'none')
@@ -435,7 +435,7 @@ test('R21 断网/重启 E2E：发送成功→断网→服务端清扫置 permit 
   try {
     stack1.cloud.operationResultInterceptor = () => (resultOffline ? 'destroy' : undefined)
     const clicks = clicksPath(dataDir)
-    const id = stack1.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'weixin' })
+    const id = stack1.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'fixture' })
     await stack1.cloud.waitFor(
       () => (stack1.outbox.load(id)?.attempts ?? 0) >= 2,
       15_000,
@@ -483,7 +483,7 @@ test('R21 确定性 4xx：条目保留并标记 gave_up（停止主动重试）�
     // 服务端对回执恒定 422（确定性 4xx：payload 不被接受，重试大概率不变）
     stack1.cloud.operationResultInterceptor = () => 422
     const clicks = clicksPath(dataDir)
-    const id = stack1.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'weixin' })
+    const id = stack1.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks, durationMs: 60 }), { provider: 'fixture' })
     await stack1.cloud.waitFor(() => stack1.outbox.load(id)?.gave_up === true, 15_000, 'gave_up marked')
     const entry = stack1.outbox.load(id)!
     assert.ok(entry, '确定性 4xx 后条目保留（R21：仅 2xx 删除）')
@@ -528,7 +528,7 @@ test('迟到/重复回执：operation-result 幂等 ACK（late），不改判不
   const stack = await startV2Stack({ runtimeDataDir: dataDir })
   try {
     const clicks = clicksPath(dataDir)
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ clicks_file: clicks }), { provider: 'fixture' })
     const first = await waitForOperationResult(stack, id, 'first result')
     assert.equal(stack.cloud.getInvocation(id)!.state, 'succeeded')
 
@@ -549,7 +549,7 @@ test('v2 只读操作（非写工具）不申请许可、不写 journal，正常
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'aidwork-v2e2e-'))
   const stack = await startV2Stack({ runtimeDataDir: dataDir })
   try {
-    const id = stack.cloud.enqueueInvocation('weixin_probe_v2', v2Args({ durationMs: 50 }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_probe_v2', v2Args({ durationMs: 50 }), { provider: 'fixture' })
     const result = await waitForOperationResult(stack, id, 'v2 read-only')
     assert.equal(result.payload['effect'], 'none')
     assert.equal(result.payload['phase'], 'prepared')
@@ -567,7 +567,7 @@ test('v2 写 + shutdown 中止：未拿到可信结果 → unknown 且不可自�
   const dataDir = mkdtempSync(path.join(os.tmpdir(), 'aidwork-v2e2e-'))
   const stack = await startV2Stack({ runtimeDataDir: dataDir, keepCloudOnStop: true })
   try {
-    const id = stack.cloud.enqueueInvocation('weixin_message_send_v2', v2Args({ durationMs: 1_500 }), { provider: 'weixin' })
+    const id = stack.cloud.enqueueInvocation('fixture_message_send_v2', v2Args({ durationMs: 1_500 }), { provider: 'fixture' })
     // 等 journal 落盘（许可已到手、Provider 执行中）再关停——落在「输入可能已开始」窗口
     const journalFile = path.join(dataDir, 'journal', `${id}.jsonl`)
     await stack.cloud.waitFor(() => existsSync(journalFile), 15_000, 'journal before shutdown')
@@ -593,7 +593,7 @@ test('fakeCloud 校验对齐服务端：authorize 错 target/hash 409；回执�
     const { token } = cloud.createDeviceDirectly()
     const api = new ApiClient(cloud.baseUrl, token)
     const args = v2Args()
-    const id = cloud.enqueueInvocation('weixin_message_send_v2', args, { provider: 'weixin' })
+    const id = cloud.enqueueInvocation('fixture_message_send_v2', args, { provider: 'fixture' })
     const claim = await api.claim(1)
     assert.equal(claim?.invocation_id, id)
     await api.started(id, claim!.claim_token)

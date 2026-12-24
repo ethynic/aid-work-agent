@@ -1,7 +1,6 @@
 """MoonshotProvider（Kimi）单测。
 
-覆盖 weixin-cli 视觉定位走服务端代理的关键差异点
-（docs/design/weixin/weixin-cli-billing.md §4.1）：
+覆盖 Moonshot 与 Qwen 共享 OpenAI 兼容链路时的关键差异点：
 - 默认 base_url 指向 api.moonshot.cn
 - kimi 推理模型（kimi-k3）请求体省略 temperature（官方要求必须为 1 或省略）
 - 推理模型 content 为空时回退 reasoning_content

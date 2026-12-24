@@ -39,7 +39,7 @@ const USAGE = `agent-tool-runtime — 本地工具 Runtime（云端 invocation �
   配置目录 %APPDATA%/aidwork-tool-runtime/（可用 AIDWORK_RUNTIME_HOME 覆盖）
   config.json 不含 token；日志绝不输出 token/配对码明文
   企业微信：Runtime 按已安装并启用的签名插件声明上报和执行工具。
-  遗留 BOSS 和微信：可用 config.json providers.<key>.entry 配置入口（BOSS 可用 bossCliEntry）。
+  遗留 BOSS：可用 config.json providers.<key>.entry 配置入口（BOSS 也可用 bossCliEntry）。
 `
 
 interface ParsedArgs {

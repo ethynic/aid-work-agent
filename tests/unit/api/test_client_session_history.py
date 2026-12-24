@@ -140,7 +140,7 @@ class TestSessionHistoryMergeAndFailure:
             {"side": "peer", "kind": "text", "text": "另一段全新对话"},
             {"side": "self", "kind": "text", "text": "好的"},
         ]
-        req = SessionHistoryRequest(images=[_img("1"), _img("2")], client="weixin")
+        req = SessionHistoryRequest(images=[_img("1"), _img("2")], client="wecom")
         resp, _, _ = _run(req, _binding(), [
             _page_llm_response(PAGE1), _page_llm_response(page2_no_overlap),
         ])

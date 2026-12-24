@@ -67,7 +67,7 @@ test('writeMeta 现状：schema_version=1 且不含 scenario_key 字段（v1 形
   assert.equal('spec' in raw, false)
 })
 
-test('readMeta 现状：无 scenario_key 的 v1 meta.json 正常回放（微信按唯一场景处理）', async (t) => {
+test('readMeta 现状：无 scenario_key 的 v1 meta.json 正常回放（v1 时期场景唯一）', async (t) => {
   const { store, home } = newStore()
   t.after(() => rmSync(home, { recursive: true, force: true }))
   await store.writeMeta({ ...V1_META })
@@ -90,7 +90,7 @@ test('readMeta 容忍未知字段：手工写入带 scenario_key 的 meta.json �
   await store.writeMeta({ ...V1_META })
   const file = join(sessionTaskDir(home, ASSIGNMENT_ID), 'meta.json')
   const doc = JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>
-  doc['scenario_key'] = 'weixin.conversation.v1' // 模拟 v2 版本新增长字段
+  doc['scenario_key'] = 'fixture.scenario.v1' // 模拟 v2 版本新增长字段
   writeFileSync(file, JSON.stringify(doc))
   const result = await store.readMeta()
   assert.equal(result.status, 'ok', '现状 readMeta 只校验已知字段，未知字段不阻断回放')

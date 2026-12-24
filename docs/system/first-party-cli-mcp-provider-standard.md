@@ -6,7 +6,7 @@
 >
 > 首个参考实现：[云端 Web Agent 调用本地 BOSS CLI](../design/recruiting/recruiting-cli-agent-integration-design.md)
 >
-> 第二个落地设计：[weixin-cli 第一方微信操作 CLI / MCP Provider](../design/weixin/weixin-cli-design.md)
+> 第二个落地设计：weixin-cli 第一方微信操作 CLI / MCP Provider（已删除：该 CLI 于 2026-12-24 随 `clients/weixin-cli` 下线，见 `docs/plans/plan-weixin-cli-removal.md`）
 >
 > 关联架构：[Agent 应用层架构优化设计](agent-application-architecture-design.md)（桌面客户端规划待重写）
 
@@ -284,7 +284,7 @@ Desktop P1 支持同一安装包以完整桌面、仅交互或执行节点模式
 
 ### 10.1 aid-work-agent 第一方按需交付
 
-- Runtime core 随 Desktop 主安装包交付；BOSS CLI、weixin CLI 等 Provider 使用独立签名包和版本化
+- Runtime core 随 Desktop 主安装包交付；BOSS CLI 等 Provider 使用独立签名包和版本化
   manifest，不要求永久预装进主包；
 - 云端 Invocation 只固定 `provider_id`、`provider_release_id` 和 `manifest_digest`。Provider 缺失时，
   Runtime 只从平台受控 catalog 领取短期、单设备、单 release 下载票据；
@@ -355,11 +355,14 @@ BOSS CLI 是本规范首个 reference provider：
 - 任何为自有 Web Agent 增加的功能不得改变 MCP schema；
 - 招聘 MVP 完成时必须把可复用 contract tests 抽到共享目录，后续第一方 CLI 从模板起步。
 
-### 12.2 weixin-cli
+### 12.2 weixin-cli（已删除作废）
 
-`weixin-cli` 是第二个落地实现，用于验证规范能否跨业务复用。它必须直接复用共享 contract tests，
-不能从 BOSS CLI 复制出一套仅名称不同的 MCP 生命周期；微信自动化 driver 可以保留平台专属实现，
-但 operation、manifest、effect、取消、单飞和 Host 兼容必须遵守本规范。
+`weixin-cli` 曾是第二个落地实现，用于验证规范能否跨业务复用，直接复用共享 contract tests，
+不从 BOSS CLI 复制出仅名称不同的 MCP 生命周期；微信自动化 driver 保留平台专属实现，
+但 operation、manifest、effect、取消、单飞和 Host 兼容遵守本规范。
+**该 CLI 及其 Runtime 插件已于 2026-12-24 删除，本节仅作规范沿革记录**；个人微信能力
+后续由 `wechat_rpa_connector` 承载，基于该 CLI 的微信 Agent 与微信营销自动化保留、待接入
+（见 `docs/plans/plan-weixin-cli-removal.md`）。
 
 ## 13. 禁止事项
 

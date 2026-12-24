@@ -17,7 +17,7 @@ function fixture(profile = 'acceptance', kind = 'runtime') {
   }
   mkdirSync(path.join(resourcesPath, 'config'))
   const config = { schemaVersion: 1, productKind: kind, profile }
-  const trust = { schemaVersion: 1, profile, roots: [{ key_id: 'test-key', public_key: publicKey, providers: ['ai.aidwork.weixin'], test_only: profile === 'acceptance' }] }
+  const trust = { schemaVersion: 1, profile, roots: [{ key_id: 'test-key', public_key: publicKey, providers: ['ai.aidwork.wecom'], test_only: profile === 'acceptance' }] }
   const write = (configuration: unknown = config, roots: unknown = trust) => {
     writeFileSync(path.join(resourcesPath, 'config/runtime-product.json'), JSON.stringify(configuration))
     writeFileSync(path.join(resourcesPath, 'runtime/trust-roots.json'), JSON.stringify(roots))

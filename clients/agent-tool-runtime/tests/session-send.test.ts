@@ -215,7 +215,7 @@ class FakeC3Cloud {
         return
       }
       const invocationId = randomUUID()
-      this.invocations.set(invocationId, { state: 'queued', args: { operation: 'weixin_message_send_v2' } })
+      this.invocations.set(invocationId, { state: 'queued', args: { operation: 'fixture_message_send_v2' } })
       ok({ invocation_id: invocationId, decision_status: 'ready', run_id: randomUUID() })
       return
     }
@@ -238,11 +238,11 @@ class FakeC3Cloud {
       invocation.state = 'claimed'
       ok({
         invocation_id: m[2],
-        tool_name: 'weixin_message_send_v2',
+        tool_name: 'fixture_message_send_v2',
         arguments: invocation.args,
         claim_token: 'ct-' + randomUUID().slice(0, 8),
         lease_expires_at: new Date(Date.now() + 60_000).toISOString(),
-        provider: 'weixin',
+        provider: 'fixture',
       })
       return
     }

@@ -83,6 +83,10 @@ TRUSTED_PROVIDERS: Dict[str, Dict[str, Any]] = {
             "boss_inbound_reply",
         ],
     },
+    # 2026-12-24 起，本 Provider 原执行端（Windows 微信 CLI clients/weixin-cli 及其
+    # Runtime 插件）已删除，个人微信以 wechat_rpa 为准。条目保留以继续接纳旧 Runtime
+    # 上报的 weixin 能力与回执，待接入 wechat_rpa_connector，
+    # 见 docs/plans/plan-weixin-cli-removal.md。
     # 微信 Provider 的云端静态目录。保留 v2 许可发送；微信正文读取仅在本机提供。
     "weixin": {
         "provider_id": "ai.aidwork.weixin",

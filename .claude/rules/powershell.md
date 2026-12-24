@@ -1,6 +1,6 @@
 # PowerShell 脚本编写规范
 
-> 适用：本项目所有 `.ps1` 脚本（微信 RPA、协会客户端、agent-desktop 构建、weixin-cli probe 等）。
+> 适用：本项目所有 `.ps1` 脚本（微信 RPA、协会客户端、agent-desktop 构建等）。
 >
 > **背景**：PowerShell 脚本在本项目中反复出现两类系统性错误——① 字符串插值歧义；② PS 5.1 对无 BOM UTF-8 的 ANSI 误读导致中文注释/字符串炸裂解析。本规范把已踩过的坑固化成强制约定，**写脚本前先读**。
 

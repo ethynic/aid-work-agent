@@ -7,7 +7,8 @@
 用法（sidecar 容器内：--pid=container:<wechat容器> --cap-add=SYS_PTRACE，db_storage 只读挂载）：
   python3 -I passive_scan_poc.py <db_storage> [对照真值.json]
 
-判据出处：aid-work-agent docs/design/weixin/weixin-cli-decode-prep.md §7.2
+判据出处：aid-work-agent clients/experiments/weixin-cli-decode-prep/docs/weixin-cli-decode-prep.md §7.2
+（原路径 docs/design/weixin/weixin-cli-decode-prep.md 已随微信 CLI 删除并归档到上述目录）
 """
 import json
 import os

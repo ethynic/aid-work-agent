@@ -37,7 +37,7 @@ class PublicationError(ValueError):
 def _artifact_directories(directories: list[Path]):
     for directory in directories:
         yield directory  # Older batches store their artifacts at the root.
-        for component in ("runtime", "boss", "wecom", "weixin", "browser"):
+        for component in ("runtime", "boss", "wecom", "browser"):
             child = directory / component
             if not child.is_symlink() and child.is_dir():
                 yield child

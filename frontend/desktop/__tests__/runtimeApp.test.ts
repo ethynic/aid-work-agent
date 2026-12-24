@@ -188,7 +188,6 @@ describe('Runtime application tabs', () => {
     const products = [
       ['ai.aidwork.boss-recruiting', 'BOSS 直聘', 'BOSS 招聘', 'B'],
       ['ai.aidwork.wecom', '企业微信 CLI', '企业微信', '企'],
-      ['ai.aidwork.weixin', '微信客户端', '微信', '微'],
       ['ai.aidwork.browser', '原生浏览器 MCP', '浏览器', '浏'],
       ['custom.local', '自定义插件', '自定义插件', '自'],
     ] as const

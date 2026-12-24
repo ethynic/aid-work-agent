@@ -37,7 +37,7 @@ H1 请求为 `{request_id,method,params}`，答复为 `{request_id,method,code,e
 4. Host 锁的默认等待为 120 秒，Windows 上以按 `hostname|username|sessionId` 哈希命名的管道持有；sessionId 来自显式参数或 `AIDWORK_DESKTOP_SESSION_ID`，默认空。不同云端 device ID 不会分裂这把本机锁。Manager 拒并发调用，CLI 自己还做进程内单飞，微信/企微 MCP 另有跨进程 NamedMutex，覆盖独立 CLI/MCP 使用。
 5. SDK 收到 transport close 标记进程崩溃。下一次新调用回收旧 client/transport、清除能力缓存并重启进程。原调用的错误根据写/读和是否有可信结果映射；manager 不在新进程重做原调用。关闭先停止接单、等 idle，再关 stdio、等待退出，必要时结束 PID，无法确认回收报错。Windows supervisor 另外用 Job 管理进程树。
 
-见[ProviderManager / ProviderSet](../../clients/shared/local-tool-host-core/src/legacy/providerManager.ts)、[BOSS MCP](../../clients/boss-resume-assistant/src/mcp/server.ts)、[WeCom MCP](../../clients/wecom-cli/src/mcp/server.ts)、[Weixin MCP](../../clients/weixin-cli/src/mcp/server.ts)、[桌面锁](../../clients/shared/local-tool-host-core/src/legacy/desktopLock.ts)。
+见[ProviderManager / ProviderSet](../../clients/shared/local-tool-host-core/src/legacy/providerManager.ts)、[BOSS MCP](../../clients/boss-resume-assistant/src/mcp/server.ts)、[WeCom MCP](../../clients/wecom-cli/src/mcp/server.ts)、Weixin MCP（已删除）、[桌面锁](../../clients/shared/local-tool-host-core/src/legacy/desktopLock.ts)。
 
 ## 4. 能力发现与兼容
 
@@ -69,7 +69,7 @@ WeCom 的 12 项工具（`*` 表示 Host 写集合）为 `wecom_probe`、`wecom_
 
 Provider 的 `manifest_digest` 按 Provider ID、排序后的工具名和执行目标计算。WeCom 摘要对已探测的新工具过滤，设备心跳的顶层 `manifest_digest` 仍兼容 BOSS 历史静态摘要。插件发布包另有工具 schema digest 和签名 envelope 的完整 manifest digest，三种摘要所覆盖的字节各不相同。
 
-见[本机受信名单](../../clients/shared/local-tool-host-core/src/legacy/providers.ts)、[实际发现和预检](../../clients/shared/local-tool-host-core/src/legacy/providerManager.ts#L244)、[能力上报](../../clients/shared/local-tool-host-core/src/legacy/config.ts)、[云端 catalog](../../src/local_tools/catalog.py)、[WeCom toolDefs](../../clients/wecom-cli/src/mcp/toolDefs.ts)、[Weixin toolDefs](../../clients/weixin-cli/src/mcp/toolDefs.ts)。
+见[本机受信名单](../../clients/shared/local-tool-host-core/src/legacy/providers.ts)、[实际发现和预检](../../clients/shared/local-tool-host-core/src/legacy/providerManager.ts#L244)、[能力上报](../../clients/shared/local-tool-host-core/src/legacy/config.ts)、[云端 catalog](../../src/local_tools/catalog.py)、[WeCom toolDefs](../../clients/wecom-cli/src/mcp/toolDefs.ts)、Weixin toolDefs（已删除）。
 
 ## 5. 插件返回与结果解释
 
@@ -87,7 +87,7 @@ v1 MCP OperationResult 支持 `none/applied/partial/unknown`。成功、可重�
 - Runtime home 保存身份、管理操作、插件 release、执行证据及可选会话日志；各插件另有自己的本地可变状态和 artifacts，例如 `%LOCALAPPDATA%/AidWorkAgent/wecom-cli/` 与 `weixin-cli/`。服务端收到的是 MCP 回执投影或特定上传/下载通道，结果中的本机路径字段本身不会上传文件。
 - Runtime 日志写当前 home 的 `logs/runtime.log`，插件 stderr 经 Runtime 转发，供按 invocation、tool、Provider run_id 和阶段耗时对照。独立客户端也有 Desktop 侧生命周期和 IPC 诊断。日志、业务回执和未提交 outbox 有不同的读取/保留口径。
 
-见[Host 环境组合](../../clients/agent-tool-runtime/src/runtimeHost.ts#L220)、[进程监管](../../clients/agent-tool-runtime/src/processSupervision.ts)、[Windows 启动器](../../clients/agent-tool-runtime/native/RuntimeProcessSupervisor.cs)、[Runtime 日志](../../clients/shared/local-tool-host-core/src/legacy/log.ts)、[Desktop 日志](../../clients/agent-desktop/electron/runtimeLogs.ts)、[WeCom 发送证据](../../clients/wecom-cli/src/platform/sendReceipt.ts)、[WeCom 本地库入口](../../clients/wecom-cli/src/platform/localdb/access.ts)、[Weixin 目标引用](../../clients/weixin-cli/src/platform/targetRef.ts)。
+见[Host 环境组合](../../clients/agent-tool-runtime/src/runtimeHost.ts#L220)、[进程监管](../../clients/agent-tool-runtime/src/processSupervision.ts)、[Windows 启动器](../../clients/agent-tool-runtime/native/RuntimeProcessSupervisor.cs)、[Runtime 日志](../../clients/shared/local-tool-host-core/src/legacy/log.ts)、[Desktop 日志](../../clients/agent-desktop/electron/runtimeLogs.ts)、[WeCom 发送证据](../../clients/wecom-cli/src/platform/sendReceipt.ts)、[WeCom 本地库入口](../../clients/wecom-cli/src/platform/localdb/access.ts)、Weixin 目标引用（已删除）。
 
 ## 7. 插件直接调用服务端
 

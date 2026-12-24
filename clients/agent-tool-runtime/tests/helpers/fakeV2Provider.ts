@@ -1,7 +1,7 @@
 /**
  * 双消费方 v2 中立操作协议契约假 Provider（P1-D 交付物 2，测试资产）。
  *
- * 注册 weixin_message_send_v2 与 boss_send_to_v2 两个受控写 tool，schema 共享同一字段集
+ * 注册 fixture_message_send_v2 与 boss_send_to_v2 两个受控写 tool，schema 共享同一字段集
  * （R15 统一操作描述 + permit handle + 测试注入字段），无群/候选人等场景专用参数。
  *
  * 行为契约（宪章 P1-D §4 交付物 2 + 总工 CR 裁决）：
@@ -28,7 +28,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 
-export const V2_TOOL_NAMES = ['weixin_message_send_v2', 'boss_send_to_v2'] as const
+export const V2_TOOL_NAMES = ['fixture_message_send_v2', 'boss_send_to_v2'] as const
 export type V2ToolName = (typeof V2_TOOL_NAMES)[number]
 
 /**

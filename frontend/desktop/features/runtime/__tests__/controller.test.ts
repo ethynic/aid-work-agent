@@ -4,7 +4,7 @@ import { RuntimeController } from '../controller'
 import { decodeResponse, isHostEvent, type ManagementRequest, type RuntimeManagementPort } from '../contracts'
 
 const state = (revision = 1, instance = 'host-one') => ({ instance_id: instance, revision, supervisor: 'runtime_app', state: 'stopped', connection: 'offline', device: { device_id: 'device-one' } })
-const list = (revision = 1, instance = 'host-one', version?: string) => ({ instance_id: instance, revision, plugins: [{ installation_id: 'installed-one', plugin_id: 'weixin', display_name: '微信', release_id: 'opaque-release', enabled: true, ready: false, ...(version ? { version } : {}) }] })
+const list = (revision = 1, instance = 'host-one', version?: string) => ({ instance_id: instance, revision, plugins: [{ installation_id: 'installed-one', plugin_id: 'fixture', display_name: '示例插件', release_id: 'opaque-release', enabled: true, ready: false, ...(version ? { version } : {}) }] })
 const operation = (status = 'succeeded', name = 'import') => ({ operation_id: 'op-one', operation: name, status, code: 0, error: '' })
 function reply(request: ManagementRequest, result: unknown) { return { request_id: request.request_id, method: request.method, code: 0, error: '', result } }
 function deferred<T = unknown>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done }); return { promise, resolve } }
@@ -15,7 +15,7 @@ function makePort(features = ['events', 'first_party_plugins']) {
     request: vi.fn(async (request) => reply(request, request.method === 'describe' ? { api_major: 1, host_version: '0.2.14', features, instance_id: 'host-one', revision: 1 } : request.method === 'getState' ? state() : request.method === 'plugins.list' ? list() : operation('succeeded', request.method.replace('plugins.', '')))),
     observe: vi.fn((listener) => { eventListener = listener; return vi.fn() }),
     onDisconnect: vi.fn((listener) => { disconnectListener = listener; return vi.fn() }),
-    choosePackage: vi.fn(async () => ({ selection_ref: 'opaque-selection', label: 'weixin.zip' })),
+    choosePackage: vi.fn(async () => ({ selection_ref: 'opaque-selection', label: 'fixture.zip' })),
   }
   return { port, emit: (value: unknown) => eventListener(value), disconnect: () => disconnectListener() }
 }

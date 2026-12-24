@@ -9,7 +9,7 @@ import test from 'node:test'
 import canonicalize from 'canonicalize'
 import { createOfflinePackage, copyCurrentProviderDist, copyProviderScriptAssets, copyProviderDriverAssets, filesUnder, sha256, zipBytes, main, stageNativeInputDependency } from '../package.mjs'
 
-for (const [provider, removedModule] of [['WeCom', 'cli/addCustomer.js'], ['Weixin', 'platform/liveBridge.js']]) {
+for (const [provider, removedModule] of [['WeCom', 'cli/addCustomer.js']]) {
   test(`${provider} staging excludes removed compiled commands even when dist is stale`, () => {
     const root = mkdtempSync(join(tmpdir(), 'aid-provider-stale-dist-'))
     try {
@@ -29,7 +29,7 @@ for (const [provider, removedModule] of [['WeCom', 'cli/addCustomer.js'], ['Weix
 
 test('release signature binds inner payload and full canonical manifest, with no self hash', async () => {
   const pair = generateKeyPairSync('ed25519')
-  const manifest = { manifest_version: 1, provider_id: 'ai.aidwork.weixin', provider_version: '0.1.0', tools: [] }
+  const manifest = { manifest_version: 1, provider_id: 'ai.aidwork.wecom', provider_version: '0.1.0', tools: [] }
   const payload = await zipBytes([['runtime-manifest.json', Buffer.from(canonicalize(manifest))]])
   const { envelope, archive } = await createOfflinePackage(payload, manifest, { release_id: 'dev-test', key_id: 'test', created_at: '2026-10-09T00:00:00Z' }, pair.privateKey.export({ format: 'pem', type: 'pkcs8' }))
   assert.equal(envelope.package_size, payload.length)
@@ -110,26 +110,6 @@ test('required files describes actual relocated payload bytes and rejects direct
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 
-test('Weixin packages stage native history and send drivers with their shared UIA dependencies', () => {
-  const clients = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-  const home = mkdtempSync(join(tmpdir(), 'aid-weixin-native-drivers-'))
-  try {
-    copyProviderDriverAssets(join(clients, 'weixin-cli/drivers'), join(home, 'drivers'))
-    const paths = filesUnder(home).map(file => file.path)
-    for (const driver of ['_common.ps1', 'win32-lib.ps1', 'native-messages.ps1', 'native-session-search.ps1',
-      'history-read.ps1', 'message-send.ps1', 'latest-history.ps1', 'window-doctor.ps1']) {
-      assert.ok(paths.includes(`drivers/ps1/${driver}`), `missing relocated Weixin driver ${driver}`)
-    }
-    assert.ok(!paths.includes('drivers/ps1/name-resolve-native.ps1'), 'retired name resolution must not ship')
-    for (const driver of ['history-read.ps1', 'message-send.ps1']) {
-      const contents = readFileSync(join(home, 'drivers/ps1', driver), 'utf8')
-      assert.match(contents, /native-messages\.ps1/)
-      assert.doesNotMatch(contents, /Resolve-WeixinOcrPython|Test-WeixinOcrMatch|experiments|venv\\Scripts/)
-    }
-  } finally { rmSync(home, { recursive: true, force: true }) }
-})
-
-
 test('BOSS payload staging includes every PowerShell native dependency in the complete required-file manifest', () => {
   const home = mkdtempSync(join(tmpdir(), 'aid-boss-script-assets-'))
   const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '../../boss-resume-assistant/scripts')
@@ -174,11 +154,9 @@ test('non-BOSS script staging retains its PowerShell-only asset policy', () => {
   try {
     const source = join(home, 'source'); mkdirSync(source)
     for (const file of ['driver.ps1', 'BossPhysicalInput.cs', 'BossWindowExperiment.cs', 'probe.mjs']) writeFileSync(join(source, file), file)
-    for (const provider of ['weixin', 'wecom']) {
-      const target = join(home, provider)
-      copyProviderScriptAssets(provider, source, target)
-      assert.deepEqual(filesUnder(target).map(file => file.path), ['driver.ps1'])
-    }
+    const target = join(home, 'wecom')
+    copyProviderScriptAssets('wecom', source, target)
+    assert.deepEqual(filesUnder(target).map(file => file.path), ['driver.ps1'])
   } finally { rmSync(home, { recursive: true, force: true }) }
 })
 

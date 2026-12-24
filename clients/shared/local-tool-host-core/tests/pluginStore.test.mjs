@@ -14,7 +14,7 @@ import { deriveProviderManifest, isToolAllowedFor, isWriteToolFor } from '../dis
 
 const keys = generateKeyPairSync('ed25519')
 const platform = { platform: 'win32', arch: 'x64', node_version: '22.23.3', node_abi: '127', runtime_version: '0.2.14' }
-const trust = [{ key_id: 'isolated-store-test', public_key: keys.publicKey.export({ type: 'spki', format: 'pem' }), providers: ['ai.aidwork.weixin', 'ai.aidwork.wecom', 'ai.aidwork.boss-recruiting'] }]
+const trust = [{ key_id: 'isolated-store-test', public_key: keys.publicKey.export({ type: 'spki', format: 'pem' }), providers: ['ai.aidwork.fixture', 'ai.aidwork.wecom', 'ai.aidwork.boss-recruiting'] }]
 const zip = entries => new Promise((resolve, reject) => {
   const file = new yazl.ZipFile(); const chunks = []
   file.outputStream.on('data', value => chunks.push(value)); file.outputStream.on('end', () => resolve(Buffer.concat(chunks))); file.outputStream.on('error', reject)
@@ -22,10 +22,10 @@ const zip = entries => new Promise((resolve, reject) => {
   file.end()
 })
 // declared：默认带有效调度声明（新 CLI 形态）；false = 旧 CLI 无声明；对象 = 自定义（损坏声明用例）
-async function pack({ version = '1.0.0', release = 'release-1', provider = 'ai.aidwork.weixin', content = 'export {}',
-  tools = [{ name: 'weixin_status', inputSchema: { type: 'object' } }], declared = true } = {}) {
+async function pack({ version = '1.0.0', release = 'release-1', provider = 'ai.aidwork.fixture', content = 'export {}',
+  tools = [{ name: 'fixture_status', inputSchema: { type: 'object' } }], declared = true } = {}) {
   const entry = Buffer.from(content)
-  const manifest = { manifest_version: 1, provider_id: provider, provider_version: version, display_name: '测试微信', description: 'isolated', execution_target: 'local_required', entrypoint: ['dist/cli.js', 'mcp', '--stdio'], tools, schema_digest: 'existing',
+  const manifest = { manifest_version: 1, provider_id: provider, provider_version: version, display_name: '测试插件', description: 'isolated', execution_target: 'local_required', entrypoint: ['dist/cli.js', 'mcp', '--stdio'], tools, schema_digest: 'existing',
     ...(declared === false ? {} : { tool_declaration: declared === true ? { version: 1, tools: tools.map(tool => ({ name: tool.name })) } : declared }),
     distribution: { platform: 'win32', arch: 'x64', node: { version: '22.23.3', modules_abi: '127' }, required_files: [{ path: 'dist/cli.js', size: entry.length, sha256: sha256(entry) }] } }
   const payload = await zip([['runtime-manifest.json', canonicalJson(manifest)], ['dist/cli.js', entry]])
@@ -37,26 +37,28 @@ async function pack({ version = '1.0.0', release = 'release-1', provider = 'ai.a
 function fixture(t, probe = async () => ({ ready: true }), extraProviders = null) {
   const home = mkdtempSync(join(tmpdir(), 'aid-store-test-'))
   t.after(() => { assert.equal(dirname(resolve(home)), resolve(tmpdir())); assert.ok(home.includes('aid-store-test-')); rmSync(home, { recursive: true, force: true }) })
-  const trustList = extraProviders ? [{ ...trust[0], providers: [...trust[0].providers, ...extraProviders] }] : trust
-  const options = { home, platform, trust: trustList, ...(extraProviders ? { providers: [...trust[0].providers, ...extraProviders] } : {}), probe }
+  const allowedProviders = [...trust[0].providers, ...extraProviders ?? []]
+  // 中性夹具 provider（ai.aidwork.fixture）不在 FIRST_PARTY_PROVIDERS 内：安装白名单与信任
+  // 配置 providers 同源传入（镜像 runtimeHost 的信任配置装配），测试聚焦商店行为本身。
+  const options = { home, platform, trust: [{ ...trust[0], providers: allowedProviders }], providers: allowedProviders, probe }
   return { home, options, store: new PluginStore(options) }
 }
 
 test('new install is enabled but app readiness is independent and can recover on refresh', async t => {
   let ready = false; let changed = 0
-  const { store, options } = fixture(t, async () => ready ? { ready: true } : { ready: false, reason: '请启动微信' })
+  const { store, options } = fixture(t, async () => ready ? { ready: true } : { ready: false, reason: '请启动目标应用' })
   options.onChanged = () => changed++
   await store.initialize(); await store.import(await pack())
   assert.equal(store.list()[0].enabled, true); assert.equal(store.list()[0].ready, false)
-  assert.ok(store.resolveEntries({ weixin: 'legacy' }).weixin !== 'legacy', 'An installed app remains discoverable before login so the agent can diagnose it')
+  assert.ok(store.resolveEntries({ fixture: 'legacy' }).fixture !== 'legacy', 'An installed app remains discoverable before login so the agent can diagnose it')
   ready = true; await store.refresh()
-  assert.equal(store.list()[0].ready, true); assert.ok(store.resolveEntries({}).weixin.endsWith('dist\\cli.js') || store.resolveEntries({}).weixin.endsWith('dist/cli.js'))
+  assert.equal(store.list()[0].ready, true); assert.ok(store.resolveEntries({}).fixture.endsWith('dist\\cli.js') || store.resolveEntries({}).fixture.endsWith('dist/cli.js'))
   assert.equal(changed, 2, 'Installation and readiness each publish one synchronized fact change')
 })
 
 test('online releases bind identity and can neither overwrite a newer queued offline import nor reinstall a removed plugin', async t => {
   const { store } = fixture(t)
-  const id = 'ai.aidwork.weixin'
+  const id = 'ai.aidwork.fixture'
   const old = await pack({ version: '1.0.0', release: 'online-1' })
   const later = await pack({ version: '2.0.0', release: 'offline-2' })
   await store.initialize()
@@ -101,15 +103,15 @@ test('all verified unready providers remain discoverable, while tampered or inva
   const { store, home, options } = fixture(t, async () => ({ ready: false }))
   await store.initialize()
   await store.import(await pack({ provider: 'ai.aidwork.boss-recruiting' }))
-  await store.import(await pack({ provider: 'ai.aidwork.weixin' }))
+  await store.import(await pack({ provider: 'ai.aidwork.fixture' }))
   await store.import(await pack({ provider: 'ai.aidwork.wecom' }))
-  assert.deepEqual(Object.keys(store.resolveEntries({}, ['boss-recruiting'])), ['boss-recruiting', 'weixin', 'wecom'])
+  assert.deepEqual(Object.keys(store.resolveEntries({}, ['boss-recruiting'])), ['boss-recruiting', 'fixture', 'wecom'])
   const entry = store.resolveEntries({}, ['boss-recruiting'])['boss-recruiting']
   writeFileSync(entry, 'tampered')
   await store.refresh()
   const remaining = store.resolveEntries({ 'boss-recruiting': 'legacy' }, ['boss-recruiting'])
   assert.equal(remaining['boss-recruiting'], undefined)
-  assert.deepEqual(Object.keys(remaining), ['weixin', 'wecom'], 'A broken BOSS package cannot hide unrelated installed tools')
+  assert.deepEqual(Object.keys(remaining), ['fixture', 'wecom'], 'A broken BOSS package cannot hide unrelated installed tools')
   const { store: failedStore } = fixture(t, async () => { throw new Error('version mismatch') })
   await failedStore.initialize()
   await assert.rejects(failedStore.import(await pack({ provider: 'ai.aidwork.boss-recruiting' })))
@@ -151,15 +153,15 @@ test('starting verifies an unchanged archive and current payload without repeati
     ['refresh', 'archive_read', true], ['refresh', 'archive_digest', true], ['refresh', 'payload_verify', true],
   ])
   assert.equal(restarted.list()[0].ready, false)
-  assert.ok(restarted.resolveEntries({}).weixin)
+  assert.ok(restarted.resolveEntries({}).fixture)
 
-  const entry = restarted.resolveEntries({}).weixin
+  const entry = restarted.resolveEntries({}).fixture
   const original = statSync(entry)
   writeFileSync(entry, 'export []')
   utimesSync(entry, original.atime, original.mtime)
   assert.equal(statSync(entry).size, original.size, 'Unchanged metadata must not hide altered executable bytes')
   await restarted.refresh()
-  assert.deepEqual(restarted.resolveEntries({ weixin: 'legacy' }), {}, 'Tampering before a delayed start must block execution including legacy fallback')
+  assert.deepEqual(restarted.resolveEntries({ fixture: 'legacy' }), {}, 'Tampering before a delayed start must block execution including legacy fallback')
   assert.deepEqual(restarted.declaredPlugins(), [], 'The updated heartbeat must not advertise an invalid plugin')
   assert.equal(verifiedVersion.length, 3, 'A damaged plugin must not reach even its read-only doctor')
 
@@ -189,7 +191,7 @@ test('the current release owns the proof and withdrawing its publisher trust rem
   options.trust = []
   await store.refresh()
   assert.deepEqual(store.declaredPlugins(), [], 'An unchanged archive cannot reuse a proof from different publisher inputs')
-  assert.deepEqual(store.resolveEntries({ weixin: 'legacy' }), {})
+  assert.deepEqual(store.resolveEntries({ fixture: 'legacy' }), {})
   assert.equal(probes.length, 4, 'Rechecking publisher trust happens before attempting to run the plugin')
 })
 
@@ -212,12 +214,12 @@ test('a slow background file read shares admission with the same plugin and leav
   assert.deepEqual(probes, [], 'The signed catalog can be advertised without running any plugin code')
   assert.ok(reopened.list().every(item => !item.ready && item.reason === '等待检查插件'))
   const entries = reopened.resolveEntries({})
-  let releaseWeixin, enterWeixin
-  const waitForWeixin = new Promise(resolve => { releaseWeixin = resolve })
-  const weixinReachedRead = new Promise(resolve => { enterWeixin = resolve })
+  let releaseFixture, enterFixture
+  const waitForFixture = new Promise(resolve => { releaseFixture = resolve })
+  const fixtureReachedRead = new Promise(resolve => { enterFixture = resolve })
   const read = filePromises.readFile
   const slowRead = t.mock.method(filePromises, 'readFile', async (path, ...args) => {
-    if (path === entries.weixin) { enterWeixin(); await waitForWeixin }
+    if (path === entries.fixture) { enterFixture(); await waitForFixture }
     return read(path, ...args)
   })
   syncBuiltinESMExports()
@@ -225,31 +227,31 @@ test('a slow background file read shares admission with the same plugin and leav
   let firstUse
   let timeout
   try {
-    await Promise.race([weixinReachedRead, new Promise((_, reject) => {
+    await Promise.race([fixtureReachedRead, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error('first-use verification must read payload files asynchronously')), 2500)
     })])
     assert.deepEqual(probes, [], 'The background queue must check only one plugin at a time')
-    firstUse = reopened.verifyForExecution('weixin', entries.weixin)
+    firstUse = reopened.verifyForExecution('fixture', entries.fixture)
     await reopened.verifyForExecution('wecom', entries.wecom)
     assert.equal(reopened.list().find(item => item.plugin_id === 'ai.aidwork.wecom').ready, true)
     assert.deepEqual(probes, [['ai.aidwork.wecom', false]], 'A slow payload read on one plugin cannot block another plugin')
   } finally {
     clearTimeout(timeout)
-    releaseWeixin()
+    releaseFixture()
     try { await Promise.all([background, firstUse]) } finally { slowRead.mock.restore(); syncBuiltinESMExports() }
   }
-  await reopened.verifyForExecution('weixin', entries.weixin, true)
-  assert.deepEqual(probes, [['ai.aidwork.wecom', false], ['ai.aidwork.weixin', false]], 'Parallel and subsequent callers share the same full proof')
+  await reopened.verifyForExecution('fixture', entries.fixture, true)
+  assert.deepEqual(probes, [['ai.aidwork.wecom', false], ['ai.aidwork.fixture', false]], 'Parallel and subsequent callers share the same full proof')
   assert.equal(reopened.declaredPlugins().length, 2, 'Authentic but not logged in remains visible for diagnostics')
   assert.deepEqual(timing.filter(item => item.phase === 'payload_verify').map(item => [item.pluginId, item.pass]), [
-    ['ai.aidwork.wecom', 'first_use'], ['ai.aidwork.weixin', 'background'],
+    ['ai.aidwork.wecom', 'first_use'], ['ai.aidwork.fixture', 'background'],
   ], 'Only one full file check runs per plugin, whether the waiting caller is a task or the background queue')
   const beforeStop = timing.length
   reopened.resetExecutionChecks()
   assert.equal(timing.length, beforeStop, 'Stopping execution must not scan or run plugin files')
   assert.ok(reopened.list().every(item => !item.ready && item.reason === '等待检查插件'))
-  writeFileSync(entries.weixin, 'export []')
-  await assert.rejects(reopened.verifyForExecution('weixin', entries.weixin), /完整检查/, 'A new execution window cannot reuse a proof that preceded the stopped interval')
+  writeFileSync(entries.fixture, 'export []')
+  await assert.rejects(reopened.verifyForExecution('fixture', entries.fixture), /完整检查/, 'A new execution window cannot reuse a proof that preceded the stopped interval')
   assert.equal(probes.length, 2, 'The changed file must be rejected before executing plugin diagnostics')
 })
 
@@ -277,7 +279,7 @@ test('stopping the background leaves no false failure or queued check in the nex
   await started.promise
   window.abort(); finish.resolve()
   await background
-  assert.deepEqual(probes, [['ai.aidwork.weixin', 'version']], 'Stopping does not start the next phase or the next plugin')
+  assert.deepEqual(probes, [['ai.aidwork.fixture', 'version']], 'Stopping does not start the next phase or the next plugin')
   assert.equal(reopened.declaredPlugins().length, 2, 'Cancellation does not withdraw trusted dispatch metadata')
   assert.ok(reopened.list().every(item => item.reason === '等待检查插件'))
   assert.ok(timing.every(item => item.succeeded), 'Cancellation is not logged as integrity failure')
@@ -286,7 +288,7 @@ test('stopping the background leaves no false failure or queued check in the nex
   await reopened.verifyEnabledPlugins(new AbortController().signal)
   assert.ok(reopened.list().every(item => item.ready), 'The next window establishes its own complete proofs')
   assert.deepEqual(probes.slice(1), [
-    ['ai.aidwork.weixin', 'version'], ['ai.aidwork.weixin', 'doctor'],
+    ['ai.aidwork.fixture', 'version'], ['ai.aidwork.fixture', 'doctor'],
     ['ai.aidwork.wecom', 'version'], ['ai.aidwork.wecom', 'doctor'],
   ])
 })
@@ -301,7 +303,7 @@ test('already accepted work retries if it joins a background check while cancell
       window.abort()
       try { await context.measure('doctor', async () => assert.fail('cancelled work must not start doctor')) }
       catch (error) {
-        invocation = reopened.verifyForExecution('weixin', reopened.resolveEntries({}).weixin)
+        invocation = reopened.verifyForExecution('fixture', reopened.resolveEntries({}).fixture)
         throw error
       }
     }
@@ -323,26 +325,26 @@ test('a background check withdraws a damaged plugin and verifies the remaining e
   await store.import(await pack({ provider: 'ai.aidwork.wecom' }))
   await store.import(await pack({ provider: 'ai.aidwork.boss-recruiting' }))
   const entries = store.resolveEntries({})
-  writeFileSync(entries.weixin, 'export []')
+  writeFileSync(entries.fixture, 'export []')
   const fileMeta = JSON.parse(readFileSync(join(home, 'plugins/inventory.json'), 'utf8')).records.find(item => item.plugin_id === 'ai.aidwork.wecom')
   const wecomManifest = join(home, 'plugins/releases', fileMeta.directory, 'payload/runtime-manifest.json')
   const manifest = readFileSync(wecomManifest, 'utf8')
-  writeFileSync(wecomManifest, manifest.replace('weixin_status', 'wecom_tamper'))
+  writeFileSync(wecomManifest, manifest.replace('fixture_status', 'wecom_tamper'))
   const probes = []
   const reopened = new PluginStore({ ...options, deferStartupChecks: true, probe: async (_root, manifest) => { probes.push(manifest.provider_id); return { ready: true } } })
   await reopened.initialize()
-  assert.deepEqual(reopened.declaredPlugins().map(item => item.provider_key), ['weixin', 'boss-recruiting'], 'The altered manifest never enters the signed catalog')
+  assert.deepEqual(reopened.declaredPlugins().map(item => item.provider_key), ['fixture', 'boss-recruiting'], 'The altered manifest never enters the signed catalog')
   await reopened.verifyEnabledPlugins(new AbortController().signal)
-  await assert.rejects(reopened.verifyForExecution('weixin', entries.weixin), /完整检查/)
+  await assert.rejects(reopened.verifyForExecution('fixture', entries.fixture), /完整检查/)
   assert.deepEqual(reopened.declaredPlugins().map(item => item.provider_key), ['boss-recruiting'], 'The failed payload is withdrawn from every future dispatch snapshot')
-  assert.deepEqual(reopened.resolveEntries({ weixin: 'legacy', wecom: 'legacy' }), { 'boss-recruiting': entries['boss-recruiting'] })
+  assert.deepEqual(reopened.resolveEntries({ fixture: 'legacy', wecom: 'legacy' }), { 'boss-recruiting': entries['boss-recruiting'] })
   assert.deepEqual(probes, ['ai.aidwork.boss-recruiting'], 'A damaged file or manifest cannot even execute version or doctor')
   await reopened.import(signed)
-  const repaired = reopened.resolveEntries({}).weixin
-  assert.notEqual(repaired, entries.weixin, 'A repaired release gets a new independent proof')
-  await assert.rejects(reopened.verifyForExecution('weixin', entries.weixin), /完整检查/)
-  await reopened.verifyForExecution('weixin', repaired)
-  assert.deepEqual(probes, ['ai.aidwork.boss-recruiting', 'ai.aidwork.weixin'])
+  const repaired = reopened.resolveEntries({}).fixture
+  assert.notEqual(repaired, entries.fixture, 'A repaired release gets a new independent proof')
+  await assert.rejects(reopened.verifyForExecution('fixture', entries.fixture), /完整检查/)
+  await reopened.verifyForExecution('fixture', repaired)
+  assert.deepEqual(probes, ['ai.aidwork.boss-recruiting', 'ai.aidwork.fixture'])
 })
 test('disabled state survives higher-version upgrade and repeated imports never re-enable it', async t => {
   const { store } = fixture(t); await store.initialize(); const first = await pack(); await store.import(first)
@@ -368,17 +370,17 @@ test('same-package reinstall repairs damaged files atomically and preserves a di
   const { store, options, home } = fixture(t); await store.initialize()
   const bytes = await pack(); await store.import(bytes)
   const id = store.list()[0].installation_id
-  const originalEntry = store.resolveEntries({}).weixin
+  const originalEntry = store.resolveEntries({}).fixture
   const originalInventory = JSON.parse(readFileSync(join(home, 'plugins/inventory.json'), 'utf8'))
   await store.import(bytes)
-  assert.equal(store.resolveEntries({}).weixin, originalEntry, 'A healthy identical release is an idempotent no-op')
+  assert.equal(store.resolveEntries({}).fixture, originalEntry, 'A healthy identical release is an idempotent no-op')
   writeFileSync(originalEntry, 'damaged')
   await store.disable(id); await store.import(bytes)
   assert.equal(store.list()[0].installation_id, id); assert.equal(store.list()[0].enabled, false)
   const repairedInventory = JSON.parse(readFileSync(join(home, 'plugins/inventory.json'), 'utf8'))
   assert.notEqual(repairedInventory.records[0].directory, originalInventory.records[0].directory)
   const reopened = new PluginStore(options); await reopened.initialize(); await reopened.enable(id)
-  assert.equal(readFileSync(reopened.resolveEntries({}).weixin, 'utf8'), 'export {}', 'Trusted same-package repair must restore the actual payload, not only readiness metadata')
+  assert.equal(readFileSync(reopened.resolveEntries({}).fixture, 'utf8'), 'export {}', 'Trusted same-package repair must restore the actual payload, not only readiness metadata')
 })
 test('rollback keeps retained signed release identities immutable after reopening without a separate history ledger', async t => {
   const { store, options, home } = fixture(t); await store.initialize()
@@ -409,46 +411,46 @@ test('fatal version/dependency probe failure rolls back before inventory commit'
 })
 test('uninstall tombstone survives restart and prevents a configured legacy entry from reappearing', async t => {
   const { store, options, home } = fixture(t); await store.initialize(); await store.import(await pack())
-  await store.import(await pack({ version: '1.1.0', release: 'weixin-2' }))
+  await store.import(await pack({ version: '1.1.0', release: 'fixture-2' }))
   await store.import(await pack({ provider: 'ai.aidwork.wecom', release: 'wecom-1' }))
   mkdirSync(join(home, 'journal')); writeFileSync(join(home, 'journal/old.jsonl'), 'original unknown send')
-  await store.uninstall(store.list().find(plugin => plugin.plugin_id === 'ai.aidwork.weixin').installation_id)
+  await store.uninstall(store.list().find(plugin => plugin.plugin_id === 'ai.aidwork.fixture').installation_id)
   assert.equal(readdirSync(join(home, 'plugins/releases')).length, 1, 'Uninstall reclaims both large versions of its own provider, retaining the other installed provider')
   assert.equal(readFileSync(join(home, 'journal/old.jsonl'), 'utf8'), 'original unknown send')
   const reopened = new PluginStore(options); await reopened.initialize()
   assert.equal(reopened.list().length, 1)
-  const entries = reopened.resolveEntries({ weixin: 'old-path', 'boss-recruiting': 'boss-path' })
-  assert.equal(entries.weixin, undefined); assert.equal(entries['boss-recruiting'], 'boss-path')
+  const entries = reopened.resolveEntries({ fixture: 'old-path', 'boss-recruiting': 'boss-path' })
+  assert.equal(entries.fixture, undefined); assert.equal(entries['boss-recruiting'], 'boss-path')
   assert.ok(entries.wecom)
   await reopened.import(await pack())
-  assert.ok(reopened.resolveEntries({}).weixin, 'The signed offline package can reinstall after its old payload was collected')
+  assert.ok(reopened.resolveEntries({}).fixture, 'The signed offline package can reinstall after its old payload was collected')
 })
 test('corruption affects only its own plugin and no unsigned local metadata can make it ready', async t => {
   const { store, options, home } = fixture(t); await store.initialize(); await store.import(await pack()); await store.import(await pack({ provider: 'ai.aidwork.wecom', release: 'wecom-1' }))
   const inventory = JSON.parse(readFileSync(join(home, 'plugins/inventory.json'), 'utf8'))
-  const weixin = inventory.records.find(record => record.plugin_id === 'ai.aidwork.weixin')
-  writeFileSync(join(home, 'plugins/releases', weixin.directory, 'payload/dist/cli.js'), 'tampered')
+  const damaged = inventory.records.find(record => record.plugin_id === 'ai.aidwork.fixture')
+  writeFileSync(join(home, 'plugins/releases', damaged.directory, 'payload/dist/cli.js'), 'tampered')
   const reopened = new PluginStore(options); await reopened.initialize()
-  assert.equal(reopened.list().find(plugin => plugin.plugin_id === 'ai.aidwork.weixin').ready, false)
+  assert.equal(reopened.list().find(plugin => plugin.plugin_id === 'ai.aidwork.fixture').ready, false)
   assert.equal(reopened.list().find(plugin => plugin.plugin_id === 'ai.aidwork.wecom').ready, true)
-  assert.equal(reopened.resolveEntries({ weixin: 'legacy' }).weixin, undefined)
+  assert.equal(reopened.resolveEntries({ fixture: 'legacy' }).fixture, undefined)
 })
 test('successful upgrade bounds retained packages without deleting another provider or unknown business evidence', async t => {
   const { store, home } = fixture(t); await store.initialize()
   const releases = join(home, 'plugins/releases')
   const directory = provider => JSON.parse(readFileSync(join(home, 'plugins/inventory.json'), 'utf8')).records.find(record => record.plugin_id === provider).directory
   await store.import(await pack())
-  const first = directory('ai.aidwork.weixin')
+  const first = directory('ai.aidwork.fixture')
   await store.import(await pack({ release: 'wecom-1', provider: 'ai.aidwork.wecom' }))
   const other = directory('ai.aidwork.wecom')
-  await store.import(await pack({ version: '1.1.0', release: 'weixin-2' }))
-  const previous = directory('ai.aidwork.weixin')
+  await store.import(await pack({ version: '1.1.0', release: 'fixture-2' }))
+  const previous = directory('ai.aidwork.fixture')
   const orphan = join(releases, randomUUID()); mkdirSync(orphan); writeFileSync(join(orphan, 'archive.zip'), 'incomplete staging')
   const outside = mkdtempSync(join(tmpdir(), 'plugin-cleanup-outside-')); t.after(() => rmSync(outside, { recursive: true, force: true }))
   writeFileSync(join(outside, 'keep.txt'), 'not owned by the plugin store')
   symlinkSync(outside, join(releases, randomUUID()), process.platform === 'win32' ? 'junction' : 'dir')
   mkdirSync(join(home, 'journal')); writeFileSync(join(home, 'journal/old.jsonl'), 'unknown send receipt')
-  await store.import(await pack({ version: '1.2.0', release: 'weixin-3' }))
+  await store.import(await pack({ version: '1.2.0', release: 'fixture-3' }))
   assert.equal(existsSync(join(releases, first)), false, 'The third installation must not retain every historical OCR payload')
   assert.ok(existsSync(join(releases, previous)), 'Keep one immediately previous version for an explicit rollback')
   assert.ok(existsSync(join(releases, other)), 'Maintenance of one provider does not collect another installed provider')
@@ -474,27 +476,27 @@ test('interrupted install uses the atomic inventory both before and after a rele
     releasesProbed.push(root); return { ready: true }
   })
   await store.initialize(); await store.import(await pack())
-  const originalEntry = store.resolveEntries({}).weixin
+  const originalEntry = store.resolveEntries({}).fixture
   writeFileSync(join(home, 'plugins/pending.json'), JSON.stringify({ version: 1, action: 'import', installation_id: store.list()[0].installation_id }))
   const beforeCommit = new PluginStore(options); await beforeCommit.initialize()
-  assert.equal(beforeCommit.resolveEntries({}).weixin, originalEntry, 'An intent before commit must leave the old active release usable')
+  assert.equal(beforeCommit.resolveEntries({}).fixture, originalEntry, 'An intent before commit must leave the old active release usable')
   await beforeCommit.import(await pack({ version: '1.1.0', release: 'new-committed' }))
-  const committedEntry = beforeCommit.resolveEntries({}).weixin
+  const committedEntry = beforeCommit.resolveEntries({}).fixture
   writeFileSync(join(home, 'plugins/pending.json'), JSON.stringify({ version: 1, action: 'import', installation_id: beforeCommit.list()[0].installation_id }))
   const afterCommit = new PluginStore(options); await afterCommit.initialize()
-  assert.equal(afterCommit.resolveEntries({}).weixin, committedEntry, 'A crash after commit must not roll back the already committed release')
+  assert.equal(afterCommit.resolveEntries({}).fixture, committedEntry, 'A crash after commit must not roll back the already committed release')
   assert.equal(afterCommit.list()[0].release_id, 'new-committed')
   assert.equal(releasesProbed.length, 4, 'Reopening verifies only committed releases and does not replay installation or an unrelated selected package')
 })
 test('failed pending cleanup preserves committed tools and retries the next plugin write in the same host', async t => {
   const { store, options, home } = fixture(t); await store.initialize(); await store.import(await pack())
-  const entry = store.resolveEntries({}).weixin
+  const entry = store.resolveEntries({}).fixture
   const inventoryFile = join(home, 'plugins/inventory.json')
   const committed = readFileSync(inventoryFile, 'utf8')
   const pending = join(home, 'plugins/pending.json')
   mkdirSync(pending)
   const reopened = new PluginStore(options); await reopened.initialize()
-  assert.equal(reopened.resolveEntries({}).weixin, entry, 'A failed unlink of installation intent cannot disable a verified active package')
+  assert.equal(reopened.resolveEntries({}).fixture, entry, 'A failed unlink of installation intent cannot disable a verified active package')
   assert.equal(reopened.list()[0].ready, true); assert.match(reopened.list()[0].reason, /中断标记无法清理/)
   const upgrade = await pack({ version: '1.1.0', release: 'after-cleanup' })
   await assert.rejects(reopened.import(upgrade), error => error.code === 11 && /目录权限/.test(error.message))
@@ -506,11 +508,11 @@ test('failed pending cleanup preserves committed tools and retries the next plug
 })
 test('listing an installed plugin is a cached metadata read without repeating doctor', async t => {
   let probes = 0
-  const { store } = fixture(t, async () => { probes++; return { ready: false, reason: '请登录微信' } })
+  const { store } = fixture(t, async () => { probes++; return { ready: false, reason: '请登录目标应用' } })
   await store.initialize(); await store.import(await pack())
   for (let i = 0; i < 5; i++) {
-    assert.equal(store.list()[0].reason, '请登录微信')
-    assert.ok(store.resolveEntries({}).weixin)
+    assert.equal(store.list()[0].reason, '请登录目标应用')
+    assert.ok(store.resolveEntries({}).fixture)
   }
   assert.equal(probes, 1, 'Opening the plugin list cannot launch diagnostic processes repeatedly')
 })
@@ -522,22 +524,22 @@ test('old CLI without a scheduling declaration shows 需要升级插件 and is e
   assert.equal(summary.enabled, true)
   assert.equal(summary.ready, false)
   assert.match(summary.reason, /需要升级插件（缺少调度声明）/)
-  assert.deepEqual(store.resolveEntries({ weixin: 'legacy' }), {}, '无声明插件不进入执行解析，其他插件照常（legacy 直配也不复活）')
+  assert.deepEqual(store.resolveEntries({ fixture: 'legacy' }), {}, '无声明插件不进入执行解析，其他插件照常（legacy 直配也不复活）')
   assert.deepEqual(store.declaredPlugins(), [], '无声明插件不参与派生装配与并行上报')
   // 声明版本损坏的更高版本包照常验签安装，仍按无声明门禁显示
-  await store.import(await pack({ version: '1.1.0', release: 'release-broken', declared: { version: 2, tools: [{ name: 'weixin_status' }] } }))
+  await store.import(await pack({ version: '1.1.0', release: 'release-broken', declared: { version: 2, tools: [{ name: 'fixture_status' }] } }))
   assert.match(store.list()[0].reason, /需要升级插件（缺少调度声明）/)
   await store.import(await pack({ version: '1.2.0', release: 'release-2' }))
   assert.equal(store.list()[0].ready, true, '升级到带声明版本即恢复接入')
   assert.equal(store.list()[0].reason, undefined)
-  assert.ok(store.resolveEntries({}).weixin)
-  assert.deepEqual(store.declaredPlugins().map(plugin => plugin.plugin_id), ['ai.aidwork.weixin'])
+  assert.ok(store.resolveEntries({}).fixture)
+  assert.deepEqual(store.declaredPlugins().map(plugin => plugin.plugin_id), ['ai.aidwork.fixture'])
 })
 test('damaged declaration is treated as no declaration, not a rejection', async t => {
   const { store } = fixture(t)
   await store.initialize()
   // 声明引用未知工具名：验签不拒包（宽松解析），但按无声明处理
-  await store.import(await pack({ declared: { version: 1, tools: [{ name: 'weixin_missing' }] } }))
+  await store.import(await pack({ declared: { version: 1, tools: [{ name: 'fixture_missing' }] } }))
   assert.match(store.list()[0].reason, /需要升级插件（缺少调度声明）/)
   assert.deepEqual(store.resolveEntries({}), {})
 })
@@ -561,15 +563,15 @@ test('runtime-unknown plugin joins execution from its own declaration without ru
   assert.ok(entry, 'entry 指向签名包 payload 入口')
 })
 
-test('安装白名单：默认构造拒绝第 4 方身份；信任配置含第 4 方身份（providers 同源派生）即安装成功', async t => {
+test('安装白名单：默认构造拒绝第 3 方身份；信任配置含第 3 方身份（providers 同源派生）即安装成功', async t => {
   const fourth = 'ai.aidwork.resume-tool'
   const { store, options } = fixture(t, async () => ({ ready: true }), [fourth])
   await store.initialize()
-  // 默认名单（FIRST_PARTY_PROVIDERS 三方）不放行第 4 方身份（镜像 runtimeHost 无信任配置回退）
+  // 默认名单（FIRST_PARTY_PROVIDERS 两方：boss-recruiting、wecom）不放行第 3 方身份（镜像 runtimeHost 无信任配置回退）
   const defaultStore = new PluginStore({ ...options, providers: undefined })
   await defaultStore.initialize()
   await assert.rejects(async () => defaultStore.import(await pack({ provider: fourth, declared: false })), error => error.code === 3)
-  // 信任配置含第 4 方身份（trust root providers + 安装白名单同源派生，镜像 runtimeHost 装配）：安装成功
+  // 信任配置含第 3 方身份（trust root providers + 安装白名单同源派生，镜像 runtimeHost 装配）：安装成功
   await store.import(await pack({ provider: fourth, tools: [
     { name: 'resume_parse', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
   ] }))

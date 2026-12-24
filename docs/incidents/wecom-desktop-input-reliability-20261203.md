@@ -41,5 +41,5 @@
 ## 后续沉淀
 
 - [桌面客户端输入操作实现规范](../guides/development/desktop-client-operation-reliability.md)规定六类基本操作的首选实现、失败恢复和合并条件。
-- [微信 CLI 输入与操作可靠性计划](../plans/plan-weixin-cli-input-reliability.md)安排微信优先复现，以及其他客户端后续盘点。
+- 微信 CLI 输入与操作可靠性计划（已删除）安排微信优先复现，以及其他客户端后续盘点。
 - [企微 W41–W48 开发验证](../plans/plan-wecom-cli-group-chat-experiment.md#开发进度)保留每项修改、旧版和修复后对照、独立测试与 CR 记录。

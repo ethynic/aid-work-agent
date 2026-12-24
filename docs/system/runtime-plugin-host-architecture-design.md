@@ -16,7 +16,7 @@
 
 同一 Electron 工程提供独立 Runtime 客户端和完整 Agent Desktop。两种产品复用 Runtime core，但产品身份、目录及入口分别配置。Runtime 可在同机或专用异机运行；新任务固定设备/workspace 的协议仍依赖 H2，不把现有全局 selected device 当作新任务绑定。
 
-第一部分只包含 Runtime UI、BOSS/weixin/wecom 第一方离线插件安装管理及既有 Device 执行兼容。第三方 ZIP 导入、解释器环境管理、AI 分析、设备技能动态登记和新脚本执行链属于第二部分，保留第4～6节设计，当前不实现，也不是第一部分依赖。
+第一部分只包含 Runtime UI、BOSS/wecom 第一方离线插件安装管理及既有 Device 执行兼容。第三方 ZIP 导入、解释器环境管理、AI 分析、设备技能动态登记和新脚本执行链属于第二部分，保留第4～6节设计，当前不实现，也不是第一部分依赖。（原第一方微信插件随 2026-12-24 微信 CLI 删除下线。）
 
 安装即本机使用授权；成功安装默认 enabled=true，实际条件另行决定 ready。无额外插件批准或默认逐次弹窗。身份、配对、设备使用关系、既有调用许可、取消及桌面锁继续生效。
 
@@ -125,7 +125,7 @@ Node 固定22.23.3 / Windows x64 / ABI127；Host 资源从模块路径解析，�
 
 ## 8. 第一方插件与迁移
 
-BOSS/weixin/wecom 是独立按需安装的 MCP 包，空 Host 可配对、联网和诊断。客户机无需 npm/Git/系统 Python；第一方包包含批准工具所需依赖，不将源码仓库/experiments/venv 路径当发行输入。
+BOSS/wecom 是独立按需安装的 MCP 包，空 Host 可配对、联网和诊断。客户机无需 npm/Git/系统 Python；第一方包包含批准工具所需依赖，不将源码仓库/experiments/venv 路径当发行输入。
 
 管理安装记录及停用/卸载墓碑优先于显式 legacy 入口，不能回退手工入口绕过停用。单包坏损/缺失不阻断其他包或空 Host。独立布局的出包和验收使用[统一打包手册](../guides/deployment/runtime-boss-release-guide.md)，旧内嵌 BOSS 交付记录仅供历史追溯。
 
