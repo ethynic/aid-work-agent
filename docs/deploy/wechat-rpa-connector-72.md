@@ -209,3 +209,23 @@ ssh ubuntu@192.168.200.72 'docker run --rm \
 | 绑定列表 | `docker run --rm -v .../connector_data:/data wechat_rpa_connector:latest bootstrap list` |
 | 密钥轮换 | 重跑 §3.3 扫描覆盖 keys JSON → 重启连接器（平台侧 rotate-token 走绑定详情页） |
 | 停止/启停 selkies | 连接器 `docker compose stop wechat_rpa_connector`；selkies 异常属人工处置（守护脚本 `scripts/wechat_guardian.sh` 只管微信进程，不重启容器） |
+
+## 7. 真机调优补录（2026-12-24 验收轮）
+
+13. **搜一搜弹窗抢焦点清空主窗口 a11y 树**：搜索定位会话会唤起搜一搜弹窗
+    （WeChatAppEx，窗口标题同为「微信」）且发送后不自动关闭；弹窗持有焦点
+    期间主窗口 look 间歇只剩窗口头（实测最长 37s+），会话定位全部扑空。
+    修复：sender 每次发送前/搜索后按 `app_id=WeChatAppEx` 关闭残留弹窗，
+    窗口选择优先 `app_id=wechat`（master 3015b540a）。
+14. **出站轮询间隔配置链**：平台绑定 config `poll_interval_sec` 经绑定详情/
+    心跳响应下发；连接器 sender 已接（master aa4f2f580），lan-72 .env 另有
+    `WRC_POLL_INTERVAL_SEC=10` 兜底。当前绑定下发 10s。
+15. **wx2 发送驱动**：`/home/ubuntu/wechat-selkies/wx2_send.sh "<群名>" "<文本>"`
+    （驱动 wx2 desktop API :3201 敲入，凭据 `connector/secrets.env.wx2` 0600）。
+    仅供真机测试用。
+16. **expire_at 时区定版**：出站过期一律由平台 api 进程内转绝对 epoch 下发
+    （master 0cbf97060）；`extract(epoch from ...)` 与下发字符串两种形态均已
+    证伪（PG 对无时区 timestamp 按 UTC 解释 / 连接器容器时区可能为 UTC）。
+17. **出站游标恒以 serial id 为基准**（master a6f2920ff）：手工/外部数据
+    outbound_id≠id 会把游标顶死（响应无 items 时 cursor 原样回显，无法自愈），
+    需手工改连接器 state.db `meta.outbound_cursor:{bind_id}`。
