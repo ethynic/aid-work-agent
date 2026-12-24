@@ -262,7 +262,22 @@ class BindRuntime:
         ts = status.get("ts") or 0
         if not ts:
             return True  # 状态文件未生成（启动初期）不误报掉线
-        return (time.time() - ts) < (self.settings.monitor_output_timeout_sec * 2)
+        if (time.time() - ts) >= (self.settings.monitor_output_timeout_sec * 2):
+            return False
+        # F3（2026-12-24 真机发现）：微信客户端进程死亡但监控器仍活跃、状态文件
+        # 照常刷新的形态下，旧语义（仅看监控器存活+状态新鲜）恒报在线，
+        # account_offline 告警永不触发（wx1 实测客户端死亡 3.5h 无告警）。
+        # 补 desktop 主窗口存在性判据——与 sender 发送路径同源：窗口不在即发不了，
+        # 运营上就是掉线。desktop API 异常时保持在线语义（API 抖动不误报），
+        # 平台侧 account_offline 本就要求连续 3 轮心跳为 false 才告警，单次抖动安全。
+        desktop = self.sender.desktop
+        if desktop is None:
+            return True
+        try:
+            return desktop.find_wechat_window() is not None
+        except Exception:
+            log.debug("bind=%s wechat_online desktop 探测失败（按在线处理）", self.bind_id)
+            return True
 
     def _targets_status(self, status: dict):
         chats = {c.get("chat_id"): c for c in (status.get("chats") or [])}
