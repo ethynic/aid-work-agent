@@ -448,3 +448,28 @@ def test_prepare_send_does_not_block_account_alert_message():
     assert configuration == {'webhook_url': 'https://qyapi.example/hook'}
     assert payload == {'text': 'body'}
     assert ttl >= 1
+
+
+class TestWechatRpaInboxWhitelist:
+    """wechat_rpa 断联通知进收件箱（2026-12-24 真机测试补：M5 漏加白名单，
+    通知落库但铃铛不显示）。"""
+
+    def test_wechat_rpa_events_in_inbox_whitelist(self):
+        from src.notifications.repository import NotificationRepository
+        for event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
+                           'wechat_rpa.config_drift'):
+            assert event_type in NotificationRepository.INBOX_EVENT_TYPES
+
+    def test_inbox_link_channels_page(self):
+        from unittest.mock import MagicMock
+        from src.notifications.repository import NotificationRepository
+        subject = MagicMock(tenant_id='t1')
+        for event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
+                           'wechat_rpa.config_drift'):
+            link = NotificationRepository._inbox_link(
+                event_type, {}, subject, notification_ref='n1')
+            assert link == '/t/t1/channels'
+        # 无租户（异常形态）不拼假地址
+        subject_none = MagicMock(tenant_id=None)
+        assert NotificationRepository._inbox_link(
+            'wechat_rpa.account_offline', {}, subject_none, notification_ref='n1') is None

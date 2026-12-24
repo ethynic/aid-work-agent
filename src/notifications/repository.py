@@ -1048,7 +1048,11 @@ class NotificationRepository:
     INBOX_EVENT_TYPES = ('billing.credit_low','billing.tenant_expiry','abuse.rule_triggered',
                          'task.completed','task.failed','task.waiting_input','task.paused',
                          'task.needs_action','task.manual_rejected','lead.captured',
-                         'wecom.account_offline')
+                         'wecom.account_offline',
+                         # wechat_rpa 断联通知（2026-12-24 真机测试补：M5 漏加白名单
+                         # 导致通知落库但铃铛不显示）；含 12-24 新增 config_drift
+                         'wechat_rpa.connector_offline','wechat_rpa.account_offline',
+                         'wechat_rpa.config_drift')
 
     @staticmethod
     def _inbox_link(event_type, params, subject, notification_ref=None, share_key=None):
@@ -1082,6 +1086,14 @@ class NotificationRepository:
                 return None
             return (f"/t/{quote(str(tenant), safe='')}/wecom-agent/proxy"
                     f"?task={quote(str(task_id), safe='')}")
+        if event_type in ('wechat_rpa.connector_offline', 'wechat_rpa.account_offline',
+                          'wechat_rpa.config_drift'):
+            # wechat_rpa 断联通知跳渠道配置页（绑定列表含告警徽章与登录二维码
+            # 展示，绑定详情弹层由此页打开）；缺租户（异常形态）不拼假地址。
+            tenant = subject.tenant_id
+            if not tenant:
+                return None
+            return f"/t/{quote(str(tenant), safe='')}/channels"
         if event_type != 'abuse.rule_triggered':
             return None
         tenant_id = params.get('tenant_id') or subject.tenant_id
