@@ -1,11 +1,12 @@
 """OutboundSender 单测：过期放弃、重投幂等不重复敲入、熔断、拟人间隔、ACK。"""
 
 import time
+from unittest.mock import patch
 
 import pytest
 
 from connector.config import Settings
-from connector.sender import OutboundSender, _to_epoch
+from connector.sender import OutboundSender, SelkiesDesktop, _to_epoch
 from connector.state import LocalState
 
 
@@ -139,3 +140,45 @@ class TestEpoch:
         assert _to_epoch(1734315600) == 1734315600.0
         assert _to_epoch("2030-01-01 00:00:00") > time.time()
         assert _to_epoch("garbage") == 0.0
+
+
+class TestWindowPick:
+    """主窗口选择与弹窗清理（2026-12-24 真机：搜一搜弹窗抢焦点清空主窗口树）。"""
+
+    def _mk(self):
+        return SelkiesDesktop("https://x", "u", "p")
+
+    def test_prefers_appid_wechat(self):
+        d = self._mk()
+        windows = {"windows": [
+            {"id": 12, "title": "微信", "app_id": "WeChatAppEx"},
+            {"id": 10, "title": "微信", "app_id": "wechat"},
+        ]}
+        with patch.object(d, "_get", return_value=windows):
+            assert d.find_wechat_window() == 10
+
+    def test_title_fallback(self):
+        d = self._mk()
+        windows = {"windows": [
+            {"id": 10, "title": "微信", "app_id": "unknown-app"},
+        ]}
+        with patch.object(d, "_get", return_value=windows):
+            assert d.find_wechat_window() == 10
+
+    def test_close_popups_keeps_main(self):
+        d = self._mk()
+        windows = {"windows": [
+            {"id": 10, "title": "微信", "app_id": "wechat"},
+            {"id": 12, "title": "微信", "app_id": "WeChatAppEx"},
+            {"id": 13, "title": "其他页面", "app_id": "WeChatAppEx"},  # 非微信标题不关
+        ]}
+        calls = []
+
+        def fake_tool(name, **kw):
+            calls.append((name, kw))
+            return {"text": "ok"}
+
+        with patch.object(d, "_get", return_value=windows), \
+                patch.object(d, "_tool", side_effect=fake_tool):
+            d.close_popup_windows(10)
+        assert calls == [("window", {"action": "close", "window": 12})]

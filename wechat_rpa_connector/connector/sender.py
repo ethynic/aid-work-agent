@@ -109,6 +109,17 @@ class SelkiesDesktop:
         m = re.search(r'\[e(\d+)\] text [^\n]*\[focused\]', look_text)
         return ("e" + m.group(1)) if m else None
 
+    def _find_input_box(self, look_text, chat_name):
+        """聊天输入框定位：focused text 优先，text 控件名==会话名兜底
+        （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）。"""
+        inp = self._find_focused_text(look_text)
+        if inp:
+            return inp
+        for ref, line in self._parse_lines(look_text):
+            if "text " in line and self._quoted(line) == chat_name:
+                return ref
+        return None
+
     def _find_send_button(self, look_text):
         """发送按钮（未禁用态）。"""
         for ref, line in self._parse_lines(look_text):
@@ -121,16 +132,46 @@ class SelkiesDesktop:
         """GET /desktop 窗口列表找微信主窗口 id（窗口 id 每次现查）。
 
         窗口列表条目字段为 title（无 name）——两者都匹配。
+        app_id 区分主窗口（'wechat'）与内嵌浏览器弹窗（'WeChatAppEx'，搜一搜/
+        小程序——标题同为「微信」，若误选弹窗后续 look 全空）。
         """
         data = self._get("/desktop")
         windows = data.get("windows") if isinstance(data, dict) else data
+        fallback = None
         for w in (windows or []):
             if not isinstance(w, dict):
                 continue
             name = str(w.get("title") or "") + str(w.get("name") or "")
             if name == "微信" or name == "wechat" or "微信" in name or "WeChat" in name:
-                return w.get("id")
-        return None
+                if str(w.get("app_id") or "") == "wechat":
+                    return w.get("id")
+                if fallback is None:
+                    fallback = w.get("id")
+        return fallback
+
+    def close_popup_windows(self, keep_id):
+        """关闭微信内嵌浏览器弹窗（app_id=WeChatAppEx，搜一搜/小程序等）。
+
+        2026-12-24 真机定位：弹窗持有焦点期间主窗口 a11y 树间歇清空（look
+        只剩窗口头），发送定位全部扑空。搜索定位会话后弹窗会残留，故每次
+        发送前清理；弹窗关闭时焦点自动回到主窗口。
+        """
+        try:
+            data = self._get("/desktop")
+        except Exception:
+            return
+        windows = data.get("windows") if isinstance(data, dict) else data
+        for w in (windows or []):
+            if not isinstance(w, dict) or w.get("id") == keep_id:
+                continue
+            is_popup = (str(w.get("app_id") or "") == "WeChatAppEx"
+                        and (w.get("title") or "") == "微信")
+            if is_popup:
+                try:
+                    self._tool("window", action="close", window=w.get("id"))
+                    time.sleep(0.5)
+                except Exception:
+                    pass
 
     # ---- 动作 ----
 
@@ -162,31 +203,52 @@ class SelkiesDesktop:
             if wid is None:
                 return "failed", False, "wechat window not found"
 
-            # 1) 打开会话
+            # 0) 清理内嵌浏览器弹窗（搜一搜/小程序）：弹窗抢焦点会让主窗口树清空
+            self.close_popup_windows(wid)
+            wid = self.find_wechat_window() or wid
+
+            # 1) 打开会话。定位失败重试 3 次（2026-12-24 真机：瞬时 UI 状态/look
+            #    空返回导致单次 look 双扑空，极速失败）；会话已开（输入框已在）
+            #    时短路，避免搜索兜底误判。
+            opened = False
             out = self._look(wid)
-            ref = self._find_list_item(out, chat_name)
-            if ref is None:
-                search_ref, _ = self._find_line(out, "搜索", role="TextBox")
-                if search_ref is None:
-                    search_ref, _ = self._find_line(out, "搜索")
-                if search_ref is None:
-                    return "failed", False, "search box not found"
-                self.click(search_ref)
-                time.sleep(0.3)
-                self.type_text(chat_name)
-                time.sleep(1.2)
-                # 重新 look 取新引用（搜索弹窗/列表已变）
-                out = self._look(wid)
+            for _ in range(3):
+                if self._find_input_box(out, chat_name):
+                    opened = True  # 会话已打开（上次发送残留），直接进入敲入
+                    break
                 ref = self._find_list_item(out, chat_name)
                 if ref is not None:
                     self.click(ref)
                     time.sleep(0.5)
-                else:
-                    # 兜底：回车选中第一个结果
-                    self.press("Return")
-                    time.sleep(0.5)
-            else:
-                self.click(ref)
+                    opened = True
+                    break
+                search_ref, _ = self._find_line(out, "搜索", role="TextBox")
+                if search_ref is None:
+                    search_ref, _ = self._find_line(out, "搜索")
+                if search_ref is not None:
+                    self.click(search_ref)
+                    time.sleep(0.3)
+                    self.type_text(chat_name)
+                    time.sleep(1.2)
+                    # 搜索关键词会唤起搜一搜弹窗（WeChatAppEx）抢焦点，
+                    # 先关弹窗再回读主窗口（否则 look 空树）
+                    self.close_popup_windows(wid)
+                    # 重新 look 取新引用（搜索弹窗/列表已变）
+                    out = self._look(wid)
+                    ref = self._find_list_item(out, chat_name)
+                    if ref is not None:
+                        self.click(ref)
+                        time.sleep(0.5)
+                    else:
+                        # 兜底：回车选中第一个结果
+                        self.press("Return")
+                        time.sleep(0.5)
+                    opened = True
+                    break
+                time.sleep(1.5)
+                out = self._look(wid)
+            if not opened:
+                return "failed", False, "session not located (list/search/input all missed)"
                 time.sleep(0.5)
 
             # 2) 输入框（focused text 控件）敲入正文
@@ -196,16 +258,10 @@ class SelkiesDesktop:
             inp = None
             for _ in range(5):
                 out = self._look(wid)
-                inp = self._find_focused_text(out)
+                inp = self._find_input_box(out, chat_name)
                 if inp:
                     break
                 time.sleep(1.2)
-            if inp is None:
-                out = self._look(wid)
-                for ref, line in self._parse_lines(out):
-                    if "text " in line and self._quoted(line) == chat_name:
-                        inp = ref
-                        break
             if inp is None:
                 log.warning("wechat 发送失败 chat=%r 输入框未定位（look 重试 5 次）", chat_name)
                 return "failed", False, "input box not found"
