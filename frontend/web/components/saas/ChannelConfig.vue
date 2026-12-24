@@ -2735,19 +2735,28 @@ async function handleDelete(configId: string) {
   }
 }
 
+// 断联通知深链（/channels?binding=xxx）：自动打开对应绑定详情弹层
+// （告警徽章 + 登录二维码展示；链接来自站内信 _inbox_link）。
+// 两条路径都要覆盖：① 直接带 query 进入页面（onMounted，等 loadChannels
+// 完成后查）；② 已停在本页时点站内信 router.push 仅变 query——组件被复用
+// 不会重新挂载，必须 watch query 变化（2026-12-24 真机测试反馈）。
+function tryOpenBindingDeeplink() {
+  const bindId = String(route.query.binding || '')
+  if (!bindId) return
+  const ch = channels.value.find((c: any) => c.config_id === bindId)
+  if (ch && ch.channel_type === 'wechat_rpa') {
+    openWrcDetail(ch)
+  }
+  // 打开后清掉 query，刷新不残留；清空引发的 watch 回调由空值守卫跳过
+  router.replace({ query: { ...route.query, binding: undefined } })
+}
+
+watch(() => route.query.binding, () => tryOpenBindingDeeplink())
+
 onMounted(async () => {
   await loadChannels()
   loadAvailableSubagents()
   loadTenantUsers()
-  // 断联通知深链（/channels?binding=xxx）：自动打开对应绑定详情弹层
-  // （告警徽章 + 登录二维码展示；链接来自站内信 _inbox_link）
-  const bindId = String(route.query.binding || '')
-  if (bindId) {
-    const ch = channels.value.find((c: any) => c.config_id === bindId)
-    if (ch && ch.channel_type === 'wechat_rpa') {
-      openWrcDetail(ch)
-    }
-    router.replace({ query: { ...route.query, binding: undefined } })
-  }
+  tryOpenBindingDeeplink()
 })
 </script>
