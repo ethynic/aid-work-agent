@@ -115,8 +115,10 @@
 
 ### 本轮发现（登记待办）
 
-- **F1 @前缀回显历史成员**：LLM 回复以 @夜未央 开头（模仿上下文里上一轮提问者），render_reply 见 `@` 开头跳过补 @提问者 → 提问者高方看不到指向自己的回复。B1 修复（strip_own_mention）只剥离 @机器人/@提问者 回显，不覆盖 @其他成员。修复方向：at_self 直答路径回复强制剥任何 `@` 前缀并补 @本次提问者。
-- **F2 sent_unverified 连锁熔断误伤**：微信客户端重登后渲染慢，`_sent_check` look 回读连续 5 次找不到新消息文本 → verified=0 从严计入 → 熔断降级（fails=5）→ sender 压住全部后续发送（日志「人工介入后重启恢复」，重启连接器才恢复；outbound 31 被压 6.5 分钟）。消息实际均已落群，无真实失败。修复方向：unverified 与 failed 分开计数/提高阈值；或 _sent_check 增加消息库回读兜底（监控器读到的群消息即视为已核实）。
+- **F1 @前缀回显历史成员**：LLM 回复以 @夜未央 开头（模仿上下文里上一轮提问者），render_reply 见 `@` 开头跳过补 @提问者 → 提问者高方看不到指向自己的回复。B1 修复（strip_own_mention）只剥离 @机器人/@提问者 回显，不覆盖 @其他成员。
+  **✅ 已修复并真机验证**（分支 fix/wechat-rpa-f1-mention-f2-unverified-circuit，5257ed7e5，已合并 master 66671d68c 并发布 agent2）：render_reply 统一 strip_leading_mention 剥任何开头 @提及 再补 @本次提问者（@后无分隔符保守形态沿用旧口径）。真机：@小团长 你好 → 回复 37 `@高方 …` sent（33s）。
+- **F2 sent_unverified 连锁熔断误伤**：微信客户端重登后渲染慢，`_sent_check` look 回读连续 5 次找不到新消息文本 → verified=0 从严计入 → 熔断降级（fails=5）→ sender 压住全部后续发送（日志「人工介入后重启恢复」，重启连接器才恢复；outbound 31 被压 6.5 分钟）。消息实际均已落群，无真实失败。
+  **✅ 已修复并真机验证**（同分支）：failed 维持原阈值（5）熔断；sent_unverified 单独 unverified_streak 计数、3 倍阈值（15）才熔断；verified 恢复双清零；心跳 sender 快照透出 unverified_streak。真机：37 unverified（streak=1，心跳实证 circuit_open=false）→ 38 照常 sent（16:45:10）不再压住。
 - **F3 account_offline 告警盲区**：wx1 微信客户端死亡近 3.5h（11:56-15:25），连接器容器健康心跳照常，告警扫描未报 account_offline——心跳 wechat_online 语义未覆盖「客户端进程死亡但连接器活着」形态，仅事后留 connector_send_fail 熔断痕迹。
   **✅ 已修复并真机验证**（分支 fix/wechat-rpa-account-offline-window-check，3cec435cc）：连接器 `_wechat_online` 补 desktop 主窗口存在性判据（与 sender 发送路径同源；desktop 异常保持在线语义防抖）。真机验证：16:08:42 杀 wx1 微信进程 → 16:11:54 告警快照出现 `account_offline: wechat_online_false_3`（3 轮心跳×60s+扫描，~3 分钟，符合设计阈值）→ 手机确认登录恢复后 `online=True`、告警自动清除。待合并 master。
 - **环境**：wx1/wx2 微信客户端同日死亡（根因未查，疑似长时间运行资源问题）——M6 长跑验收需把「客户端进程存活监控+自动恢复」纳入 guardian.sh 职责。
