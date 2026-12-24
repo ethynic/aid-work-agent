@@ -74,10 +74,38 @@ def strip_reply_mention_echo(reply_text: str, account_name: str, sender_name: st
     return text
 
 
+def strip_leading_mention(text: str) -> str:
+    """剥离回复开头的 @提及 token（@名 + U+2005/空格 分隔），不论 @的是谁。
+
+    F1（2026-12-24 真机）：LLM 模仿上下文回复了历史提问者（@夜未央），render_reply
+    旧口径「@ 开头跳过补前缀」导致本次提问者收不到指向自己的回复。渠道纪律：群聊
+    回复统一指向 @本次提问者，LLM 回显任何成员的 @ 都剥掉。
+    保守边界：@ 后无分隔符（U+2005/空格）的形态不剥（如 @xxx正文 连写，区分不了
+    提及与正文，误剥会吃掉正文）；有意 @所有人 的场景会被本口径覆盖为 @提问者
+    （渠道回复统一指向提问者，属预期行为）。
+    """
+    text = (text or "").lstrip()
+    if not text.startswith("@"):
+        return text
+    rest = text[1:]
+    for i, ch in enumerate(rest):
+        if ch in (" ", "\t") or ch == U2005:
+            stripped = rest[i:].lstrip(" \t" + U2005)
+            return stripped if stripped else text
+    return text
+
+
 def render_reply(reply_text: str, sender_name: str, chat_type: str) -> str:
-    """回复渲染（设计 §6.2）：群聊 @提问者（U+2005 文字 @），平台端完成后下发。"""
-    text = reply_text or ""
-    if chat_type == "group" and sender_name and not text.startswith("@"):
+    """回复渲染（设计 §6.2）：群聊 @提问者（U+2005 文字 @），平台端完成后下发。
+
+    F1 口径（2026-12-24）：统一剥掉 LLM 回显的开头 @提及（@机器人/@提问者/@任意
+    历史成员），再补 @本次提问者——@ 开头不再跳过补前缀。
+    """
+    text = strip_leading_mention(reply_text or "")
+    if text.startswith("@"):
+        # 剥不掉的 @ 形态（@后无分隔符，保守不剥）——沿用旧口径原样返回，不补前缀
+        return text
+    if chat_type == "group" and sender_name:
         return "@%s%s%s" % (sender_name, U2005, text)
     return text
 

@@ -66,7 +66,26 @@ class TestRender:
         assert render_reply("好的", "陆伟", "direct") == "好的"
 
     def test_already_at(self):
-        assert render_reply("@陆伟 好", "陆伟", "group") == "@陆伟 好"
+        # F1 后统一剥 @提及 再补标准 U+2005 前缀（空格分隔的旧形态也被规整）
+        out = render_reply("@陆伟 好", "陆伟", "group")
+        assert out.startswith("@陆伟" + chr(0x2005))
+        assert "好" in out
+
+    def test_echo_other_member_rewritten_to_sender(self):
+        # F1（2026-12-24 真机）：LLM 回显历史提问者 @夜未央，应剥掉并补 @本次提问者
+        out = render_reply("@夜未央" + chr(0x2005) + "押金要先还电池", "高方", "group")
+        assert out.startswith("@高方" + chr(0x2005))
+        assert "押金要先还电池" in out
+        assert "夜未央" not in out
+
+    def test_echo_bot_name_rewritten(self):
+        out = render_reply("@小团长 你好", "高方", "group")
+        assert out.startswith("@高方" + chr(0x2005))
+        assert "你好" in out
+
+    def test_at_mention_without_separator_kept(self):
+        # 保守边界：@ 后无分隔符区分不了提及与正文，不剥、不补前缀
+        assert render_reply("@所有人注意安全", "高方", "group") == "@所有人注意安全"
 
 class TestStripMention:
     """自身 @提及剥离（2026-12-24 真机事故：回复回显 @机器人 导致前缀错乱）。"""
