@@ -210,11 +210,15 @@ def scan_once() -> Dict[str, Any]:
                 continue
             if alert_type not in state["alerts"]:
                 continue
+            # 漂移通知 detail 传空：reason 码（account_name_mismatch）是运维口径，
+            # 面向租户的恢复指引走 no_detail 文案（绑定详情「退出并重新登录」）
+            drift_detail = "" if alert_type == "config_drift" \
+                else (state["alerts"][alert_type].get("reason") or "")
             ok = publish_binding_alert(
                 bind.get("tenant_id") or "", alert_type, bind_id,
                 account_name=row["account_name"],
                 account_wxid=snap.get("account_wxid") or config.get("account_wxid") or "",
-                detail=state["alerts"][alert_type].get("reason") or "",
+                detail=drift_detail,
                 # 漂移通知带接管账号昵称（配置侧预期值，文案与实际登录名对比）
                 expected_account_name=config.get("account_name") or "")
             if ok:

@@ -494,4 +494,20 @@ async def heartbeat(bind_id: str, request: Request):
         "disabled": disabled,
         "config_drift": drift,
         "activated": activated,
+        # 连接器指令信箱（读即删，TTL 600s 兜底）：漂移恢复「退出并重新登录」，
+        # 连接器 RPA 退出后下轮心跳判掉线并抓二维码上报
+        "logout_requested": _pop_logout_cmd(bind_id),
     }
+
+
+def _pop_logout_cmd(bind_id: str) -> bool:
+    """读指令信箱并删除（一次性消费）。异常时按无指令处理，不影响心跳。"""
+    try:
+        cmd = get_cached(CacheKeys.WECHAT_RPA_CMD, bind_id)
+        if isinstance(cmd, dict) and cmd.get("action") == "logout_relogin":
+            delete_cached(CacheKeys.WECHAT_RPA_CMD, bind_id)
+            logger.info("wechat_rpa 下发退出重登指令 bind=%s", bind_id)
+            return True
+    except Exception:
+        logger.opt(exception=True).error("wechat_rpa 指令信箱读取失败 bind=%s", bind_id)
+    return False

@@ -584,6 +584,16 @@ export async function getWechatRpaLoginQrTicket(configId: string): Promise<{ suc
   return res.json()
 }
 
+/** 漂移恢复「退出并重新登录」：置连接器指令信箱（心跳响应下发，读即删） */
+export async function logoutWechatRpaRelogin(configId: string): Promise<{ success: boolean; already_pending?: boolean; message?: string }> {
+  const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/logout-relogin`, {
+    method: 'POST',
+    headers: getSaasAuthHeader()
+  })
+  if (!res.ok) throw new Error('退出指令下发失败')
+  return res.json()
+}
+
 /** 轮换连接器 token：新明文仅此一次返回 */
 export async function rotateWechatRpaToken(configId: string): Promise<{ success: boolean; connector_token_plaintext?: string }> {
   const res = await fetch(`${API_BASE}/channels/wechat-rpa/${configId}/rotate-token`, {

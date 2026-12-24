@@ -238,3 +238,32 @@ class TestHeartbeatLoginQr:
         rt.sender.desktop.screenshot.side_effect = RuntimeError("boom")
         rt._send_heartbeat()
         assert "login_qr" not in client.heartbeats[0]
+
+
+class TestLogoutCommand:
+    """退出重登指令（漂移恢复）：心跳响应消费触发 RPA 退出。"""
+
+    def _mk(self, env, client):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, client)
+        rt.fetch_detail()
+        return rt
+
+    def test_logout_requested_triggers_execute(self, env, monkeypatch):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        calls = []
+        monkeypatch.setattr("connector.logout.execute_logout",
+                            lambda desktop: calls.append(desktop) or {"ok": True, "via": "menu_exit", "error": ""})
+        rt.sender.desktop = MagicMock()
+        rt._consume_heartbeat_response({"ok": True, "logout_requested": True})
+        assert len(calls) == 1 and calls[0] is rt.sender.desktop
+
+    def test_no_logout_flag_no_execute(self, env, monkeypatch):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        calls = []
+        monkeypatch.setattr("connector.logout.execute_logout",
+                            lambda desktop: calls.append(desktop) or {"ok": False, "via": "", "error": "x"})
+        rt._consume_heartbeat_response({"ok": True})
+        assert calls == []

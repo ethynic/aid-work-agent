@@ -8,13 +8,14 @@ token 轮换、状态机流转。归属 /api/saas/channels 前缀下，
 连接器侧接口（inbound/outbound/heartbeat）在 src/saas/api/wechat_rpa.py，勿混。
 """
 
+import time
 from typing import Any, Dict
 
 from fastapi import APIRouter, Request
 from loguru import logger
 
 from src.api.api_errors import ApiError
-from src.core.cache_utils import CacheKeys, delete_cached, get_cached
+from src.core.cache_utils import CacheKeys, delete_cached, get_cached, set_cached
 from src.channels.wechat_rpa import rate_limit
 from src.channels.wechat_rpa.alerts import load_state
 from src.saas.api.tenant_auth import require_admin
@@ -247,3 +248,29 @@ async def login_qr_ticket(config_id: str, request: Request):
                                    ttl_seconds=LOGIN_QR_TICKET_TTL_SECONDS)
     return {"success": True, "ticket": ticket,
             "expires_in": LOGIN_QR_TICKET_TTL_SECONDS}
+
+
+@router.post("/{config_id}/logout-relogin")
+@audit_action(BehaviorAction.UPDATE, BehaviorResourceType.CONFIG, id_arg="config_id")
+async def logout_relogin(config_id: str, request: Request):
+    """漂移恢复「退出并重新登录」：置连接器指令信箱（心跳响应下发，读即删）。
+
+    连接器 RPA 退出当前登录账号 → 登录窗出现 → 掉线态心跳抓登录二维码上报
+    → 本页二维码卡与断联通知出示二维码 → 用绑定的微信扫码恢复，漂移清除。
+    连接器离线期间指令 TTL 600s 兜底过期，恢复后需重新触发。
+    """
+    _load_own_bind(request, config_id)
+    from src.core.cache_utils import CacheKeys, get_cached, set_cached
+    existing = get_cached(CacheKeys.WECHAT_RPA_CMD, config_id)
+    if isinstance(existing, dict) and existing.get("action") == "logout_relogin":
+        return {"success": True, "already_pending": True,
+                "message": "退出指令已在途（等待连接器心跳拉取，约 1 分钟）"}
+    set_cached(CacheKeys.WECHAT_RPA_CMD, config_id, value={
+        "action": "logout_relogin",
+        "ts": int(time.time()),
+    }, ttl=600)
+    logger.info("wechat_rpa 漂移恢复指令已置入 bind=%s (by %s)",
+                config_id, require_admin(request).get("user_id"))
+    return {"success": True, "already_pending": False,
+            "message": "退出指令已下发：连接器将在 1 分钟内退出当前账号，"
+                       "随后本页与断联通知将出示登录二维码"}

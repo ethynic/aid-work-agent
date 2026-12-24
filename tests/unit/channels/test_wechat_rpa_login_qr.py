@@ -260,10 +260,33 @@ class TestRender:
             {"bind_id": "b1", "alert_type": "config_drift", "account_name": "别人家的号", "detail": "",
              "expected_account_name": "小团长"})
         assert "别人家的号" in body and "小团长" in body
-        assert "selkies" in body  # no_detail 恢复指引
+        assert "退出并重新登录" in body  # no_detail 恢复指引（新按钮口径）
 
     def test_strict_dto_accepts_new_fields(self):
         from src.notifications.events import WechatRpaBindingAlertParameters
         p = WechatRpaBindingAlertParameters(
             bind_id="b1", alert_type="account_offline", qr_url="https://x/y", expected_account_name="小团长")
         assert p.qr_url == "https://x/y" and p.expected_account_name == "小团长"
+
+
+class TestLogoutCmdMailbox:
+    """退出重登指令信箱：读即删、非本指令动作不消费。"""
+
+    def test_pop_consumes_once(self, fake_redis):
+        from src.saas.api.wechat_rpa import _pop_logout_cmd
+        from src.core.cache_utils import CacheKeys, set_cached
+        set_cached(CacheKeys.WECHAT_RPA_CMD, "b1",
+                   value={"action": "logout_relogin", "ts": 1}, ttl=600)
+        assert _pop_logout_cmd("b1") is True
+        assert _pop_logout_cmd("b1") is False  # 读即删
+
+    def test_unknown_action_not_consumed(self, fake_redis):
+        from src.saas.api.wechat_rpa import _pop_logout_cmd
+        from src.core.cache_utils import CacheKeys, set_cached
+        set_cached(CacheKeys.WECHAT_RPA_CMD, "b1",
+                   value={"action": "other"}, ttl=600)
+        assert _pop_logout_cmd("b1") is False
+
+    def test_empty_mailbox(self, fake_redis):
+        from src.saas.api.wechat_rpa import _pop_logout_cmd
+        assert _pop_logout_cmd("missing") is False

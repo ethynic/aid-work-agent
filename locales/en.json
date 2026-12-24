@@ -209,5 +209,5 @@
   "notifications.wechat_rpa_account_offline.qr_line": "Open this link to view the login QR code and scan it with WeChat (the QR refreshes with each connector heartbeat; the link is valid for 1 hour. If the QR has expired, retry later or open the selkies web page to scan): {url}",
   "notifications.wechat_rpa_config_drift.title": "WeChat channel login account mismatch",
   "notifications.wechat_rpa_config_drift.body": "The WeChat account \"{account}\" logged in on the connector desktop does not match the configured takeover account \"{expected}\". Monitoring and auto-reply are paused; the account owner must take action. {detail}",
-  "notifications.wechat_rpa_config_drift.no_detail": "Open the selkies web page, log out of the current account, and scan to log in with the bound WeChat account; the alert clears automatically after recovery."
+  "notifications.wechat_rpa_config_drift.no_detail": "The tenant admin should click \"Log out & re-login\" on the binding detail page. The connector will log out the current account and present a login QR code; scan it with the bound WeChat account to recover. The alert clears automatically after recovery."
 }

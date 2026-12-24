@@ -209,5 +209,5 @@
   "notifications.wechat_rpa_account_offline.qr_line": "点开链接查看登录二维码并用微信扫码登录（二维码随连接器心跳实时刷新，链接1小时内有效；若提示二维码已过期，请稍后重试或打开 selkies 网页扫码）：{url}",
   "notifications.wechat_rpa_config_drift.title": "微信渠道登录账号不符",
   "notifications.wechat_rpa_config_drift.body": "连接器桌面实际登录的微信账号「{account}」与绑定的接管账号「{expected}」不符，监控与自动回复已暂停，需账号所有者处理。{detail}",
-  "notifications.wechat_rpa_config_drift.no_detail": "请打开 selkies 网页退出当前登录的账号，用绑定的微信重新扫码登录；恢复后告警自动解除。"
+  "notifications.wechat_rpa_config_drift.no_detail": "请租户管理员在绑定详情页点击「退出并重新登录」，连接器将退出当前账号并出示登录二维码，用绑定的微信扫码即可恢复；恢复后告警自动解除。"
 }

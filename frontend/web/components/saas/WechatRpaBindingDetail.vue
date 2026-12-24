@@ -29,6 +29,16 @@
           <BaseBadge v-if="detail.rate.circuit_open" intent="warning">{{ $t('saasChannel.channelConfig.wechatRpa.detail.circuitOpen') }}</BaseBadge>
           <span v-if="detail.heartbeat.monitor && detail.heartbeat.monitor.last_error" class="text-danger-600">{{ detail.heartbeat.monitor.last_error }}</span>
         </div>
+        <!-- 登录账号不符（漂移）恢复动作：RPA 退出错误账号 → 出示二维码 -->
+        <div v-if="detail.alerts.config_drift" class="mt-2 rounded-lg border border-warning-200 bg-warning-50 p-3">
+          <p class="text-sm font-medium text-default">{{ $t('saasChannel.channelConfig.wechatRpa.detail.driftTitle') }}</p>
+          <p class="text-xs text-muted mt-1">{{ $t('saasChannel.channelConfig.wechatRpa.detail.driftHint') }}</p>
+          <BaseButton intent="primary" size="sm" class="mt-2" :disabled="logoutReloginLoading"
+            @click="handleLogoutRelogin">
+            {{ logoutReloginLoading ? $t('common.state.loading') : $t('saasChannel.channelConfig.wechatRpa.detail.logoutReloginBtn') }}
+          </BaseButton>
+          <p v-if="logoutReloginSent" class="text-xs text-success-700 mt-1">{{ logoutReloginMessage }}</p>
+        </div>
         <!-- 掉线期登录二维码（断联恢复）：账号掉线时连接器心跳持续上报重渲二维码 -->
         <div v-if="detail.alerts.account_offline" class="mt-2 rounded-lg border border-default bg-canvas p-3">
           <p class="text-sm font-medium text-default">{{ $t('saasChannel.channelConfig.wechatRpa.detail.loginQrTitle') }}</p>
@@ -78,7 +88,7 @@ import { useI18n } from 'vue-i18n'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
-import { getWechatRpaBindingDetail, getWechatRpaOutbound, getWechatRpaLoginQrTicket, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
+import { getWechatRpaBindingDetail, getWechatRpaOutbound, getWechatRpaLoginQrTicket, logoutWechatRpaRelogin, type WechatRpaBindingDetail as Detail, type WechatRpaOutboundRecord } from '@/api/saasTenant'
 
 const props = defineProps<{ modelValue: boolean; configId: string }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; changed: [] }>()
@@ -129,9 +139,48 @@ async function loadLoginQr() {
   }
 }
 
+// 漂移恢复「退出并重新登录」：防重复提交守卫（in-flight 标志 + 入口检查 +
+// finally 复位），指令在途后轮询详情，掉线告警出现即展示二维码
+const logoutReloginLoading = ref(false)
+const logoutReloginSent = ref(false)
+const logoutReloginMessage = ref('')
+let logoutPollTimer: number | null = null
+
+async function handleLogoutRelogin() {
+  if (!props.configId || logoutReloginLoading.value) return
+  if (!window.confirm(t('saasChannel.channelConfig.wechatRpa.detail.logoutReloginConfirm'))) return
+  logoutReloginLoading.value = true
+  try {
+    const res = await logoutWechatRpaRelogin(props.configId)
+    logoutReloginSent.value = true
+    logoutReloginMessage.value = res.message || t('saasChannel.channelConfig.wechatRpa.detail.logoutReloginSent')
+    if (!logoutPollTimer) {
+      // 指令在途：轮询详情，连接器执行后掉线告警出现 → 二维码卡自动展示
+      logoutPollTimer = window.setInterval(() => {
+        if (!props.modelValue) return
+        loadAll()
+        if (detail.value?.alerts?.account_offline) {
+          loadLoginQr()
+          if (logoutPollTimer) { window.clearInterval(logoutPollTimer); logoutPollTimer = null }
+        }
+      }, 15_000)
+    }
+  } catch (e: any) {
+    logoutReloginMessage.value = e?.message || ''
+  } finally {
+    logoutReloginLoading.value = false
+  }
+}
+
 watch(() => [props.modelValue, detail.value?.alerts?.account_offline], ([open, offline]) => {
   if (open && offline) loadLoginQr()
-  if (!open) { loginQrUrl.value = ''; loginQrError.value = false }
+  if (!open) {
+    loginQrUrl.value = ''
+    loginQrError.value = false
+    if (logoutPollTimer) { window.clearInterval(logoutPollTimer); logoutPollTimer = null }
+    logoutReloginSent.value = false
+    logoutReloginMessage.value = ''
+  }
 })
 
 async function loadAll() {

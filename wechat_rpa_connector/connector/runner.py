@@ -266,6 +266,20 @@ class BindRuntime:
         else:
             self.config_drift = False
         self.sender.paused = bool(self.config_drift) or bool(self.disabled)
+        # 退出重登指令（漂移恢复，2026-12-24）：租户管理员在绑定详情页触发，
+        # 平台经心跳响应下发；执行后下轮心跳自然判掉线并抓二维码上报
+        if resp.get("logout_requested"):
+            self._execute_logout_command()
+
+    def _execute_logout_command(self):
+        from .logout import execute_logout
+        log.info("bind=%s 收到退出重登指令，开始 RPA 退出登录", self.bind_id)
+        result = execute_logout(self.sender.desktop)
+        if result.get("ok"):
+            log.info("bind=%s 退出登录完成（via=%s），等待扫码", self.bind_id, result.get("via"))
+        else:
+            log.warning("bind=%s 退出登录未完成 via=%s err=%s（下轮指令重试需平台侧重新下发）",
+                        self.bind_id, result.get("via"), result.get("error"))
 
     def _wechat_online(self, status: dict) -> bool:
         if not self.monitor.alive():
