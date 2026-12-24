@@ -13,8 +13,11 @@ from src.channels.wechat_rpa.pipeline import (
     mode_triggered,
     render_reply,
     resolve_chat_id,
+    strip_own_mention,
+    strip_reply_mention_echo,
     try_acquire_merge_window,
     verify_connector_token,
+    _merge_question,
     _parse_judge_content,
 )
 
@@ -69,6 +72,56 @@ class TestRender:
 
     def test_already_at(self):
         assert render_reply("@陆伟 好", "陆伟", "group") == "@陆伟 好"
+
+
+class TestStripMention:
+    """自身 @提及剥离（2026-12-24 真机事故：回复回显 @机器人 导致前缀错乱）。"""
+
+    def test_strip_own_mention_u2005(self):
+        # 微信原生形态：@昵称 + U+2005 + 正文
+        text = "@小团长" + chr(0x2005) + "你好"
+        assert strip_own_mention(text, "小团长") == "你好"
+
+    def test_strip_own_mention_space(self):
+        assert strip_own_mention("@小团长 你好", "小团长") == "你好"
+
+    def test_no_own_mention(self):
+        assert strip_own_mention("@其他人 你好", "小团长") == "@其他人 你好"
+        assert strip_own_mention("你好", "小团长") == "你好"
+
+    def test_empty_account(self):
+        assert strip_own_mention("@小团长 你好", "") == "@小团长 你好"
+
+    def test_mention_only(self):
+        assert strip_own_mention("@小团长" + chr(0x2005), "小团长") == ""
+
+    def test_strip_reply_echo(self):
+        text = "@小团长 您好～我在线"
+        assert strip_reply_mention_echo(text, "小团长", "高方") == "您好～我在线"
+
+    def test_strip_reply_echo_sender(self):
+        # LLM 直接 @提问者 回显时同样剥离，交给 render_reply 统一补前缀
+        text = "@高方 您好～我在线"
+        assert strip_reply_mention_echo(text, "小团长", "高方") == "您好～我在线"
+
+    def test_strip_reply_no_echo(self):
+        assert strip_reply_mention_echo("您好", "小团长", "高方") == "您好"
+
+
+class TestMergeQuestionStrip:
+    def test_merge_strips_own_mention(self):
+        msgs = [
+            {"text": "@小团长" + chr(0x2005) + "你好", "metadata": {"sender_name": "高方"}},
+            {"text": "在吗", "metadata": {"sender_name": "陆伟"}},
+        ]
+        out = _merge_question(msgs, "小团长")
+        assert "高方: 你好" in out
+        assert "陆伟: 在吗" in out
+        assert "小团长" not in out
+
+    def test_merge_keeps_raw_without_account(self):
+        msgs = [{"text": "@小团长 你好", "metadata": {"sender_name": "高方"}}]
+        assert _merge_question(msgs) == "高方: @小团长 你好"
 
 
 class TestSensitive:

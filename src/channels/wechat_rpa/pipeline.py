@@ -57,6 +57,28 @@ def is_sensitive(text: str) -> bool:
     return any(w in (text or "") for w in SENSITIVE_WORDS)
 
 
+def strip_own_mention(text: str, account_name: str) -> str:
+    """剥离消息开头的机器人自身 @提及（微信群原生形态：@昵称 + U+2005/空格分隔）。
+
+    背景：@ 直答路径若把 "@小团长 你好" 原样传给 LLM，回复会模仿开头回显 @机器人，
+    导致 render_reply 判定 "以 @ 开头" 跳过补 @提问者 前缀（2026-12-24 真机事故）。
+    """
+    text = (text or "").strip()
+    if not account_name or not text.startswith("@" + account_name):
+        return text
+    rest = text[len(account_name) + 1:]
+    return rest.lstrip(" \t" + U2005).strip()
+
+
+def strip_reply_mention_echo(reply_text: str, account_name: str, sender_name: str) -> str:
+    """剥离回复开头的 @提及 回显（机器人自身名或提问者名），便于统一补 @提问者 前缀。"""
+    text = (reply_text or "").strip()
+    for name in (account_name, sender_name):
+        if name and text.startswith("@" + name):
+            return strip_own_mention(text, name)
+    return text
+
+
 def render_reply(reply_text: str, sender_name: str, chat_type: str) -> str:
     """回复渲染（设计 §6.2）：群聊 @提问者（U+2005 文字 @），平台端完成后下发。"""
     text = reply_text or ""
@@ -310,12 +332,17 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
     return rows
 
 
-def _merge_question(messages: List[Dict[str, Any]]) -> str:
-    """窗口内多条触发消息合并为一次回答的问题文本（发送者前缀拼接）。"""
+def _merge_question(messages: List[Dict[str, Any]], account_name: str = "") -> str:
+    """窗口内多条触发消息合并为一次回答的问题文本（发送者前缀拼接）。
+
+    account_name 用于剥离消息文本开头的机器人自身 @提及，防止 LLM 模仿回显。
+    """
     lines = []
     for m in messages:
         sender = (m.get("metadata") or {}).get("sender_name") or ""
-        text = m.get("text") or ""
+        text = strip_own_mention(m.get("text") or "", account_name)
+        if not text:
+            continue
         lines.append("%s: %s" % (sender, text) if sender else text)
     return "\n".join(lines)[:4000]
 
@@ -391,7 +418,11 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
         write_audit_record(session_id, tenant_id, question, "draft", "敏感域转人工确认")
         return
 
-    rendered = render_reply(reply_text, _last_sender_name(msg_ids), chat_type)
+    sender_name = _last_sender_name(msg_ids)
+    # 剥离 LLM 可能回显的 @提及（@机器人 / @提问者），统一由 render_reply 补 @提问者
+    reply_text = strip_reply_mention_echo(
+        reply_text, (config.get("account_name") or ""), sender_name)
+    rendered = render_reply(reply_text, sender_name, chat_type)
     target_id = ("group:%s" % chat_id) if chat_type == "group" else ("direct:%s" % chat_id)
     # 风控计数与熔断（设计 §8.1，M4）：熔断/超限期间入站照常落库、只暂停回复，
     # 恢复不补发（suppressed_rate_limit 落库标注）
@@ -475,7 +506,11 @@ async def delayed_merged_judgment(bind: Dict[str, Any], session_id: str, tenant_
                                "not_triggered", reason or "llm_not_business")
             return
         update_messages_metadata(msg_ids, {"triggered": True, "judge_reason": reason})
-        question = _merge_question(msgs)
+        question = _merge_question(msgs, (bind.get("config") or {}).get("account_name") or "")
+        if not question.strip():
+            # 窗口内全是 @机器人 空消息（无正文），不回答避免噪音
+            update_messages_metadata(msg_ids, {"triggered": False, "judge_reason": "own_mention_only"})
+            return
         await answer_session(bind, session_id, tenant_id, chat_id, chat_type, question,
                              msg_ids, source_client_msg_id=anchor_msg.get("client_msg_id"))
     except Exception:
@@ -503,10 +538,20 @@ async def schedule_judgment(bind: Dict[str, Any], msg: Dict[str, Any], session_i
                                "not_triggered", "config_drift")
             return
         if triggered:
+            # 剥离自身 @提及后再传给 LLM，防止回复回显 @机器人（2026-12-24 真机事故）
+            question = strip_own_mention(msg.get("text") or "",
+                                         (bind.get("config") or {}).get("account_name") or "")
+            if not question and chat_type == "group":
+                # 纯 @机器人 无正文（如只发了个 @），不回答避免噪音
+                update_messages_metadata([msg["message_id"]],
+                                         {"triggered": False, "judge_reason": "own_mention_only"})
+                write_audit_record(session_id, tenant_id, msg.get("text") or "",
+                                   "not_triggered", "own_mention_only")
+                return
             update_messages_metadata([msg["message_id"]], {"triggered": True, "judge_reason": reason})
             asyncio.create_task(
                 answer_session(bind, session_id, tenant_id, chat_id, chat_type,
-                               msg.get("text") or "", [msg["message_id"]],
+                               question, [msg["message_id"]],
                                source_client_msg_id=msg.get("client_msg_id")))
         else:
             update_messages_metadata([msg["message_id"]], {"triggered": False, "judge_reason": reason})

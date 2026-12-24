@@ -105,6 +105,16 @@ class TestHeartbeat:
         assert [t["chat_id"] for t in rt.target_filter.targets] == ["999@chatroom"]
         assert rt.poll_interval_sec == 120
 
+    def test_poll_interval_reaches_sender(self, env):
+        """平台下发 poll_interval_sec 须同步注入出站发送线程（2026-12-24 断链修复）。"""
+        rt = self._mk(env, FakeClient(DETAIL))
+        # 绑定详情下发路径
+        rt.apply_detail(dict(DETAIL, poll_interval_sec=10))
+        assert rt.sender.poll_interval_sec == 10
+        # 心跳响应下发路径
+        rt._consume_heartbeat_response({"ok": True, "poll_interval_sec": 15})
+        assert rt.sender.poll_interval_sec == 15
+
     def test_disabled_flag_in_response(self, env):
         rt = self._mk(env, FakeClient(DETAIL, {"ok": True, "disabled": True}))
         rt._send_heartbeat()

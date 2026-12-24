@@ -268,6 +268,8 @@ class OutboundSender:
         self.consecutive_fail = 0
         self.circuit_open = False
         self.paused = False  # 平台侧配置漂移/停用态：暂停发送（消息仍拉取暂存，按 expire_at 过期放弃）
+        # 出站轮询间隔：None = 用 default_poll_interval_sec；平台下发配置后由 BindRuntime 注入
+        self.poll_interval_sec = None
         self.stats = {"sent": 0, "failed": 0, "expired": 0, "sent_unverified": 0}
 
     # ---- 游标持久化 ----
@@ -285,7 +287,8 @@ class OutboundSender:
     def run(self):
         self.load_cursor()
         while not self.stop_event.is_set():
-            interval = self.settings.default_poll_interval_sec
+            # 平台下发的 poll_interval_sec 优先（绑定详情/心跳响应注入），缺省回落环境配置
+            interval = self.poll_interval_sec or self.settings.default_poll_interval_sec
             try:
                 self._poll_once()
             except Exception as e:
