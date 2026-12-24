@@ -40,6 +40,11 @@ def execute_logout(desktop) -> dict:
         wid = desktop.find_wechat_window()
         if wid is None:
             return {"ok": False, "via": "", "error": "wechat window not found"}
+        # 锁定态处理（真机 2026-12-24：菜单键盘导航可能命中「锁定」，且微信
+        # Linux 有自动锁定）——先点「解锁以继续使用」，等主窗口 a11y 恢复；
+        # 解锁若需手机确认而未完成，返回明确错误（租户解锁后重试按钮）
+        if _handle_locked(desktop, wid):
+            return {"ok": False, "via": "locked", "error": "wechat locked (unlock not confirmed on phone)"}
         more_ref = _find_more_ref(desktop, wid)
         if more_ref is None:
             return {"ok": False, "via": "", "error": "更多 button not found"}
@@ -72,11 +77,38 @@ def execute_logout(desktop) -> dict:
 
 
 def _find_more_ref(desktop, wid):
-    """主窗口 look 找「更多」按钮 ref（行含 [eN] 前缀；取首个=外层按钮）。"""
-    for ref, line in desktop._parse_lines(desktop._look(wid)):
-        if 'button "更多"' in line:
-            return ref
+    """主窗口 look 找「更多」按钮 ref（行含 [eN] 前缀；取首个=外层按钮）。
+
+    look 有瞬时空返回/树不完整形态（sender 同款经验），重试 3 次。"""
+    for attempt in range(3):
+        for ref, line in desktop._parse_lines(desktop._look(wid)):
+            if 'button "更多"' in line:
+                return ref
+        time.sleep(1.0)
     return None
+
+
+def _handle_locked(desktop, wid) -> bool:
+    """窗口是否锁定态；是则点「解锁以继续使用」并等解锁完成。
+
+    返回 True = 仍锁定（无法继续）；False = 未锁定或已解锁。"""
+    for attempt in range(3):
+        text = desktop._look(wid)
+        if "已被锁定" not in text:
+            return False  # 未锁定（含 look 空返回时按未锁定处理，由 more 重试兜底）
+        if not _click_button(desktop, text, "解锁以继续使用"):
+            time.sleep(1.5)
+            continue
+        # 等解锁完成（手机确认可能需要数秒），主窗口 a11y 恢复 = 锁定标签消失
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            time.sleep(2.0)
+            text = desktop._look(wid)
+            if "已被锁定" not in text:
+                time.sleep(1.0)
+                return False
+        return True  # 解锁未被确认，仍锁定
+    return True
 
 
 def _wechat_window_ids(desktop) -> set:
