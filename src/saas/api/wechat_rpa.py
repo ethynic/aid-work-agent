@@ -309,7 +309,7 @@ async def outbound_poll(bind_id: str, request: Request,
         cur = conn.cursor()
         cur.execute(
             "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-            " text, extract(epoch from expire_at) AS expire_at FROM wechat_rpa_outbound"
+            " text, expire_at FROM wechat_rpa_outbound"
             " WHERE bind_id = %s AND status = 'pending' AND id > %s"
             "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
             " ORDER BY id LIMIT %s",
@@ -328,7 +328,10 @@ async def outbound_poll(bind_id: str, request: Request,
                 "kind": row["kind"],
                 "reply_to_client_msg_id": row["reply_to_client_msg_id"],
                 "text": row["text"],
-                "expire_at": int(row["expire_at"]) if row["expire_at"] else None,
+                # expire_at 以入库原始本地时间串下发（连接器 _to_epoch 按本地时区解析）。
+                # 禁用 extract(epoch from ...)：PG 对无时区 timestamp 按 UTC 解释，
+                # 比本地时间快 8h，过期判断永不成立（2026-12-24 真机 TC-07 发现）
+                "expire_at": str(row["expire_at"]) if row["expire_at"] else None,
                 "reference_msg": None,
             })
     return {"cursor": items[-1]["outbound_id"] if items else cursor, "items": items}
