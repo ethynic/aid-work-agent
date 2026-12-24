@@ -182,3 +182,46 @@ class TestWindowPick:
                 patch.object(d, "_tool", side_effect=fake_tool):
             d.close_popup_windows(10)
         assert calls == [("window", {"action": "close", "window": 12})]
+
+
+class TestInputBoxLocate:
+    """输入框定位：focused text 必须校验会话名（2026-12-24 真机串群事故——
+    上一发送残留会话仍打开时，focused 命中即短路导致回复发进错误会话）。"""
+
+    def _mk(self):
+        return SelkiesDesktop("https://x", "u", "p")
+
+    LOOK_WRONG_OPEN = (
+        '[e1] list item "智能体测试 时间 10:22"\n'
+        '[e7] text "智能体测试" [focused]\n'
+        '[e8] button "发送"\n'
+    )
+    LOOK_RIGHT_OPEN = (
+        '[e1] list item "微信聊天AI客服 时间 10:59"\n'
+        '[e7] text "微信聊天AI客服" [focused]\n'
+        '[e8] button "发送"\n'
+    )
+    LOOK_NO_FOCUSED = (
+        '[e1] list item "微信聊天AI客服 时间 10:59"\n'
+        '[e5] text "微信聊天AI客服"\n'
+        '[e8] button "发送"\n'
+    )
+
+    def test_focused_wrong_session_rejected(self):
+        """残留会话的 focused 输入框不得命中——返回 None 走列表/搜索切会话。"""
+        d = self._mk()
+        assert d._find_input_box(self.LOOK_WRONG_OPEN, "微信聊天AI客服") is None
+
+    def test_focused_matching_session_accepted(self):
+        d = self._mk()
+        assert d._find_input_box(self.LOOK_RIGHT_OPEN, "微信聊天AI客服") == "e7"
+
+    def test_focused_empty_name_rejected(self):
+        """focused 但 a11y 名为空（渲染未就绪）不凑数——宁可失败不可发错会话。"""
+        d = self._mk()
+        look = '[e7] text "" [focused]\n[e5] text "微信聊天AI客服"\n'
+        assert d._find_input_box(look, "微信聊天AI客服") == "e5"
+
+    def test_name_match_without_focused(self):
+        d = self._mk()
+        assert d._find_input_box(self.LOOK_NO_FOCUSED, "微信聊天AI客服") == "e5"

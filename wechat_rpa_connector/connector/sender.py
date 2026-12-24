@@ -110,14 +110,26 @@ class SelkiesDesktop:
         return ("e" + m.group(1)) if m else None
 
     def _find_input_box(self, look_text, chat_name):
-        """聊天输入框定位：focused text 优先，text 控件名==会话名兜底
-        （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）。"""
-        inp = self._find_focused_text(look_text)
-        if inp:
-            return inp
+        """聊天输入框定位：focused text 优先，但 **a11y 名必须等于目标会话名**
+        ——「会话已开」短路不能拿当前打开的其他会话的输入框凑数，否则回复会
+        敲进错误会话（2026-12-24 真机串群事故：上一发送残留的会话仍打开，
+        focused 命中即短路，回复发进智能体测试群而非目标群）；text 控件名
+        ==会话名兜底（聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）。"""
+        focused = self._find_focused_text(look_text)
+        if focused:
+            line = self._line_by_ref(look_text, focused)
+            if line is not None and self._quoted(line) == chat_name:
+                return focused
         for ref, line in self._parse_lines(look_text):
             if "text " in line and self._quoted(line) == chat_name:
                 return ref
+        return None
+
+    def _line_by_ref(self, look_text, ref):
+        """look 文本 → 指定 ref 的控件行（无则 None）。"""
+        for r, line in self._parse_lines(look_text):
+            if r == ref:
+                return line
         return None
 
     def _find_send_button(self, look_text):

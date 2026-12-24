@@ -5,6 +5,7 @@
 自举：引导文件（bind_id+token）→ 平台首拉绑定详情 → 待连接 → 启用。
 """
 
+import json
 import logging
 import os
 import threading
@@ -34,6 +35,7 @@ class BindRuntime:
         self.local = entry.get("local") or {}
         self.connector_version = connector_version
 
+        self._targets_sig = None  # 监控对象列表签名（变化检测）
         self.detail = None
         self.target_filter = TargetFilter([])
         self.trigger_mode = ""
@@ -92,7 +94,7 @@ class BindRuntime:
     def apply_detail(self, detail: dict):
         self.detail = detail
         config = detail.get("config") or {}
-        self.target_filter = TargetFilter(config.get("monitored_targets") or [])
+        self._apply_targets(config.get("monitored_targets") or [], "detail")
         self.trigger_mode = config.get("trigger_mode") or "mention_or_business"
         self.poll_interval_sec = float(
             detail.get("poll_interval_sec") or self.settings.default_poll_interval_sec)
@@ -223,11 +225,21 @@ class BindRuntime:
         if isinstance(resp, dict):
             self._consume_heartbeat_response(resp)
 
+    def _apply_targets(self, targets, source):
+        """应用监控对象列表；仅在列表实际变化时替换 filter 并打日志
+        （心跳每轮携带全量 targets，逐轮打「监控对象变更」属噪音）。"""
+        sig = json.dumps(targets, sort_keys=True, ensure_ascii=False)
+        if sig == self._targets_sig:
+            return
+        self._targets_sig = sig
+        self.target_filter = TargetFilter(targets)
+        log.info("bind=%s 监控对象变更(%s)，当前 %d 个", self.bind_id, source,
+                 len(targets))
+
     def _consume_heartbeat_response(self, resp: dict):
         updated = resp.get("targets_updated")
         if isinstance(updated, list):
-            self.target_filter = TargetFilter(updated)
-            log.info("bind=%s 监控对象变更，当前 %d 个", self.bind_id, len(updated))
+            self._apply_targets(updated, "heartbeat")
         poll = resp.get("poll_interval_sec")
         if isinstance(poll, (int, float)) and poll > 0:
             self.poll_interval_sec = float(poll)
