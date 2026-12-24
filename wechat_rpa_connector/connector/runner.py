@@ -281,11 +281,19 @@ class BindRuntime:
         # 补 desktop 主窗口存在性判据——与 sender 发送路径同源：窗口不在即发不了，
         # 运营上就是掉线。desktop API 异常时保持在线语义（API 抖动不误报），
         # 平台侧 account_offline 本就要求连续 3 轮心跳为 false 才告警，单次抖动安全。
+        # 2026-12-24 断联测试补充：登出后登录窗 app_id/标题与主窗口相同（app_id=
+        # 'wechat'，标题「微信」），仅看窗口存在会把登录窗判成在线——补 look 登录
+        # 特征判别（进入微信/当前登录用户/扫码登录），命中即掉线。
         desktop = self.sender.desktop
         if desktop is None:
             return True
         try:
-            return desktop.find_wechat_window() is not None
+            wid = desktop.find_wechat_window()
+            if wid is None:
+                return False
+            if desktop.is_login_window(wid):
+                return False
+            return True
         except Exception:
             log.debug("bind=%s wechat_online desktop 探测失败（按在线处理）", self.bind_id)
             return True

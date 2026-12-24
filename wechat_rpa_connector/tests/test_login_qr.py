@@ -133,3 +133,45 @@ class TestCaptureLoginQr:
         monkeypatch.setattr("connector.login_qr.MAX_QR_B64_CHARS", 10)
         out = capture_login_qr(_desktopReturning(_png_b64_with_qr(LOGIN_PAYLOAD)))
         assert out is None
+
+
+class TestSwitchToQrLogin:
+    """一键登录页 → 切换账号唤出扫码页（真机口径：登录窗无 QR 需切换）。"""
+
+    def test_decode_fails_then_switch_succeeds(self, monkeypatch):
+        pytest.importorskip("cv2")
+        import cv2
+        import numpy as np
+        from connector.sender import SelkiesDesktop
+        import time as _time
+        monkeypatch.setattr(_time, "sleep", lambda *a: None)
+        d = SelkiesDesktop("http://x", "u", "p")
+        blank = np.full((400, 400, 3), 255, dtype=np.uint8)
+        ok, buf = cv2.imencode(".png", blank)
+        assert ok
+        blank_b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+        monkeypatch.setattr(d, "screenshot", MagicMock(side_effect=[
+            {"failed": False, "image": blank_b64},          # 第一次：一键登录页无 QR
+            {"failed": False, "image": _png_b64_with_qr(LOGIN_PAYLOAD)},  # 切换后
+        ]))
+        monkeypatch.setattr(d, "find_wechat_window", lambda: 3)
+        looks = iter([
+            '[e1] button "进入微信"\n[e2] button "切换账号"',   # switch 内首次 look
+            '[e1] label "扫码登录"\n[e2] button "二维码"',      # switch 内点击后核验
+        ])
+        monkeypatch.setattr(d, "_look", lambda window=None: next(looks))
+        monkeypatch.setattr(d, "_find_line",
+                            lambda out, needle, role=None: ("e2", 'button "切换账号"')
+                            if needle == "切换账号" else (None, None))
+        clicks = MagicMock()
+        monkeypatch.setattr(d, "click", clicks)
+        out = capture_login_qr(d)
+        assert out is not None and out["source"] == "decoded"
+        clicks.assert_called_once()  # 真实走到「切换账号」点击
+
+    def test_switch_failure_returns_none(self):
+        d = _desktopReturning("")
+        d.screenshot.return_value = {"failed": False, "image": "AAAA"}
+        d.find_wechat_window.return_value = None
+        out = capture_login_qr(d)
+        assert out is None

@@ -1,7 +1,7 @@
 """OutboundSender 单测：过期放弃、重投幂等不重复敲入、熔断、拟人间隔、ACK。"""
 
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -227,3 +227,41 @@ class TestInputBoxLocate:
     def test_name_match_without_focused(self):
         d = self._mk()
         assert d._find_input_box(self.LOOK_NO_FOCUSED, "微信聊天AI客服") == "e5"
+
+
+class TestLoginWindowDetection:
+    """登录窗判别（断联通知附件）：登录特征命中即登录窗，look 异常按 False。"""
+
+    def _mk_desktop(self, look_text):
+        d = SelkiesDesktop("http://x", "u", "p")
+        d._look = lambda window=None: look_text
+        return d
+
+    def test_remembered_session_login_page(self):
+        d = self._mk_desktop('[e1] button\nlabel "当前登录用户小团长"\n[e2] button "进入微信"')
+        assert d.is_login_window(3) is True
+
+    def test_qr_login_page(self):
+        d = self._mk_desktop('[e1] label "扫码登录"\n[e2] button "二维码"')
+        assert d.is_login_window(3) is True
+
+    def test_main_window_not_login(self):
+        d = self._mk_desktop('[e1] TextBox "搜索"\n[e2] button "发送"')
+        assert d.is_login_window(3) is False
+
+    def test_look_exception_treated_false(self):
+        d = SelkiesDesktop("http://x", "u", "p")
+        d._look = lambda window=None: (_ for _ in ()).throw(RuntimeError("api down"))
+        assert d.is_login_window(3) is False
+
+    def test_switch_to_qr_login(self):
+        d = SelkiesDesktop("http://x", "u", "p")
+        looks = iter(['[e1] button "进入微信"\n[e2] button "切换账号"',
+                      '[e1] label "扫码登录"'])
+        d._look = lambda window=None: next(looks)
+        d.find_wechat_window = lambda: 3
+        d._find_line = lambda out, needle, role=None: ("e2", "切换账号") if needle == "切换账号" else (None, None)
+        clicked = MagicMock()
+        d.click = clicked
+        assert d.switch_to_qr_login() is True
+        clicked.assert_called_once()

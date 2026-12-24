@@ -81,18 +81,25 @@ def capture_login_qr(desktop) -> dict | None:
 
     返回 {"png_b64": ..., "source": "decoded"} 或 None（未配置/依赖缺失/
     抓取失败/无微信登录码）。desktop 为 None（未配置 desktop API）时恒 None。
+
+    真机口径（lan-72 wx1 实测，2026-12-24）：登出后登录窗常停在「进入微信」
+    一键登录页，屏上无二维码——解码失败且登录窗在时点「切换账号」换出扫码页
+    再抓一次（仅掉线告警语境调用，账号本就未登录，切换登录方式无副作用）。
     """
     if desktop is None:
         return None
     try:
-        out = desktop.screenshot()
-        if not isinstance(out, dict) or out.get("failed"):
+        png_bytes = _screenshot_png(desktop)
+        if png_bytes is None:
             return None
-        png_b64 = str(out.get("image") or "")
-        if not png_b64:
-            return None
-        png_bytes = base64.b64decode(png_b64)
         payload = _decode_wechat_qr(png_bytes)
+        if not payload:
+            # 一键登录页无 QR：换出扫码登录页重抓
+            if desktop.switch_to_qr_login():
+                import time
+                time.sleep(1.5)
+                png_bytes = _screenshot_png(desktop)
+                payload = _decode_wechat_qr(png_bytes) if png_bytes else ""
         if not payload:
             log.debug("登录二维码解码失败（本轮跳过，下轮心跳重试）")
             return None
@@ -108,3 +115,14 @@ def capture_login_qr(desktop) -> dict | None:
     except Exception:
         log.debug("登录二维码捕获异常（不影响心跳）", exc_info=True)
         return None
+
+
+def _screenshot_png(desktop):
+    """desktop API 截图 → PNG 字节（失败返回 None）。"""
+    out = desktop.screenshot()
+    if not isinstance(out, dict) or out.get("failed"):
+        return None
+    png_b64 = str(out.get("image") or "")
+    if not png_b64:
+        return None
+    return base64.b64decode(png_b64)

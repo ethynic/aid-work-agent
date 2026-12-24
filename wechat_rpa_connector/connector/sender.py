@@ -201,6 +201,47 @@ class SelkiesDesktop:
     def screenshot(self):
         return self._tool("screenshot")
 
+    # ---- 登录态判别与二维码唤出（断联通知附件，2026-12-24 真机口径）----
+    # 真机核实（lan-72 wx1）：登出后登录窗 app_id 同为 'wechat'、标题同为「微信」，
+    # find_wechat_window 会命中——窗口存在 ≠ 已登录。两种登录窗形态：
+    # - 记忆会话一键登录页：label「当前登录用户X」+ button「进入微信」/「切换账号」（屏上无 QR）
+    # - 扫码登录页：label「扫码登录」+ button「二维码」
+    # 主窗口特征：搜索 TextBox / 发送按钮 / 会话列表 item。
+
+    _LOGIN_WINDOW_MARKERS = ("进入微信", "当前登录用户", "扫码登录")
+
+    def is_login_window(self, window=None) -> bool:
+        """窗口是否登录窗（look 命中登录特征任一即判登录窗）。
+
+        look 异常时按 False 处理（调用方保持在线语义，API 抖动不误报掉线）。"""
+        try:
+            text = self._look(window) if window else self._look()
+        except Exception:
+            return False
+        return any(m in text for m in self._LOGIN_WINDOW_MARKERS)
+
+    def switch_to_qr_login(self) -> bool:
+        """登录窗停在「进入微信」一键登录页（无 QR）时点「切换账号」换出扫码页。
+
+        仅应在账号已掉线的告警语境调用（账号本就未登录，切换登录方式无副作用）。
+        返回是否成功进入扫码页。"""
+        try:
+            wid = self.find_wechat_window()
+            if wid is None:
+                return False
+            out = self._look(wid)
+            if "扫码登录" in out:
+                return True  # 已在扫码页
+            ref, _ = self._find_line(out, "切换账号")
+            if ref is None:
+                return False
+            self.click(ref)
+            time.sleep(1.5)
+            out = self._look(wid)
+            return "扫码登录" in out
+        except Exception:
+            return False
+
     # ---- 发送主流程（look-based，2026-12-23 真机口径重写）----
 
     def send_text(self, chat_name: str, text: str) -> tuple:
