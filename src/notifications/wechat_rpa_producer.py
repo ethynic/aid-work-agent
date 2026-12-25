@@ -114,3 +114,45 @@ def publish_binding_alert(tenant_id: str, alert_type: str, bind_id: str, *,
         logger.opt(exception=True).error(
             'wechat_rpa 告警通知发布失败 bind=%s type=%s', bind_id, alert_type)
         return False
+
+
+def publish_daily_summary(tenant_id: str, summary_date: str, *,
+                          generated: int, failed: int, digest: str = '') -> bool:
+    """发布每日总结完成通知（简版每日总结，2026-12-25）。每租户每日一条，
+    event_key 含业务日期保证幂等（整轮重跑覆盖同 key，不重复投递）。"""
+    event_type = 'wechat_rpa.daily_summary'
+    if not tenant_id:
+        return False
+    repo = notification_repository()
+    if not repo.config.tenant_events_enabled:
+        return False
+    now = datetime.now()
+    try:
+        with repo.connection_factory() as conn:
+            cursor = conn.cursor()
+            ref = publish_event_in_tx(
+                cursor, producer=PRODUCER, event_type=event_type,
+                event_key=f'daily_summary:{tenant_id}:{summary_date}',
+                tenant_id=tenant_id,
+                resource_ref={'type': 'wechat_rpa_daily_summary', 'id': summary_date},
+                parameters={
+                    'summary_date': summary_date,
+                    'generated': int(generated),
+                    'failed': int(failed),
+                    'digest': (digest or '')[:1600],
+                },
+                occurred_at=now, accepted_at=now,
+                expires_at=now + timedelta(seconds=repo.config.ttl_seconds),
+                category='system', priority=1)
+            conn.commit()
+            if ref:
+                logger.info('wechat_rpa 每日总结通知已发布 tenant=%s date=%s '
+                            'generated=%s failed=%s', tenant_id, summary_date,
+                            generated, failed)
+            return bool(ref)
+    except Exception:
+        # 通知失败不影响总结主流程（结果已落 bs_wechat_rpa_daily_summaries）
+        logger.opt(exception=True).error(
+            'wechat_rpa 每日总结通知发布失败 tenant=%s date=%s',
+            tenant_id, summary_date)
+        return False

@@ -121,6 +121,8 @@ PRESET_RULES = (
     # 连接器离线/账号掉线/登录账号不符三类共用，文案按 alert_type 区分，
     # 租户管理员只配一遍外发目标）
     ('wechat_rpa.binding_alert', '微信渠道异常', {}, 'tenant_admins'),
+    # wechat_rpa 每日总结完成通知（简版每日总结，2026-12-25）：每租户每日一条
+    ('wechat_rpa.daily_summary', '微信渠道每日总结', {}, 'tenant_admins'),
 )
 
 # 规则引擎可配置事件白名单（租户管理员 CRUD 边界；task.* 用户任务事件不进
@@ -1050,7 +1052,9 @@ class NotificationRepository:
                          'wecom.account_offline',
                          # wechat_rpa 断联通知（2026-12-24 真机测试补：M5 漏加白名单
                          # 导致通知落库但铃铛不显示）；12-24 合并单事件
-                         'wechat_rpa.binding_alert')
+                         'wechat_rpa.binding_alert',
+                         # wechat_rpa 每日总结完成通知（简版每日总结，2026-12-25）
+                         'wechat_rpa.daily_summary')
 
     @staticmethod
     def _inbox_link(event_type, params, subject, notification_ref=None, share_key=None):

@@ -207,6 +207,17 @@ class WechatRpaBindingAlertParameters(StrictDTO):
     expected_account_name: str = Field(default='', max_length=128)
 
 
+class WechatRpaDailySummaryParameters(StrictDTO):
+    """wechat_rpa 每日总结完成通知参数（简版每日总结，2026-12-25）。
+
+    每租户每日一条（渠道级定时任务聚合）；digest 为发布方拼接的各群首条
+    概览摘要（总量截断），failed>0 时正文附失败提示。"""
+    summary_date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
+    generated: int = Field(ge=0, le=10000)
+    failed: int = Field(ge=0, le=10000)
+    digest: str = Field(default='', max_length=1600)
+
+
 class WecomAccountOfflineParameters(StrictDTO):
     """企微账号掉线推送事件参数（wecom-conversation 设计 §9.3，P77）。
     notify_rule_id 为账号配置选用的规则快照（wecom.account_alert 类型），
@@ -318,6 +329,9 @@ EVENTS.register('runner.long_running',EventDefinition('runner_long_running',Runn
 # 合并——连接器离线/账号掉线/登录账号不符，租户只配一条「微信渠道异常」规则，
 # 文案按 alert_type 区分；漂移期间监控与自动回复已暂停）
 EVENTS.register('wechat_rpa.binding_alert',EventDefinition('wechat_rpa_binding_alert',WechatRpaBindingAlertParameters,'wechat_rpa_binding'))
+# wechat_rpa 每日总结完成通知（简版每日总结，2026-12-25）：每租户每日一条，
+# 结果本体落 bs_wechat_rpa_daily_summaries，通知携各群首条概览摘要
+EVENTS.register('wechat_rpa.daily_summary',EventDefinition('wechat_rpa_daily_summary',WechatRpaDailySummaryParameters,'wechat_rpa_daily_summary'))
 # 企微账号掉线推送（wecom-conversation 设计 §9.3，P77）：wecom.account_alert
 # 规则专用类型的唯一事件；规则类型本身不进 EVENTS、不参与事件级自动匹配，
 # 由账号配置经参数快照 notify_rule_id 走 _expand_task_rule_snapshot 路由。
@@ -496,6 +510,17 @@ def render_inbox_text(event_type, parameters, locale=None):
             body += '\n' + t('notifications.wechat_rpa_account_offline.qr_line',
                              locale=locale, url=parameters['qr_url'])
         return (t(f'notifications.{prefix}.title', locale=locale), body)
+    if event_type == 'wechat_rpa.daily_summary':
+        # wechat_rpa 每日总结完成（简版，2026-12-25）：站内信与外发共用；
+        # digest 为发布方拼接的各群首条概览摘要（原文附后，不进翻译模板）
+        body = t('notifications.wechat_rpa_daily_summary.body', locale=locale,
+                 date=parameters['summary_date'], generated=parameters['generated'])
+        if parameters.get('failed'):
+            body += '\n' + t('notifications.wechat_rpa_daily_summary.failed_suffix',
+                             locale=locale, failed=parameters['failed'])
+        if parameters.get('digest'):
+            body += '\n' + parameters['digest']
+        return (t('notifications.wechat_rpa_daily_summary.title', locale=locale), body)
     if event_type == 'wecom.account_offline':
         # 掉线推送（设计 §9.3）：站内信与外发共用同一文本；原因与恢复指引
         # 与页面 wecom.proxy.recovery.causes 同一套说辞，未知原因码回落通用

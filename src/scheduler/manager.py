@@ -373,6 +373,23 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"后端日志：注册工作成果复盘任务失败: {e}")
 
+        # ===== wechat_rpa 每日总结任务（每日 03:10，总结昨日）=====
+        # 简版每日总结（2026-12-25）：逐启用绑定逐监控群总结昨日 channel_messages，
+        # 落 bs_wechat_rpa_daily_summaries + 租户管理员通知；实现见
+        # src/channels/wechat_rpa/daily_summary.py
+        try:
+            self._scheduler.add_job(
+                self._run_wechat_rpa_daily_summary,
+                CronTrigger(hour=3, minute=10, timezone="Asia/Shanghai"),
+                id="job_wechat_rpa_daily_summary",
+                name="Wechat RPA Daily Summary",
+                max_instances=1,
+                coalesce=True,
+            )
+            logger.info("后端日志：已注册 wechat_rpa 每日总结任务 (cron=03:10)")
+        except Exception as e:
+            logger.error(f"后端日志：注册 wechat_rpa 每日总结任务失败: {e}")
+
         # ===== 视频生成状态轮询（每 30s，只在 background_runner 进程跑）=====
         # 设计文档 docs/system/content-production/mvp-design.md §10
         # 扫描 PENDING/RUNNING 的万相 card，SUCCEEDED 下载成片（含烧录 AI 标识）+ 注册 file_id
@@ -1269,6 +1286,30 @@ class ScheduledTaskManager:
             scan_once()
         except Exception as e:
             logger.opt(exception=True).error(f"后端日志：wechat_rpa 告警扫描任务异常: {e}")
+
+    # ===== wechat_rpa 每日总结回调（async tick + 新 event loop，每日 03:10）=====
+    def _run_wechat_rpa_daily_summary(self):
+        """生成微信渠道每日总结（APScheduler 回调，后台线程执行）。
+
+        含 LLM 调用，走 async tick + 新 event loop（同 _run_wecom_kf_timeout
+        模式）；实现见 src/channels/wechat_rpa/daily_summary.py run_daily_summary。
+        """
+        loop = asyncio.new_event_loop()
+        try:
+            asyncio.set_event_loop(loop)
+            from src.channels.wechat_rpa.daily_summary import acquire_run_lock, default_business_date, run_daily_summary
+            business_date = default_business_date()
+            if not acquire_run_lock(business_date):
+                logger.warning(f"后端日志：wechat_rpa 每日总结互斥锁未占到，跳过本轮 date={business_date}")
+                return
+            loop.run_until_complete(run_daily_summary(business_date))
+        except Exception as e:
+            logger.opt(exception=True).error(f"后端日志：wechat_rpa 每日总结任务异常: {e}")
+        finally:
+            try:
+                loop.close()
+            except Exception:
+                pass
 
     # ===== D14：wecom_kf_timeout 回调（async tick + 新 event loop）=====
     def _run_wecom_kf_timeout(self):

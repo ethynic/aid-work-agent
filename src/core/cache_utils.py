@@ -145,6 +145,7 @@ class CacheKeys:
     WECHAT_RPA_ALERT = "wrc_alert"         # wrc_alert:{bind_id}:state（M5 告警态 JSON：hb_miss/offline_cnt 计数 + 各告警项在途标记，TTL 2 天）；wrc_alert:summary（全体绑定告警汇总，供健康页采集器读取，TTL 150s）；主动失效入口=绑定删除 delete_cached_pattern
     WECHAT_RPA_LOGIN_QR = "wrc_qr"         # wrc_qr:{bind_id}（掉线期登录二维码 JSON：png_b64/source/ts，连接器心跳仅在 wechat_online=false 时携带，TTL 180s 随心跳刷新、恢复在线主动删除；account_offline 断联通知消费，主动失效入口=绑定删除 delete_cached_pattern）
     WECHAT_RPA_CMD = "wrc_cmd"             # wrc_cmd:{bind_id}（连接器指令信箱 JSON：action=logout_relogin，管理 API 置入、心跳响应读取即删、TTL 600s 兜底过期；漂移恢复「退出并重新登录」用，主动失效入口=绑定删除 delete_cached_pattern）
+    WECHAT_RPA_DAILY_SUMMARY = "wrc_daily"  # wrc_daily:{business_date}（每日总结整轮互斥锁 SETNX，TTL 4h；业务结果落 bs_wechat_rpa_daily_summaries 不走缓存，主动失效入口=无需）
 
 
 # ============== 通用缓存函数 ==============

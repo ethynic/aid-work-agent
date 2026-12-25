@@ -1212,6 +1212,32 @@ CREATE TABLE IF NOT EXISTS wechat_rpa_outbound (
 CREATE INDEX IF NOT EXISTS idx_wechat_rpa_outbound_poll
     ON wechat_rpa_outbound(bind_id, status, id);
 
+-- wechat_rpa 每日总结（简版每日总结，2026-12-25）：每监控群每业务日一行，
+-- UPSERT 幂等；summary 为结构化日报 JSON（overview/pending_human/anomalies/notes）
+CREATE TABLE IF NOT EXISTS bs_wechat_rpa_daily_summaries (
+    id SERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    bind_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,                     -- {chat_type}:{chat_id}（同连接器 build_target_id）
+    chat_id TEXT,
+    chat_name TEXT,
+    chat_type TEXT,                              -- group | direct
+    business_date TEXT NOT NULL,                 -- YYYY-MM-DD（北京时间自然日）
+    summary JSONB,
+    message_count INT DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'generated',    -- generated | failed
+    error_code TEXT,
+    model TEXT,
+    account_wxid TEXT,                           -- 绑定账号 wxid（计费归属 user_id，同判定计费口径）
+    user_id TEXT,                                -- 业务规范必需字段；后台定时任务落绑定账号 wxid
+    metadata JSONB,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (tenant_id, bind_id, target_id, business_date)
+);
+CREATE INDEX IF NOT EXISTS idx_wrc_daily_summary_tenant_date
+    ON bs_wechat_rpa_daily_summaries(tenant_id, business_date);
+
 
 -- =================== SaaS 多租户补充表（子智能体定义 / 充值 / 桌面客户端）===================
 CREATE TABLE IF NOT EXISTS subagent_definitions (

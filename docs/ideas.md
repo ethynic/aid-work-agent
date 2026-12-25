@@ -100,6 +100,7 @@
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
 | 20261224-2200 | 微信业务功能接入 wechat_rpa_connector | 📋 待开发 | 微信 Agent（群聊跟踪、好友申请、今日总结）与微信营销自动化改由新连接器执行。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [后续接入](plans/plan-wechat-rpa-channel.md) |
+| 20261225-1130 | wechat_rpa 每日总结/对话记录（简版） | ✅ 已完成开发（待部署） | 渠道级每日 03:10 总结昨日各监控群消息（数据已在 channel_messages，无需 CLI 读取与旁路归档）：长短两路径 LLM 日报落 bs_wechat_rpa_daily_summaries（UPSERT 幂等）+ wechat_rpa.daily_summary 租户管理员通知（预置规则「微信渠道每日总结」）；逐笔 record_background_llm_usage 计费（source=wechat_rpa_daily_summary）。对话记录复用 channel_messages 无需开发。 | [实现说明](../src/channels/wechat_rpa/daily_summary.py)（模块 docstring 承载设计决策） | — |
 | 20261222-1847 | 企微账号掉线群推送 | 🔧 部分完成（待真机验收） | 自动聊天配置的企微账号未登录、未运行或设备离线时，推送群机器人或邮箱并发站内信 | [设计](design/wecom/wecom-conversation-operations-design.md)（§9.3） | [计划](plans/plan-wecom-proxy-event-driven.md#p77-企微账号掉线群推送2026-12-22) |
 | 20261224-1900 | wechat_rpa 断联通知附登录二维码 + 漂移恢复退出重登 | ✅ 已完成开发（12-25 真机全链路验收通过，待部署生产） | 掉线心跳抓码上报（wrc_qr）+ 通知附 1h 票据扫码直链；三告警合并单规则「微信渠道异常」；绑定详情「退出并重新登录」= docker.sock 白名单重启 wechat-selkies-* 容器（RPA 退出实勘不可行），静默恢复有界重试。 | [设计](weixin/wechat-rpa-channel-design.md)（§5.3） | — |
 | 20261216-1130 | wechat_rpa 微信渠道（个人微信 RPA） | 🔧 部分完成（M0~M5 真机验收 11 用例全过 2026-12-24：@前缀/轮询/弹窗/DictCursor/时区五修复；M6 长跑待开发） | 连接器+渠道适配器接入个人微信：群/单聊监控、触发判定、知识库回答、计费审计与风控限频、运维告警与绑定管理后台；Phase 1 仅触发式回复，主动消息分档灰度。 | [设计](weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-wechat-rpa-channel.md)；[真机验收用例](plans/plan-wechat-rpa-realdevice-acceptance.md) |
