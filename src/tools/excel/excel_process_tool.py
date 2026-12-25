@@ -376,6 +376,17 @@ class ExcelProcessTool(BaseTool):
         if op == "fill_template" and template_file:
             route_params["template_file"] = self._resolve_file(template_file)
 
+        # 路由 LLM 偶发把 file_path/file_paths 等路径键回显进 params（如 read 的
+        # 参数规范只有 sheet_name/range/include_formulas，模型却自行附加 file_path；
+        # 诺度 tr_runner_b3257fa8 实证）——回显值不被任何 excel handler 消费
+        # （handler 一律读 ctx.file_paths），原样进远程 payload 会被重工具服务端
+        # allowlist 拒收（嵌套 route_params 相对路径 400）。嵌套层路径键仅
+        # fill_template 的 template_file 被 handler 消费，其余一律剥离。
+        from src.services.heavy_tool_service.handlers import PATH_PARAM_KEYS
+        for path_key in PATH_PARAM_KEYS:
+            if path_key != "template_file":
+                route_params.pop(path_key, None)
+
         payload = {
             "file_paths": list(ctx.file_paths),
             "content": ctx.content,

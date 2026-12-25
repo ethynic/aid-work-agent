@@ -118,6 +118,55 @@ class TestExcelRemoteDispatch:
         assert call["params"]["route_params"] == {"sheet_name": "S1"}
 
     @pytest.mark.asyncio
+    async def test_dispatch_remote_strips_echoed_path_keys_from_route_params(self, monkeypatch):
+        """路由 LLM 把 file_path 等路径键回显进 params（诺度 tr_runner_b3257fa8 实证）：
+        回显值不被任何 excel handler 消费，原样进远程 payload 会被服务端 allowlist
+        拒收（嵌套 route_params 相对路径 400）——派发前必须剥离。"""
+        _enable_remote(monkeypatch)
+        fake = _FakeRemote(results={"read": {"success": True, "headers": ["a"]}})
+        from src.services.heavy_tool_service import client
+        monkeypatch.setattr(client, "execute", fake)
+
+        from src.tools.excel.excel_process_tool import ExcelProcessTool, PipelineContext
+        tool = ExcelProcessTool()
+        ctx = PipelineContext(file_paths=["/app/storage/abs.xlsx"], content=None, content_type=None)
+        result = await tool._dispatch_remote(
+            "read", ctx,
+            {"sheet_name": "考证清单", "file_path": "storage/tenants/t/knowledge/kb_x.xlsx",
+             "file_paths": ["storage/tenants/t/a.xlsx"], "output_dir": "storage/tenants/t/tmp",
+             "output_file": "storage/tenants/t/out.xlsx", "paths": ["storage/x"], "range": "A1:D10"})
+
+        assert result["success"] is True
+        # 相对路径键全部剥离，业务参数（sheet_name/range）原样保留
+        call = fake.calls[0]
+        assert call["params"]["route_params"] == {"sheet_name": "考证清单", "range": "A1:D10"}
+
+    @pytest.mark.asyncio
+    async def test_dispatch_remote_fill_template_keeps_resolved_template_file(self, monkeypatch):
+        """fill_template（占位符模式，非 data 拆分）的 template_file 被 handler 消费：
+        保留且解析为绝对路径，其余回显路径键仍剥离。"""
+        _enable_remote(monkeypatch)
+        fake = _FakeRemote(results={"fill_template": {"success": True}})
+        from src.services.heavy_tool_service import client
+        monkeypatch.setattr(client, "execute", fake)
+
+        from src.tools.excel.excel_process_tool import ExcelProcessTool, PipelineContext
+        tool = ExcelProcessTool()
+        monkeypatch.setattr(tool, "_resolve_file", lambda p: f"/app/storage/resolved/{Path(p).name}")
+        ctx = PipelineContext(file_paths=["/app/storage/abs.xlsx"], content=None, content_type=None)
+        result = await tool._dispatch_remote(
+            "fill_template", ctx,
+            {"template_file": "storage/tenants/t/knowledge/kb_tpl.xlsx",
+             "variables": {"公司名": "XX"}, "file_path": "storage/tenants/t/a.xlsx"})
+
+        assert result["success"] is True
+        call = fake.calls[0]
+        assert call["handler"] == "fill_template"
+        assert call["params"]["route_params"] == {
+            "template_file": "/app/storage/resolved/kb_tpl.xlsx",
+            "variables": {"公司名": "XX"}}
+
+    @pytest.mark.asyncio
     async def test_busy_passthrough_with_retry_guidance(self, monkeypatch):
         _enable_remote(monkeypatch)
         from src.services.heavy_tool_service.client import HeavyToolBusy
