@@ -165,6 +165,25 @@ class TestParseJudge:
     def test_broken(self):
         assert _parse_judge_content("not json") == (False, "parse_failed")
 
+    def test_fenced_json(self):
+        # 模型输出带 ```json 围栏（2026-12-25 真机 parse_failed 形态之一）
+        assert _parse_judge_content('```json\n{"triggered": false, "reason": "寒暄"}\n```') == (False, "寒暄")
+
+    def test_json_with_leading_prose(self):
+        # JSON 前附带解释文字：截取 {...} 片段仍可解析
+        content = '好的，判定结果如下：{"triggered": true, "reason": "业务咨询"}'
+        assert _parse_judge_content(content) == (True, "业务咨询")
+
+    def test_truncated_json_regex_fallback(self):
+        # completion 顶满 max_tokens 截断：JSON 不完整，正则抓 triggered 字段
+        content = '判定分析：这条消息询问拉新方法，属于业务咨询。{"triggered": true, "reason": "询问拉新'
+        assert _parse_judge_content(content) == (True, "询问拉新")
+
+    def test_truncated_no_triggered_field(self):
+        # 截断发生在 triggered 字段输出之前 → 从严不触发
+        content = '判定分析：这条消息询问拉新方法，属于业务咨询。{"trigger'
+        assert _parse_judge_content(content) == (False, "parse_failed")
+
 class TestMergeWindow:
     def test_setnx_once(self, monkeypatch):
         from src.core import cache_utils
@@ -237,3 +256,49 @@ class TestFetchWindowMessages:
     def test_broken_meta_json(self):
         rows = self._run(lambda: [("m1", "你好", "not-json", "2026-12-24 09:00:00")])
         assert rows[0]["metadata"] == {}
+
+
+class TestLlmJudgeRetry:
+    """判定解析失败重试（2026-12-25 真机：输出顶满 512 截断 parse_failed 静默不答）"""
+
+    def _msgs(self):
+        return [{"sender_name": "孙晨", "text": "渠道员要 怎么拉新？"}]
+
+    @pytest.mark.asyncio
+    async def test_retry_on_parse_failed(self):
+        from src.channels.wechat_rpa import pipeline
+        responses = [
+            {"content": "分析中" + "x" * 600, "usage": {"prompt_tokens": 129, "completion_tokens": 512}},
+            {"content": '{"triggered": true, "reason": "业务咨询"}',
+             "usage": {"prompt_tokens": 130, "completion_tokens": 70}},
+        ]
+        with patch("src.llm.gateway.llm_gateway") as gw:
+            gw.chat = AsyncMock(side_effect=responses)
+            triggered, reason, usage = await pipeline.llm_judge(self._msgs())
+        assert triggered is True
+        assert reason == "业务咨询"
+        assert gw.chat.await_count == 2
+        # 各次尝试用量求和，落账保证审计完整
+        assert usage == {"prompt_tokens": 259, "completion_tokens": 582}
+
+    @pytest.mark.asyncio
+    async def test_first_attempt_ok_no_retry(self):
+        from src.channels.wechat_rpa import pipeline
+        with patch("src.llm.gateway.llm_gateway") as gw:
+            gw.chat = AsyncMock(return_value={
+                "content": '{"triggered": false, "reason": "纯寒暄"}',
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
+            triggered, reason, usage = await pipeline.llm_judge(self._msgs())
+        assert triggered is False
+        assert gw.chat.await_count == 1
+        assert usage == {"prompt_tokens": 10, "completion_tokens": 5}
+
+    @pytest.mark.asyncio
+    async def test_both_attempts_fail_stays_closed(self):
+        from src.channels.wechat_rpa import pipeline
+        with patch("src.llm.gateway.llm_gateway") as gw:
+            gw.chat = AsyncMock(return_value={"content": "完全不是 JSON", "usage": {}})
+            triggered, reason, usage = await pipeline.llm_judge(self._msgs())
+        assert triggered is False
+        assert reason == "parse_failed"
+        assert gw.chat.await_count == 2

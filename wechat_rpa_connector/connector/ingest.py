@@ -90,6 +90,11 @@ def message_from_monitor_obj(obj, account_name, account_wxid, target_filter,
     text = obj.get("text") or ""
     if not text.strip():
         return None
+    # 系统通知（改群名/成员进出等 sysmsg XML，正文形如 "群id:\n<sysmsg ..."）不是
+    # 用户发言：2026-12-25 真机改群名通知进判定链路白烧一次判定 LLM
+    if "<sysmsg" in text[:120]:
+        log.debug("ingest 丢弃系统通知 chat=%s local_id=%s", chat_id, obj.get("local_id"))
+        return None
     local_id = obj.get("local_id")
     if local_id is None or not chat_id:
         return None

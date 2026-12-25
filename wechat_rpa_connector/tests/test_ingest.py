@@ -138,3 +138,18 @@ class TestParseMonitorLine:
 
     def test_bad_json(self):
         assert parse_monitor_line(b'{"kind": truncated') is None
+
+
+class TestSysmsgDrop:
+    """系统通知（sysmsg XML）丢弃——2026-12-25 真机：改群名通知进判定链路白烧判定 LLM"""
+
+    def test_sysmsg_prefix_drop(self):
+        tf = TargetFilter([{"chat_id": "123@chatroom", "chat_name": "客户交流群1"}])
+        text = '123@chatroom:\n<sysmsg type="sysmsgtemplate">\n\t<sysmsg.newmsg>...</sysmsg.newmsg>'
+        assert message_from_monitor_obj(_msg(text=text), ACCOUNT, WXID, tf, 2000) is None
+
+    def test_plain_text_not_dropped(self):
+        tf = TargetFilter([{"chat_id": "123@chatroom", "chat_name": "客户交流群1"}])
+        # <sysmsg 出现在正文头部之外（超出探测窗口 120 字符）不误杀
+        m = message_from_monitor_obj(_msg(text="普通正文" * 60 + "<sysmsg"), ACCOUNT, WXID, tf, 2000)
+        assert m is not None

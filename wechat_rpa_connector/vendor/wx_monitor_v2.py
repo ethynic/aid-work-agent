@@ -315,7 +315,49 @@ def main():
     log("[monitor2] 启动，昵称 %d 个，基线采集..." % len(nick))
     reader = DbReader(os.path.join(DBROOT, "message/message_0.db"), key)
     last_seq = {}
+    defer_count = {}  # 新分表追平暂缓计数（反查未命中重试，连免 10 轮放弃）
     ct_refresh = time.time()
+
+    def emit_msg_row(tab, rowid, vals):
+        """单行消息处理（vendor 补丁）：解密正文 → JSON 行输出 → seen_chats 更新。
+
+        overlay 增量扫描与新分表追平共用；rev_map/nick/name_by_rowid 读全局最新值。
+        """
+        sid = vals[4] if len(vals) > 4 else 0
+        ltype = vals[2] if len(vals) > 2 else 0
+        ctime = vals[5] if len(vals) > 5 else 0
+        mc = vals[12] if len(vals) > 12 else ""
+        seq = vals[3] if len(vals) > 3 and isinstance(vals[3], int) else 0
+        try:
+            # 按 zstd 魔数分发（WCDB_CT_message_content 实测有 1/4 等多值，不可依赖）
+            if isinstance(mc, bytes) and mc[:4] == b"\x28\xb5\x2f\xfd":
+                content = zstd_dec(mc)
+            elif isinstance(mc, bytes):
+                content = mc.decode("utf-8", errors="replace")
+            else:
+                content = mc or ""
+        except Exception as e:
+            content = "<解压失败 %s>" % e
+        chat_id = rev_map.get(tab, tab)
+        cname = nick.get(chat_id, chat_id)
+        skey = name_by_rowid.get(sid, "")
+        sname = nick.get(skey, skey or "id%s" % sid)
+        # zstd 正文格式 = "发送者wxid:\n内容"，前缀剥离（发送者已单独显示）
+        pfx = skey + ":\n" if skey else ""
+        if pfx and isinstance(content, str) and content.startswith(pfx):
+            content = content[len(pfx):]
+        log_msg({
+            "kind": "msg", "chat_id": chat_id, "chat_name": cname,
+            "chat_type": chat_type_of(chat_id),
+            "local_id": rowid, "sort_seq": seq, "local_type": ltype,
+            "sender_wxid": skey, "sender_name": sname, "msg_ts": ctime,
+            "text": content,
+        })
+        if chat_id:
+            prev = seen_chats.get(chat_id) or {}
+            seen_chats[chat_id] = {"chat_id": chat_id, "chat_name": cname,
+                                   "chat_type": chat_type_of(chat_id),
+                                   "last_ts": max(ctime or 0, prev.get("last_ts", 0))}
     while True:
         try:
             t0 = time.time()
@@ -336,14 +378,45 @@ def main():
                     last_seq[n] = mx
                 refresh_revmap(reader, plain, overlay, tables)
                 log("[monitor2] 基线 %d 个会话表，开始监听..." % len(last_seq))
-            # 新出现的分表：先从主库建立基线，避免整表历史当新消息刷出
-            for n, root in msg_tabs.items():
-                if n not in last_seq:
-                    mx = 0
-                    for src, rowid, vals, ov, p in reader.walk_btree(root, plain, {}):
-                        if len(vals) > 3 and isinstance(vals[3], int):
-                            mx = max(mx, vals[3])
-                    last_seq[n] = mx
+            # 新出现的分表：先从主库建立基线，避免整表历史当新消息刷出。
+            # vendor 补丁（2026-12-25）：① 新表出现时先刷新联系人映射再定基线——
+            # rev_map 原本只在首轮基线构建，监控器启动后新建的群聊表名永远无法反查
+            # 回 @chatroom id，候选列表只能出现裸 Msg_ 表名；② 建群/加群后的首批
+            # 消息（msg_ts >= 监控器启动时刻）随基线一并追平输出，不再整段吞掉。
+            new_tabs = [(n, root) for n, root in msg_tabs.items() if n not in last_seq]
+            if new_tabs:
+                refresh_contact()
+                refresh_revmap(reader, plain, overlay, tables)
+            for n, root in new_tabs:
+                mx = 0
+                catch_rows = []
+                for src, rowid, vals, ov, p in reader.walk_btree(root, plain, {}):
+                    if len(vals) > 3 and isinstance(vals[3], int):
+                        seq = vals[3]
+                        if seq > mx:
+                            mx = seq
+                        ctime = vals[5] if len(vals) > 5 and isinstance(vals[5], int) else 0
+                        if ctime >= _state["started"]:
+                            catch_rows.append((seq, rowid, vals))
+                if catch_rows and not rev_map.get(n):
+                    # 反查未命中（群刚建、contact 条目未落库）：本轮不建基线留到下轮
+                    # 追平，防止这批启动后消息被基线永久吞掉；连免 10 轮仍未命中则
+                    # 放弃追平回退旧行为（整表重放由平台 client_msg_id 幂等兜底）
+                    defer_count[n] = defer_count.get(n, 0) + 1
+                    if defer_count[n] <= 10:
+                        log("[monitor2] 新分表 %s 反查未命中，暂缓建基线待下轮追平（第 %d 次）"
+                            % (n, defer_count[n]))
+                        continue
+                    log("[monitor2] 新分表 %s 连续未命中，放弃追平直接建基线 seq=%d" % (n, mx))
+                defer_count.pop(n, None)
+                # 水位在追平输出全部成功后推进（与 overlay 路径「emit 成功才推水位」一致）
+                if catch_rows and rev_map.get(n):
+                    log("[monitor2] 新分表 %s，基线 seq=%d，追平启动后消息 %d 条"
+                        % (rev_map.get(n, n), mx, len(catch_rows)))
+                    for seq, rowid, vals in sorted(catch_rows, key=lambda x: x[0]):
+                        emit_msg_row(n, rowid, vals)
+                last_seq[n] = mx
+                if not catch_rows:
                     log("[monitor2] 新分表 %s，基线 seq=%d" % (rev_map.get(n, n), mx))
             # WAL overlay 中新分配页的归属：内页传递映射
             pg2tab = {}
@@ -392,47 +465,16 @@ def main():
                     seq = vals[seq_i] if len(vals) > seq_i and isinstance(vals[seq_i], int) else 0
                     if seq <= last_seq.get(tab, 0):
                         continue
-                    sid = vals[4] if len(vals) > 4 else 0
-                    ltype = vals[2] if len(vals) > 2 else 0
-                    ctime = vals[5] if len(vals) > 5 else 0
-                    mc = vals[12] if len(vals) > 12 else ""
-                    ctflag = vals[15] if len(vals) > 15 else 0
-                    try:
-                        # 按 zstd 魔数分发（WCDB_CT_message_content 实测有 1/4 等多值，不可依赖）
-                        if isinstance(mc, bytes) and mc[:4] == b"\x28\xb5\x2f\xfd":
-                            content = zstd_dec(mc)
-                        elif isinstance(mc, bytes):
-                            content = mc.decode("utf-8", errors="replace")
-                        else:
-                            content = mc or ""
-                    except Exception as e:
-                        content = "<解压失败 %s>" % e
-                    chat_id = rev_map.get(tab, tab)
-                    cname = nick.get(chat_id, chat_id)
-                    skey = name_by_rowid.get(sid, "")
-                    sname = nick.get(skey, skey or "id%s" % sid)
-                    # zstd 正文格式 = "发送者wxid:\n内容"，前缀剥离（发送者已单独显示）
-                    pfx = skey + ":\n" if skey else ""
-                    if pfx and isinstance(content, str) and content.startswith(pfx):
-                        content = content[len(pfx):]
-                    log_msg({
-                        "kind": "msg", "chat_id": chat_id, "chat_name": cname,
-                        "chat_type": chat_type_of(chat_id),
-                        "local_id": rowid, "sort_seq": seq, "local_type": ltype,
-                        "sender_wxid": skey, "sender_name": sname, "msg_ts": ctime,
-                        "text": content,
-                    })
-                    if chat_id:
-                        prev = seen_chats.get(chat_id) or {}
-                        seen_chats[chat_id] = {"chat_id": chat_id, "chat_name": cname,
-                                               "chat_type": chat_type_of(chat_id),
-                                               "last_ts": max(ctime or 0, prev.get("last_ts", 0))}
+                    emit_msg_row(tab, rowid, vals)
                     last_seq[tab] = seq  # 成功输出后才推进水位（出错行下轮重试）
                     new_count += 1
             if new_count:
                 log("--- 本轮新增 %d 条 (%.1fs) ---" % (new_count, time.time() - t0))
             if time.time() - ct_refresh > 120:
                 refresh_contact()
+                # vendor 补丁：rev_map 随昵称刷新重建——监控器启动后新建的群聊
+                # （md5 表名）才能在下一轮反查回真实 @chatroom id
+                refresh_revmap(reader, plain, overlay, tables)
                 ct_refresh = time.time()
             write_status(bool(last_seq), last_seq)
         except Exception as e:

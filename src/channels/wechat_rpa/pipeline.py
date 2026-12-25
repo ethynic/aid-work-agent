@@ -15,6 +15,7 @@
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -241,11 +242,14 @@ def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: st
 
 # ---- 触发判定 ----
 
-async def llm_judge(question_messages: List[Dict[str, Any]]) -> tuple:
+async def llm_judge(question_messages: List[Dict[str, Any]], max_attempts: int = 2) -> tuple:
     """LLM 业务判定（flash 级）。返回 (triggered, reason, usage)。
 
     计费（billing_audit.md §3，2026-12-22 裁决）：判定 LLM 独立落账并计积分，
     source_type='wechat_rpa_trigger'；调用点身份经参数显式传入。
+    输出解析失败（parse_failed）重试一次再从严——2026-12-25 真机出现输出顶满
+    max_tokens 截断导致 JSON 解析失败、业务提问被静默吞掉（completion_tokens=512）。
+    usage 为各次尝试用量之和，落账保证审计完整。
     """
     lines = []
     for m in question_messages:
@@ -253,25 +257,64 @@ async def llm_judge(question_messages: List[Dict[str, Any]]) -> tuple:
                                  (m.get("text") or "")[:500]))
     prompt = TRIGGER_PROMPT.format(messages="\n".join(lines)[:3000])
     from src.llm.gateway import llm_gateway
-    response = await llm_gateway.chat(
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0,
-        max_tokens=512,
-    )
-    usage = response.get("usage") if isinstance(response, dict) else None
-    content = response.get("content", "") if isinstance(response, dict) else ""
-    triggered, reason = _parse_judge_content(content)
+    usage_total: Dict[str, int] = {}
+    triggered, reason = False, "parse_failed"
+    for attempt in range(1, max_attempts + 1):
+        response = await llm_gateway.chat(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,
+            max_tokens=512,
+        )
+        usage = response.get("usage") if isinstance(response, dict) else {}
+        for k in ("prompt_tokens", "completion_tokens"):
+            if isinstance(usage, dict) and isinstance(usage.get(k), int):
+                usage_total[k] = usage_total.get(k, 0) + usage[k]
+        content = response.get("content", "") if isinstance(response, dict) else ""
+        triggered, reason = _parse_judge_content(content)
+        if reason != "parse_failed":
+            break
     # 独立落账（专用函数，条件 D；调用方保证 tenant_id/user_id/session_id 可信）
-    return triggered, reason, usage
+    return triggered, reason, usage_total
+
+
+def _extract_judge_json(content: str) -> Optional[Dict[str, Any]]:
+    """从模型输出提取判定 JSON 对象：剥代码围栏、截取首个 {...} 片段。
+
+    背景（2026-12-25 真机）：模型偶发在 JSON 外附带解释文字或 ```` ```json ```` 围栏，
+    严格 json.loads 整串会 parse_failed → 从严不触发，业务提问被静默吞掉。
+    """
+    text = (content or "").strip()
+    if not text:
+        return None
+    candidates = []
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+    if fence:
+        candidates.append(fence.group(1))
+    i, j = text.find("{"), text.rfind("}")
+    if i >= 0 and j > i:
+        candidates.append(text[i:j + 1])
+    candidates.append(text)
+    for cand in candidates:
+        try:
+            data = json.loads(cand)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(data, dict) and "triggered" in data:
+            return data
+    return None
 
 
 def _parse_judge_content(content: str) -> tuple:
-    try:
-        data = json.loads(content)
+    data = _extract_judge_json(content)
+    if data is not None:
         return bool(data.get("triggered")), str(data.get("reason", ""))[:100]
-    except (ValueError, TypeError):
-        # 模型输出非 JSON：从严不触发，避免误答
-        return False, "parse_failed"
+    # 截断兜底：completion 顶满 max_tokens 被截断时 JSON 不完整，
+    # 正则直接抓 triggered 字段（2026-12-25 真机 parse_failed 实测形态）
+    m = re.search(r'"triggered"\s*:\s*(true|false)', content or "", re.I)
+    if m:
+        rm = re.search(r'"reason"\s*:\s*"([^"]{0,100})', content or "")
+        return m.group(1).lower() == "true", (rm.group(1) if rm else "regex_fallback")
+    return False, "parse_failed"
 
 
 def record_trigger_billing(tenant_id: str, user_id: str, session_id: str,

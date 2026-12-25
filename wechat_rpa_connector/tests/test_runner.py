@@ -3,6 +3,7 @@
 不 spawn 真实监控器（local.db_storage 留空即跳过监控线程）。
 """
 
+import json
 import time
 
 import pytest
@@ -280,3 +281,34 @@ class TestLogoutCommand:
                             lambda desktop, container: calls.append(container) or {"ok": False})
         rt._consume_heartbeat_response({"ok": True})
         assert calls == []
+
+
+class TestResolveChatName:
+    """发送定位会话名：监控器实时名优先，绑定配置兜底——改群名后旧配置名搜不到会话"""
+
+    def _mk(self, env):
+        settings, state = env
+        rt = BindRuntime(_entry(), settings, state, FakeClient(DETAIL))
+        rt.fetch_detail()
+        return rt
+
+    def test_live_status_name_wins(self, env, tmp_path):
+        rt = self._mk(env)
+        status_file = rt.settings.status_dir / ("monitor_%s.json" % rt.bind_id)
+        status_file.write_text(json.dumps({
+            "chats": [{"chat_id": "123@chatroom", "chat_name": "新群名", "last_ts": 1}]}),
+            encoding="utf-8")
+        assert rt._resolve_chat_name("group:123@chatroom") == "新群名"
+
+    def test_config_fallback_when_no_status(self, env):
+        rt = self._mk(env)
+        # 状态文件不存在（监控器未运行）→ 回落绑定配置名
+        assert rt._resolve_chat_name("group:123@chatroom") == "群1"
+
+    def test_config_fallback_when_chat_not_in_status(self, env, tmp_path):
+        rt = self._mk(env)
+        status_file = rt.settings.status_dir / ("monitor_%s.json" % rt.bind_id)
+        status_file.write_text(json.dumps({
+            "chats": [{"chat_id": "999@chatroom", "chat_name": "别的群", "last_ts": 1}]}),
+            encoding="utf-8")
+        assert rt._resolve_chat_name("group:123@chatroom") == "群1"

@@ -73,15 +73,20 @@ class BindRuntime:
                               self._resolve_chat_name, desktop=desktop)
 
     def _resolve_chat_name(self, target_id: str) -> str:
-        """target_id → 会话名（RPA 搜索定位用）：绑定配置优先，监控器 seen_chats 兜底。"""
+        """target_id → 会话名（RPA 搜索定位用）：监控器实时名优先，绑定配置兜底。
+
+        2026-12-25 真机：群改名后绑定配置里的旧名搜不到会话（input box not found），
+        监控器 seen_chats 持续跟随 contact 昵称刷新，是最接近实时的会话名；
+        监控器重启后静群会话可能缺席，回落绑定配置名。
+        """
         chat_id = target_id.split(":", 1)[-1]
+        status = self.monitor.read_status_file() or {}
+        for c in status.get("chats") or []:
+            if c.get("chat_id") == chat_id and c.get("chat_name"):
+                return c["chat_name"]
         for t in self.target_filter.targets:
             if (t.get("chat_id") or "") == chat_id and t.get("chat_name"):
                 return t["chat_name"]
-        status = self.monitor.read_status_file() or {}
-        for c in status.get("chats") or []:
-            if c.get("chat_id") == chat_id:
-                return c.get("chat_name") or ""
         return chat_id
 
     # ---- 自举与配置下发消费 ----
