@@ -163,7 +163,7 @@ export default {
           driftTitle: '登录账号不符（漂移）',
           driftHint: '当前登录的微信账号与接管账号配置不符，监控与自动回复已暂停。点击下方按钮退出错误账号并出示登录二维码，用绑定的微信扫码恢复。',
           logoutReloginBtn: '退出并重新登录',
-          logoutReloginConfirm: '确认退出当前登录的微信账号？退出后需用绑定的微信扫码重新登录。',
+          logoutReloginConfirm: '确认退出当前登录的微信账号？执行将重启微信客户端（约 1 分钟），随后需用绑定的微信扫码重新登录。',
           logoutReloginSent: '退出指令已下发：连接器将在 1 分钟内执行，随后出示登录二维码（本页自动刷新）。',
           loginQrTitle: '登录二维码（掉线恢复）',
           loginQrHint: '用该绑定配置的微信扫码登录；二维码随连接器心跳自动刷新',

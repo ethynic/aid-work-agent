@@ -272,14 +272,20 @@ class BindRuntime:
             self._execute_logout_command()
 
     def _execute_logout_command(self):
-        from .logout import execute_logout
-        log.info("bind=%s 收到退出重登指令，开始 RPA 退出登录", self.bind_id)
-        result = execute_logout(self.sender.desktop)
+        from .logout import execute_logout, resolve_wechat_container
+        container = resolve_wechat_container(self.local)
+        if not container:
+            log.error("bind=%s 退出重登失败：微信容器名无法解析/不在白名单"
+                      "（引导文件 local.wechat_container 或 db_storage 路径）", self.bind_id)
+            return
+        log.info("bind=%s 收到退出重登指令，重启微信容器 %s", self.bind_id, container)
+        result = execute_logout(self.sender.desktop, container)
         if result.get("ok"):
-            log.info("bind=%s 退出登录完成（via=%s），等待扫码", self.bind_id, result.get("via"))
+            log.info("bind=%s 退出重登完成（restarts=%s via=%s），登录窗已出现，等待扫码",
+                     self.bind_id, result.get("restarts"), result.get("via"))
         else:
-            log.warning("bind=%s 退出登录未完成 via=%s err=%s（下轮指令重试需平台侧重新下发）",
-                        self.bind_id, result.get("via"), result.get("error"))
+            log.warning("bind=%s 退出重登未完成 restarts=%s err=%s（租户可重按按钮，指令需重新下发）",
+                        self.bind_id, result.get("restarts"), result.get("error"))
 
     def _wechat_online(self, status: dict) -> bool:
         if not self.monitor.alive():

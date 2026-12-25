@@ -45,7 +45,7 @@ def env(tmp_path):
 
 def _entry(**local):
     return {"bind_id": "bind_a", "connector_token": "tok",
-            "local": dict(db_storage="", keys_file="", **local)}
+            "local": {**{"db_storage": "", "keys_file": ""}, **local}}
 
 
 DETAIL = {
@@ -251,19 +251,32 @@ class TestLogoutCommand:
 
     def test_logout_requested_triggers_execute(self, env, monkeypatch):
         client = FakeClient(DETAIL)
-        rt = self._mk(env, client)
+        settings, state = env
+        rt = BindRuntime(_entry(db_storage="/selkies/wx1/db_storage"), settings, state, client)
+        rt.fetch_detail()
         calls = []
         monkeypatch.setattr("connector.logout.execute_logout",
-                            lambda desktop: calls.append(desktop) or {"ok": True, "via": "menu_exit", "error": ""})
+                            lambda desktop, container: calls.append((desktop, container))
+                            or {"ok": True, "restarts": 1, "via": "container_restart", "error": ""})
         rt.sender.desktop = MagicMock()
         rt._consume_heartbeat_response({"ok": True, "logout_requested": True})
-        assert len(calls) == 1 and calls[0] is rt.sender.desktop
+        assert calls == [(rt.sender.desktop, "wechat-selkies-1")]  # db_storage 路径推断容器名
+
+    def test_unresolvable_container_skips_execute(self, env, monkeypatch):
+        client = FakeClient(DETAIL)
+        rt = self._mk(env, client)
+        rt.local = dict(rt.local, db_storage="/other/path", wechat_container="")
+        calls = []
+        monkeypatch.setattr("connector.logout.execute_logout",
+                            lambda desktop, container: calls.append(container) or {"ok": False})
+        rt._consume_heartbeat_response({"ok": True, "logout_requested": True})
+        assert calls == []
 
     def test_no_logout_flag_no_execute(self, env, monkeypatch):
         client = FakeClient(DETAIL)
         rt = self._mk(env, client)
         calls = []
         monkeypatch.setattr("connector.logout.execute_logout",
-                            lambda desktop: calls.append(desktop) or {"ok": False, "via": "", "error": "x"})
+                            lambda desktop, container: calls.append(container) or {"ok": False})
         rt._consume_heartbeat_response({"ok": True})
         assert calls == []
