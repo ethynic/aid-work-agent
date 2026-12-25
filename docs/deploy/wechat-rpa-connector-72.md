@@ -72,6 +72,16 @@ services:
 
 ```
 WRC_PLATFORM_BASE_URL=https://agent2.aidingyi.cn
+
+> **漂移恢复「退出并重新登录」（2026-12-25 定版）**：租户管理员在绑定详情页触发，
+> 连接器经 docker.sock 重启 `wechat-selkies-*` 微信容器（代码强制
+> `^wechat-selkies-\d+$` 白名单）→ 回到登录窗 → 心跳抓登录二维码上报 →
+> 正确账号扫码恢复。连接器 compose 须挂载 `/var/run/docker.sock`（见
+> `wechat_rpa_connector/deploy/wechat-rpa-connector.compose.yml`）；72 现网
+> compose 已加。注意：微信 4.x Linux 的 ≡ 菜单没有「退出登录」，关窗只进托盘，
+> RPA 退出不可行——整容器重启是唯一可靠原语；静默恢复旧会话时执行器自动再重启
+> （有界 3 次）。
+
 WRC_LOG_LEVEL=INFO
 ```
 

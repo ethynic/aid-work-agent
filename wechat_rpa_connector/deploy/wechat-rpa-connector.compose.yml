@@ -12,6 +12,9 @@ services:
     restart: unless-stopped
     volumes:
       - ./connector_data:/data
+      # 漂移恢复「退出并重新登录」（2026-12-25 定版）：重启 wechat-selkies-*
+      # 微信容器（代码白名单强制 ^wechat-selkies-\d+$，仅此用途）
+      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - WRC_PLATFORM_BASE_URL=${WRC_PLATFORM_BASE_URL}
       - WRC_LOG_LEVEL=${WRC_LOG_LEVEL:-INFO}
