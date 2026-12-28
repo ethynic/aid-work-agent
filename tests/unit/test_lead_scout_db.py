@@ -161,3 +161,107 @@ class TestImportPackGuards:
         assert payload["success"] is False
         assert "contacts_ready.csv" in payload["error"]
         assert "contact_pack.py build" in payload.get("hint", "")
+
+
+class TestImportFunnelMapping:
+    """import-funnel（角色漏斗交付物）行映射纯逻辑。
+
+    funnel 的 role_type/seniority/owner_basis/group 等字段库表无专列，映射进
+    role_level/industry/notes；conflict 降级 needs_verification 且 status_note
+    保留原状态（库表与前端筛选白名单不含 conflict）。
+    """
+
+    @pytest.fixture()
+    def scout_db(self):
+        return _load("lead_scout_db")
+
+    BASE = {
+        "company": "中国金茂", "group": "中国中化", "ownership": "央企",
+        "scale": "全国头部", "city": "北京", "person_id": "p1", "company_id": "c1",
+        "name": "王喆", "title": "设计管理部 对外经办联系人", "role_type": "handler",
+        "role_family": "design_management", "seniority": "经办人", "org_level": "区域公司",
+        "channel": "call", "value": "+8613811824999", "phone_type": "mobile",
+        "owner_basis": "role_contact", "source": "procurement_platform",
+        "source_url": "https://ebs.chinajinmao.cn/x", "confidence": "medium",
+        "evidence": "经办部门：设计管理部 联系人：王喆", "status": "ready",
+        "status_note": "", "notes": "招采公示",
+    }
+
+    def test_map_funnel_status(self, scout_db):
+        assert scout_db.map_funnel_status("ready") == "ready"
+        assert scout_db.map_funnel_status("company_cap") == "company_cap"
+        assert scout_db.map_funnel_status("conflict") == "needs_verification"
+        assert scout_db.map_funnel_status("") == "needs_verification"
+        assert scout_db.map_funnel_status("weird") == "needs_verification"
+
+    def test_row_mapping_full(self, scout_db):
+        m = scout_db.funnel_row_to_contact_row(dict(self.BASE), "CN")
+        assert m["company"] == "中国金茂"
+        assert m["country"] == "CN"
+        assert m["city"] == "北京"
+        assert m["industry"] == "design_management"
+        assert m["name"] == "王喆" and m["title"].startswith("设计管理部")
+        assert m["role_level"] == "经办人"
+        assert m["channel"] == "call" and m["value"] == "+8613811824999"
+        assert m["status"] == "ready"
+        # 库表无专列的口径字段全部进 notes 保留
+        for token in ("角色类型:handler", "岗位族:design_management", "组织层级:区域公司",
+                      "号码归属:role_contact", "集团:中国中化", "所有制:央企", "规模档:全国头部"):
+            assert token in m["notes"]
+        assert m["notes"].startswith("招采公示")
+
+    def test_row_mapping_conflict_downgrade_keeps_reason(self, scout_db):
+        r = dict(self.BASE, status="conflict", status_note="同一号码对应多位联系人")
+        m = scout_db.funnel_row_to_contact_row(r, "CN")
+        assert m["status"] == "needs_verification"
+        assert "原状态:conflict" in m["status_note"]
+        assert "同一号码对应多位联系人" in m["status_note"]
+
+    def test_context_notes_skip_unknown_and_empty(self, scout_db):
+        r = dict(self.BASE, group="", ownership="未知", scale="", notes="")
+        m = scout_db.funnel_row_to_contact_row(r, "CN")
+        assert "集团:" not in m["notes"] and "所有制:" not in m["notes"] and "规模档:" not in m["notes"]
+        assert "角色类型:handler" in m["notes"]
+
+    def test_dedup_key_same_as_import_pack(self, scout_db):
+        # 与 contact_pack 导入跨轮去重同口径：公司|渠道|号码规范化
+        m = scout_db.funnel_row_to_contact_row(dict(self.BASE), "CN")
+        assert scout_db.build_dedup_key(m) == "中国金茂|call|13811824999"
+        r2 = dict(self.BASE, value="138 1182 4999", name="李代桃僵")
+        m2 = scout_db.funnel_row_to_contact_row(r2, "CN")
+        assert scout_db.build_dedup_key(m2) == scout_db.build_dedup_key(m)
+
+
+class TestImportFunnelGuards:
+    @pytest.fixture(autouse=True)
+    def _identity(self, monkeypatch):
+        monkeypatch.setenv("AID_TENANT_ID", "tenant_test")
+        monkeypatch.setenv("AID_USER_ID", "user_test")
+
+    def _run_import(self, scout_db, monkeypatch, *argv):
+        out = []
+        monkeypatch.setattr("sys.argv", ["lead_scout_db.py", "import-funnel", *argv])
+        monkeypatch.setattr("builtins.print", lambda *a, **k: out.append(" ".join(str(x) for x in a)))
+        return scout_db.main(), out
+
+    def test_missing_campaign_and_packdir_errors(self, scout_db, monkeypatch):
+        code, out = self._run_import(scout_db, monkeypatch)
+        assert code == 1
+        payload = json.loads(out[0])
+        assert payload["success"] is False
+        assert "--campaign" in payload["error"]
+
+    def test_relative_packdir_rejected(self, scout_db, monkeypatch):
+        code, out = self._run_import(scout_db, monkeypatch, "--pack-dir", "relative/dir")
+        assert code == 1
+        payload = json.loads(out[0])
+        assert payload["success"] is False
+        assert "绝对路径" in payload["error"]
+
+    def test_missing_contacts_ready_errors(self, scout_db, monkeypatch, tmp_path):
+        code, out = self._run_import(scout_db, monkeypatch, "--pack-dir", str(tmp_path))
+        assert code == 1
+        payload = json.loads(out[0])
+        assert payload["success"] is False
+        assert "contacts_ready.csv" in payload["error"]
+        assert "role_funnel.py build" in payload.get("hint", "")

@@ -278,3 +278,114 @@ def test_known_values_export(tenant_id, tmp_path):
             continue
     assert payload2["count"] == 2
     assert "b@corp.com" in payload2["values"] and "13900000001" in payload2["values"]
+
+
+def _load_role_funnel():
+    import importlib.util
+    import sys
+    saved = sys.path[:]
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec = importlib.util.spec_from_file_location(
+            f"role_funnel_{uuid.uuid4().hex[:8]}", SCRIPTS / "role_funnel.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path[:] = saved
+
+
+def test_import_funnel_mapping_and_cross_dedup(tenant_id, tmp_path):
+    """import-funnel 真实 PG 验证：列映射、conflict 降级、与 import-pack 跨格式去重。"""
+    rf = _load_role_funnel()
+    scout_db = _load_scout_db()
+    root = tmp_path / "funnel1"
+    root.mkdir()
+    funnel_rows = [
+        {"company": "中国金茂", "group": "中国中化", "ownership": "央企", "scale": "全国头部",
+         "city": "北京", "person_id": "p1", "name": "王喆",
+         "title": "设计管理部 对外经办联系人", "role_type": "handler",
+         "role_family": "design_management", "seniority": "经办人", "org_level": "区域公司",
+         "channel": "call", "value": "+8613811824999", "phone_type": "mobile",
+         "owner_basis": "role_contact", "source": "procurement_platform",
+         "source_url": "https://ebs.chinajinmao.cn/x", "confidence": "medium",
+         "evidence": "经办部门：设计管理部 联系人：王喆 电话：13811824999",
+         "status": "ready", "status_note": "", "notes": "招采公示"},
+        # 一号两人：同一号码另一人 -> build 侧标 conflict；与 ready 行同 dedup_key 应跳过
+        {"company": "中国金茂", "group": "中国中化", "ownership": "央企", "scale": "全国头部",
+         "city": "北京", "person_id": "p2", "name": "李四",
+         "title": "设计管理部总经理", "role_type": "dept_head",
+         "role_family": "design_management", "seniority": "部门负责人", "org_level": "集团总部",
+         "channel": "call", "value": "+8613811824999", "phone_type": "mobile",
+         "owner_basis": "person_direct", "source": "official_site",
+         "source_url": "https://ebs.chinajinmao.cn/y", "confidence": "high",
+         "evidence": "官网团队页", "status": "conflict",
+         "status_note": "同一号码对应多位联系人，无法确认归属", "notes": ""},
+        # 独立号码的 conflict 行 -> 降级 needs_verification 落库，status_note 保留原状态
+        {"company": "中国金茂", "group": "中国中化", "ownership": "央企", "scale": "全国头部",
+         "city": "北京", "person_id": "p3", "name": "赵六",
+         "title": "成本招采部总经理", "role_type": "dept_head",
+         "role_family": "cost_procurement", "seniority": "部门负责人", "org_level": "集团总部",
+         "channel": "call", "value": "+8613811825000", "phone_type": "mobile",
+         "owner_basis": "person_direct", "source": "official_site",
+         "source_url": "https://ebs.chinajinmao.cn/z", "confidence": "high",
+         "evidence": "官网招采团队页", "status": "conflict",
+         "status_note": "同一号码对应多位联系人，无法确认归属", "notes": ""},
+        # 空坐标兜底行 -> skipped_invalid
+        {"company": "中国金茂", "channel": "call", "value": "", "status": "ready"},
+    ]
+    with open(root / "contacts_ready.csv", "w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=rf.READY_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        for r in funnel_rows:
+            w.writerow({c: (r.get(c) or "") for c in rf.READY_COLUMNS})
+    (root / "funnel_report.json").write_text(json.dumps({
+        "target": {"companies": 5, "role_families": ["design_management"],
+                   "phone_types": ["mobile"], "per_company_max": 2},
+        "stage1_roster": {"companies": 98, "distinct_groups": 91},
+    }, ensure_ascii=False), encoding="utf-8")
+
+    rc = scout_db.cmd_import_funnel(argparse.Namespace(
+        campaign="", pack_dir=str(root), label="漏斗导入", validation_status="PASS"))
+    assert rc == 0
+    with get_db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT market, business, companies_total, validation_status, label, "
+                    "contacts_new, contacts_skipped "
+                    "FROM bs_ai_lead_scout_runs WHERE tenant_id = %s ORDER BY id DESC LIMIT 1",
+                    (tenant_id,))
+        run_row = cur.fetchone()
+        cur.execute("SELECT contact_name, role_level, industry, status, status_note, notes, dedup_key "
+                    "FROM bs_ai_lead_scout_contacts WHERE tenant_id = %s ORDER BY id",
+                    (tenant_id,))
+        contact_rows = cur.fetchall()
+    assert run_row["market"] == "CN" and run_row["business"] == "design_management"
+    assert run_row["validation_status"] == "PASS" and run_row["label"] == "漏斗导入"
+    assert run_row["companies_total"] == 1  # 空坐标行不计企业
+    # 同号 conflict 行与 ready 行同 dedup_key 被跳过；独立号 conflict 行落库
+    assert run_row["contacts_new"] == 2 and run_row["contacts_skipped"] == 1
+    assert len(contact_rows) == 2
+    ready_row = next(r for r in contact_rows if r["status"] == "ready")
+    assert ready_row["contact_name"] == "王喆" and ready_row["role_level"] == "经办人"
+    assert ready_row["industry"] == "design_management"
+    assert ready_row["dedup_key"] == "中国金茂|call|13811824999"
+    assert "集团:中国中化" in ready_row["notes"] and "号码归属:role_contact" in ready_row["notes"]
+    conflict_row = next(r for r in contact_rows if r["contact_name"] == "赵六")
+    # conflict 降级待核验，原状态与原因保留在 status_note（与合法业务态可区分）
+    assert conflict_row["status"] == "needs_verification"
+    assert "原状态:conflict" in conflict_row["status_note"]
+    assert "同一号码对应多位联系人" in conflict_row["status_note"]
+
+    # 跨格式去重：同号码换写法经 import-pack（contact_pack 契约）再导 -> 跳过
+    pack = tmp_path / "pack_after_funnel"
+    _write_pack(pack, [
+        {"company": "中国金茂", "channel": "call", "value": "138-1182-4999",
+         "name": "王五", "status": "ready", "phone_type": "mobile", "confidence": "high",
+         "source": "directory", "source_url": "https://example.com/z", "evidence": "重挖"},
+    ])
+    rc2 = scout_db.cmd_import_pack(_args(str(pack), label="漏斗后重挖"))
+    assert rc2 == 0
+    with get_db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT contacts_new, contacts_skipped FROM bs_ai_lead_scout_runs "
+                    "WHERE tenant_id = %s ORDER BY id DESC LIMIT 1", (tenant_id,))
+        second = cur.fetchone()
+    assert second["contacts_new"] == 0 and second["contacts_skipped"] == 1

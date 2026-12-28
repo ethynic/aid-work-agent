@@ -9,13 +9,18 @@ description: >
   CN 场景挖手机号支持「同页姓名一致闭环」批量法（qiyeku/b2b168/likuso 等名录
   黄页站列表页批量抓取，多来源脚本 + 每小时双通道执行器，见
   references/bulk-multi-source-playbook.md）。
+  另含「角色漏斗」模式（v1.4.0，源自 workbuddy b2b-role-contact-finder）：
+  企业名录 → 岗位人 → 联系方式三段漏斗，面向「指定岗位/部门的人（如设计管理部
+  负责人）」「国央企/头部覆盖」「先建企业池再找人」场景——role_funnel.py 台账
+  （role_type 口径体系 + owner_basis 归属判定 + 一号一人冲突）+ 98 家房企起步
+  名录 + 四份 CN 参考文档。
   明确不生成话术、不分析对方企业特点或痛点、不触碰发送、不写 AI获客 业务库
   （bs_ai_lead_gen_*）。build 后经 lead_scout_db.py 把结果导入寻客专表
   bs_ai_lead_scout_*（跨轮去重，租户前台「寻客记录」页可预览）。
   适用于快速找负责人联系方式、找老板电话、找决策人邮箱、企业关键人名单等场景；
   与 b2b-lead-research 的分工：本技能轻量快挖（文件包交付、无综述/话术/DB 链路），
   需要企业综述、话术成品或发送衔接时改用 b2b-lead-research。
-version: 1.3.1
+version: 1.4.0
 requires_tools: [web_search, web_fetch]
 init_script: lead_scout_db.py
 metadata:
@@ -41,6 +46,11 @@ metadata:
 - 与 `b2b-lead-research` 的关系：复用其检索纪律、官网巡检、邮箱反混淆与联系人查找路径，裁掉综述与话术链路，专注「人 + 联系方式」的快挖交付。
 
 **决策口径**：用户是唯一决策人，答复即定稿。推荐值直接生效；不引入审批/签字/复核。法规按事实口径写成脚本规则，注明「以最新公告为准」。
+
+**两种执行模式（按场景选，其余流程共用）**：
+
+- **快挖模式（默认）**：下方 7 步流程 + CN 名录闭环批量法，适合「找老板/决策人电话邮箱」「快速出名单」。
+- **角色漏斗模式**：「角色漏斗模式」一节的三段漏斗，适合用户**指定岗位/部门**（如设计管理部负责人、采购总监）、要求**国央企/行业头部覆盖**、或「先给公司名单再找人」——搜索驱动的快挖法会系统性漏掉国央企（组织信息埋在集团官网/招采公示/行业榜单里），必须先建企业池。
 
 ## 我方环境差异（与上游包差异必读）
 
@@ -121,6 +131,57 @@ metadata:
 - `meta.channels` / `meta.phone_types` 决定采集与导出范围（见第 1 步），不强制两渠道都找。
 - `status`：`ready | needs_verification | suppressed | company_cap`，**只有 `ready` 可被下游消费**。
 - 无 `messages.jsonl` / `talk_tracks/` / `profiles/` / `channel_queue.jsonl` / `outreach_pack.json`。
+
+## 角色漏斗模式（三段漏斗：企业名录 → 岗位人 → 联系方式）
+
+> 源自 workbuddy `b2b-role-contact-finder`（b2b-lead-research 的后继版，2026-12-28 整合）。
+> 找的是**企业里坐在用户指定角色上的那个人**：用户说「设计管理部负责人」就找设计管理部
+> 负责人——角色口径由用户定，技能不自带偏好。执行顺序是硬约束：
+> **Stage 1 企业名录（只建池，不查人）→ Stage 2 岗位人定位（人-岗-雇主三证）→ Stage 3 联系方式（只对人找号）**。
+> 跳过 Stage 1 直接搜「行业 + 岗位 + 电话」会被搜索引擎热度牵引，系统性漏掉央企/国企/头部。
+
+### 第 0 步：先问清四件事（一次性问完，用户答「你定」按默认）
+
+1. **企业范围**：行业/主营 + 所有制（是否必须含央企、地方国企）+ 规模 + 地域；
+2. **目标岗位**：岗位族（设计管理/产品研发/精装/成本招采…，见 `references/role-mapping.md`）+ **角色类型**（要不要法人/实控人/董事长/总经理，还是只要部门负责人/经办人）+ 职级下限；
+3. **目标数量**：多少家**企业**（去重到集团）+ 每家几个人；
+4. **联系方式类型**：只要手机 / 手机+固话 / 含邮箱。
+
+口径写进 `brief.md`，配置由 `init` 写进 `funnel.json`（`--target-role` 决定 role_type 口径，
+默认经营路径全要：`legal_rep,actual_controller,chairman,board_secretary,gm,executive,dept_head,professional,handler`；
+只要部门岗位人用 `dept_head,professional,handler`，只要老板层用 `legal_rep,actual_controller,chairman,gm`，
+含 HR/行政用 `all`）。不在口径内的人**不拉黑**，台账标 `off_target`，改口径后重跑 `build` 即纳入。
+
+### 命令速查（脚本 `scripts/role_funnel.py`，纯标准库；campaign 解析同第 1 条我方适配）
+
+```bash
+SEED=$(ls /app/src/skills/b2b-decision-maker-contact-*/assets/cn-realestate-developers-seed.csv | sort | tail -1)
+C=<campaign 纯名称>
+
+python scripts/role_funnel.py init          --campaign $C --market CN --target 30 \
+    --role-family design_management --phone-type mobile [--require-ownership 央企,地方国企]
+python scripts/role_funnel.py seed          --campaign $C --file $SEED   # 98 家房企起步池（央企22/地方国企40/混合5/民营21/外资港资10）
+python scripts/role_funnel.py add-companies --campaign $C --data roster_batch.json    # Stage 1 L1-L4 补池
+python scripts/role_funnel.py add-persons   --campaign $C --data persons_batch.json   # Stage 2（role_type 可省略，脚本按抬头自动判）
+python scripts/role_funnel.py add-phones    --campaign $C --data phones_batch.jsonl   # Stage 3（自动 E.164 规范化 + phone_type 推断）
+python scripts/role_funnel.py report        --campaign $C    # 漏斗/覆盖度/缺口，随时可跑
+python scripts/role_funnel.py build         --campaign $C    # 生成 contacts_ready.csv + funnel_report.json
+python scripts/role_funnel.py validate      --campaign $C    # 交付前必跑，必须 PASS
+python scripts/lead_scout_db.py import-funnel --campaign $C --label <目标摘要> --validation-status PASS
+```
+
+### 三阶段要点（细则读对应参考文档）
+
+- **Stage 1（`references/company-roster-sources-cn.md`）**：四层来源按序补池——L1 权威名录/榜单（国资委央企名录、省属国企名单、行业综合实力榜，解决国央企缺席的根本问题）→ L2 集团官网「成员企业/区域公司」页（岗位人常在**区域公司**层）→ L3 招采平台主体库（「采购人」是法定主体且天然带经办部门与联系人）→ L4 工商注册库（校验/去重/所有制判定）。**达标线（硬性）**：池 ≥ 目标×1.5；三张分布表（所有制/规模/城市）不空；用户要求国央企时 央企+地方国企 ≥ 池的 1/3，否则不交付、回 Stage 1 补池；`group` 必填（同一集团只算 1 个集团，报告双计数防刷量）。
+- **Stage 2（`references/person-evidence.md` + `references/role-mapping.md`）**：先做岗位映射（同一职能在不同房企叫法不同），再逐企业取证——**三证原则**（雇主证/岗位证/时效证），一个人至少一条可点开的证据，`quote` 必须原文摘录；`title` 抄原文不做美化（原文「联系人：王五」就写经办联系人，**职级未公示写「未知」，不许抬成「负责人」**）；判伪清单（同名不同人/外部人/已离职/代词式联系人）命中任一条不能 active。每企业 ≤2 人（1 主 1 备，岗位或职级不同）。
+- **Stage 3（`references/phone-resolution-cn.md`）**：先有 Stage 2 的 active 人，再对人找号，禁止倒推。`owner_basis` 四档必填：`person_direct`（本人）/ `role_contact`（岗位对外经办号，可 ready）/ `dept_window`（部门窗口号，**不进 ready**）/ `unknown`；**一号一人**——同一号码出现于 ≥2 人全部标 `conflict` 不进 ready（先查是否同一人该合并）；`guessed`/`low` 永不进 ready。拿不到手机号记 `dept_window` 待核验，不用推断号填坑。
+
+### 交付规范（与快挖模式同口径，且更严格）
+
+- `build`/`validate` 的全部产物（`funnel.json` / `roster.csv` / `persons.csv` / `phones.jsonl` / `contacts_ready.csv` / `funnel_report.json`，以及 brief.md 等过程文档）**只落租户存储备查，禁止作为附件/文件卡片交付给用户**——用户不需要 brief.md、funnel_report.json、contacts_ready.csv 这些过程文件。
+- 交付终点 = `import-funnel` 落寻客专表（跨轮去重，`conflict` 自动降级为待核验且 `status_note` 保留原因）+ 回复中一句话摘要（企业数/集团数/岗位人数/可用坐标数/各档置信度/缺口原因）+ `[查看寻客记录](record_page_url)` markdown 链接（原样引用返回值，禁止改换/拼接域名）。
+- 汇报口径如实：主体数与集团数分开报；国央企占比不达标要说明并回补池；岗位人无号的进缺口说明，不用部门人凑数。
+- 话术规范沿用第 7 步：面向用户的回复禁止 ready/issues/campaign/owner_basis 等内部术语。
 
 ## 检索委托协议与效率纪律
 
@@ -261,7 +322,8 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 | `qy_pipeline.py` | ★ qiyeku 一条命令全链（2026-12-09 新增）：`--city/--industry` 中文关键词自动发现省/行业列表页（匹配不到打印候选名单 exit 3，用候选名重发，禁止盲试 URL）→ 并发抓详情（AdaptiveGate 降速、移动黄页优先失败回退桌面页）→ 闭环 → 导入，`--target` 达标即停，末尾 `[pipeline] {...}` summary 一行汇报 |
 | `qy_import_fresh.py` | ★ 绕过 done.txt 的 qiyeku 详情页直导（搜索通道降级用；2026-12-09 升级：--workers 并发 + done_fresh.txt 断点 + 降速自适应 + --exclude-values + --target） |
 | `qiyeku_mass_crawl.py` / `qiyeku_crawl.py` | qiyeku 黄页列表批量 / 单页抓取解析（含 m.qiyeku.cn 移动黄页闭环；fetch 统一支持 `AID_SCRAPE_PROXY` 代理出口与 AdaptiveGate 降速） |
-| `lead_scout_db.py` | ★ 寻客专表落库（init_tables 自启动建表；import-pack 幂等导入 contacts_ready.csv，租户级 dedup_key 跨轮去重；list-companies 已库公司清单供下一轮排除重挖；stats 汇总） |
+| `role_funnel.py` | ★ 角色漏斗台账（v1.4.0 新增，源自上游 b2b-role-contact-finder）：init/seed/add-companies/add-persons/add-phones/report/build/validate；role_type 自动判定、target_roles 口径过滤（off_target 不拉黑）、owner_basis 归属判定、一号一人 conflict、每公司 1主1备 上限、集团双计数；campaign 解析同租户存储规则 |
+| `lead_scout_db.py` | ★ 寻客专表落库（init_tables 自启动建表；import-pack 幂等导入 contacts_ready.csv、import-funnel 导入角色漏斗交付物，租户级 dedup_key 跨轮去重，conflict 降级待核验且 status_note 保留原因；list-companies 已库公司清单供下一轮排除重挖；known-values 抓取前预排除；stats 汇总） |
 
 ## 资源索引
 
@@ -277,6 +339,11 @@ python scripts/contact_pack.py export --campaign <campaign> --channel call \
 | `references/bulk-multi-source-playbook.md` | ★ 批量多来源名录抓取（b2b168/qiyeku 列表页批量闭环、来源站全景、反爬纪律、每小时执行器用法） |
 | `references/lead-search-playbook.md` | 搜索词模板 |
 | `references/email-compliance.md` | 各地区冷邮件法规（合规标记依据） |
+| `references/company-roster-sources-cn.md` | ★ 角色漏斗 Stage 1：中国大陆企业名录四层来源（L1 权威名录/L2 集团官网/L3 招采平台/L4 工商库）与枚举路径 |
+| `references/role-mapping.md` | ★ 角色漏斗 Stage 2：业务 → role_type（11 类口径）→ 岗位族词典 → 职级判定 → 组织层级矩阵 |
+| `references/person-evidence.md` | ★ 角色漏斗 Stage 2：人岗匹配三证原则、证据类型判定表、判伪清单 |
+| `references/phone-resolution-cn.md` | ★ 角色漏斗 Stage 3：手机号来源层级、owner_basis 归属判定、一号一人冲突处理 |
+| `assets/cn-realestate-developers-seed.csv` | ★ 98 家中国大陆房企起步名录（央企 22/地方国企 40/混合 5/民营 21/外资港资 10，91 个集团），角色漏斗 Stage 1 seed |
 | `assets/brief_template.md` | brief 模板 |
 | 外层检索能力 | `WebSearch` / `WebFetch` 或注入的执行器，不属于本技能 |
 

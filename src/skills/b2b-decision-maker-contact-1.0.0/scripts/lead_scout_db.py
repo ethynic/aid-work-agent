@@ -15,6 +15,8 @@ bs_ai_lead_gen_* 业务库）。文件包继续照常产出（可交付/可人�
 
 子命令:
   import-pack --campaign N [--pack-dir 绝对路径] [--label 摘要]   # 导入 Contact Pack
+  import-funnel --campaign N [--pack-dir 绝对路径] [--label 摘要] # 导入角色漏斗交付物
+                [--validation-status PASS]                       # （role_funnel.py build 产物）
   list-companies [--limit N] [--run-id ID]                       # 已库公司清单（下一轮排除重挖）
   known-values [--channel call|email] [--out 文件路径]           # 已库坐标集合（抓取前预排除）
   stats [--campaign N] [--run-id ID]                             # 导入汇总统计
@@ -36,6 +38,7 @@ from contact_pack import (  # noqa: E402
     read_csv,
     resolve_campaign_root,
 )
+from role_funnel import READY_COLUMNS as FUNNEL_READY_COLUMNS  # noqa: E402
 
 # 平台默认游标 RealDictCursor（字典行），本脚本按元组语义取值（RETURNING id 等），
 # 游标必须显式指定 NamedTupleCursor（见 lead_db.py 同款注释）
@@ -195,6 +198,66 @@ def init_tables():
         conn.commit()
 
 
+# ---------- 角色漏斗（role_funnel.py）行映射 ----------
+
+# funnel 独有状态 → 库内合法状态。库表与前端筛选白名单不含 conflict；
+# 「一号多人」降级为待核验，status_note 保留原因与原状态（与合法业务态可区分）
+FUNNEL_STATUS_MAP = {"conflict": "needs_verification"}
+
+
+def map_funnel_status(status: str) -> str:
+    s = (status or "").strip().lower()
+    if s in VALID_STATUS:
+        return s
+    return FUNNEL_STATUS_MAP.get(s, "needs_verification")
+
+
+# funnel READY_COLUMNS 中库表没有专列的字段 → 拼进 notes 保留（管理员直读口径）
+_FUNNEL_NOTES_FIELDS = [
+    ("role_type", "角色类型"), ("role_family", "岗位族"), ("org_level", "组织层级"),
+    ("owner_basis", "号码归属"), ("group", "集团"), ("ownership", "所有制"), ("scale", "规模档"),
+]
+
+
+def funnel_context_notes(r: dict) -> str:
+    extras = "；".join(
+        f"{label}:{(r.get(key) or '').strip()}"
+        for key, label in _FUNNEL_NOTES_FIELDS
+        if (r.get(key) or "").strip() and (r.get(key) or "").strip() != "未知"
+    )
+    base = (r.get("notes") or "").strip()
+    if extras and base:
+        return f"{base}；{extras}"
+    return extras or base
+
+
+def funnel_row_to_contact_row(r: dict, market: str) -> dict:
+    """funnel contacts_ready.csv 一行 → 寻客专表列字典（与 import-pack 同键位）。"""
+    status = map_funnel_status(r.get("status"))
+    status_note = (r.get("status_note") or "").strip()
+    if (r.get("status") or "").strip().lower() == "conflict":
+        status_note = (status_note + "；原状态:conflict").strip("；")
+    return {
+        "company": (r.get("company") or "").strip(),
+        "country": market,
+        "city": (r.get("city") or "").strip(),
+        "industry": (r.get("role_family") or "").strip(),
+        "name": (r.get("name") or "").strip(),
+        "title": (r.get("title") or "").strip(),
+        "role_level": (r.get("seniority") or "").strip(),
+        "channel": (r.get("channel") or "").strip().lower(),
+        "value": (r.get("value") or "").strip(),
+        "phone_type": (r.get("phone_type") or "").strip(),
+        "source": (r.get("source") or "").strip(),
+        "source_url": (r.get("source_url") or "").strip(),
+        "confidence": (r.get("confidence") or "").strip(),
+        "evidence": (r.get("evidence") or "").strip(),
+        "status": status,
+        "status_note": status_note,
+        "notes": funnel_context_notes(r),
+    }
+
+
 # ---------- 子命令 ----------
 
 def cmd_import_pack(args):
@@ -338,6 +401,140 @@ def cmd_import_pack(args):
     return 0
 
 
+def cmd_import_funnel(args):
+    """导入 role_funnel.py build 交付物（contacts_ready.csv + funnel_report.json）。
+
+    与 import-pack 同一套表/去重键/返回结构；差异只在列映射——funnel 的
+    role_type/seniority/owner_basis/group 等字段库表无专列，映射进
+    role_level/industry/notes（见 funnel_row_to_contact_row）。
+    """
+    tenant_id, user_id = get_identity()
+    session_id = (os.environ.get("AID_SESSION_ID")
+                  or os.environ.get("CURRENT_SESSION_ID") or "").strip()
+
+    if args.pack_dir:
+        root = Path(args.pack_dir)
+        if not root.is_absolute():
+            print(json.dumps({"success": False,
+                              "error": "--pack-dir 必须传绝对路径（或改用 --campaign 纯名称）"},
+                             ensure_ascii=False))
+            return 1
+    else:
+        if not (args.campaign or "").strip():
+            print(json.dumps({"success": False,
+                              "error": "--campaign 不能为空（传漏斗台账纯名称）"},
+                             ensure_ascii=False))
+            return 1
+        root = resolve_campaign_root(args.campaign)
+
+    ready_path = root / "contacts_ready.csv"
+    if not ready_path.exists():
+        print(json.dumps({"success": False,
+                          "error": f"contacts_ready.csv 不存在: {root}",
+                          "hint": "先执行 role_funnel.py build 生成漏斗交付物再导入"},
+                         ensure_ascii=False))
+        return 1
+    rows = read_csv(ready_path, FUNNEL_READY_COLUMNS)
+    if not rows:
+        print(json.dumps({"success": False,
+                          "error": "contacts_ready.csv 为空，无坐标可导入",
+                          "pack_dir": str(root)},
+                         ensure_ascii=False))
+        return 1
+
+    # funnel_report.json 提供口径元信息；读不进不阻塞导入
+    report = {}
+    report_path = root / "funnel_report.json"
+    if report_path.exists():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except Exception:
+            report = {}
+    target = report.get("target") or {}
+    market = (target.get("market") or "CN")
+    business = "、".join(target.get("role_families") or []) if isinstance(
+        target.get("role_families"), list) else (target.get("role_families") or "")
+
+    # 行级清洗：非法渠道/空坐标/空公司跳过并计数（build 已闸门，这里兜底防脏行）
+    skipped_invalid = 0
+    clean_rows = []
+    for r in rows:
+        mapped = funnel_row_to_contact_row(r, market)
+        if mapped["channel"] not in VALID_CHANNELS or not mapped["value"] \
+                or not mapped["company"]:
+            skipped_invalid += 1
+            continue
+        clean_rows.append(mapped)
+    companies_total = len({norm_company(r["company"]) for r in clean_rows})
+
+    init_tables()
+    with get_conn() as conn, conn.cursor(cursor_factory=NamedTupleCursor) as cur:
+        # get_db_connection 上下文退出无条件 rollback：写操作必须块内显式 commit
+        cur.execute("""
+            INSERT INTO bs_ai_lead_scout_runs
+                (tenant_id, user_id, session_id, campaign, label, market, business,
+                 companies_total, validation_status, pack_dir)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+        """, (tenant_id, user_id, session_id,
+              (args.campaign or root.name).strip(), (args.label or "").strip(),
+              market, business, companies_total,
+              (args.validation_status or "").strip(), str(root)))
+        run_id = cur.fetchone()[0]
+
+        new_count, dup_count = 0, 0
+        new_by_status = {}
+        for r in clean_rows:
+            cur.execute("""
+                INSERT INTO bs_ai_lead_scout_contacts
+                    (run_id, tenant_id, user_id, company_name, country, city, industry,
+                     contact_name, title, role_level, channel, value, phone_type,
+                     source, source_url, confidence, evidence, status, status_note,
+                     notes, dedup_key)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (tenant_id, dedup_key) DO NOTHING
+                RETURNING id
+            """, (run_id, tenant_id, user_id,
+                  r["company"], r["country"], r["city"], r["industry"],
+                  r["name"], r["title"], r["role_level"], r["channel"], r["value"],
+                  r["phone_type"], r["source"], r["source_url"], r["confidence"],
+                  r["evidence"], r["status"], r["status_note"], r["notes"],
+                  build_dedup_key(r)))
+            if cur.fetchone() is None:
+                dup_count += 1
+            else:
+                new_count += 1
+                new_by_status[r["status"]] = new_by_status.get(r["status"], 0) + 1
+
+        cur.execute("""
+            UPDATE bs_ai_lead_scout_runs
+            SET contacts_new = %s, contacts_skipped = %s
+            WHERE id = %s
+        """, (new_count, dup_count, run_id))
+        conn.commit()
+
+    result = {
+        "success": True,
+        "run_id": run_id,
+        "campaign": (args.campaign or root.name).strip(),
+        "pack_dir": str(root),
+        "companies_total": companies_total,
+        "new": new_count,
+        "skipped_existing": dup_count,
+        "skipped_invalid": skipped_invalid,
+        "new_by_status": new_by_status,
+        "validation_status": (args.validation_status or "").strip(),
+        # 租户前台「寻客记录」页跳转链接（完整绝对 URL，含前端入口域名；
+        # 与 import-pack 同口径，LLM 原样引用，禁止自行拼接域名）
+        "record_page_url": (f"{get_web_base_url()}/t/{tenant_id}/ai-lead-scout/contacts"
+                            f"?run_id={run_id}&expand_menu=ai-lead-scout"),
+    }
+    print(json.dumps(result, ensure_ascii=False))
+    print(f"[lead-scout-db] imported funnel run_id={run_id} companies={companies_total} "
+          f"new={new_count} skipped_existing={dup_count} skipped_invalid={skipped_invalid}")
+    return 0
+
+
 def cmd_list_companies(args):
     tenant_id, _ = get_identity()
     limit = max(1, min(int(args.limit or 200), 1000))
@@ -472,6 +669,14 @@ def main():
     p.add_argument("--pack-dir", default="", help="显式 pack 绝对路径（本地调试用，优先于 --campaign）")
     p.add_argument("--label", default="", help="本次寻客目标的一句话摘要（进 runs.label）")
     p.set_defaults(func=cmd_import_pack)
+
+    p = sub.add_parser("import-funnel", help="导入 role_funnel.py 漏斗交付物到寻客专表（幂等去重）")
+    p.add_argument("--campaign", default="", help="漏斗台账纯名称（与 contact_pack.py 同口径）")
+    p.add_argument("--pack-dir", default="", help="显式台账绝对路径（本地调试用，优先于 --campaign）")
+    p.add_argument("--label", default="", help="本次寻客目标的一句话摘要（进 runs.label）")
+    p.add_argument("--validation-status", default="",
+                   help="validate 结论（如 PASS），validate 通过后导入时显式传入")
+    p.set_defaults(func=cmd_import_funnel)
 
     p = sub.add_parser("list-companies", help="已库公司清单（下一轮排除重挖用）")
     p.add_argument("--run-id", type=int, default=None)

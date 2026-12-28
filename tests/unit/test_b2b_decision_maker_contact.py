@@ -844,3 +844,157 @@ class TestProxyTunnelLog:
         log = self._read_log(tlog_dir)
         assert "proxy fetch FAIL" in log and "rc=28" in log
         assert "secret" not in log
+
+
+class TestRoleFunnel:
+    """role_funnel.py 三段漏斗台账（v1.4.0，源自上游 b2b-role-contact-finder）。"""
+
+    @pytest.fixture()
+    def role_funnel(self):
+        saved = {k: os.environ.pop(k) for k in ("AID_TENANT_ID", "CURRENT_TENANT_ID") if k in os.environ}
+        mod = _load("role_funnel")
+        yield mod
+        os.environ.update(saved)
+
+    def _run(self, rf, *argv):
+        """跑 main()，返回 (stdout, exit_code)；SystemExit 捕获不外抛。"""
+        out, code = [], None
+        old = sys.argv
+        sys.argv = ["role_funnel.py"] + list(argv)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as buf:
+                try:
+                    rf.main()
+                except SystemExit as e:
+                    code = e.code
+                out.append(buf.getvalue())
+        finally:
+            sys.argv = old
+        return "\n".join(out), code
+
+    def test_classify_role(self, role_funnel):
+        cases = {
+            "设计管理部总经理": "dept_head",
+            "设计总监": "dept_head",
+            "总建筑师": "dept_head",
+            "总经理": "gm",
+            "总裁": "gm",
+            "法定代表人": "legal_rep",
+            "董事长": "chairman",
+            "副总裁": "executive",
+            "高级经理": "professional",
+            "主任设计师": "professional",
+            "经办人": "handler",
+            "人力资源总监": "functional",
+            "神秘人": "other",
+        }
+        for title, expect in cases.items():
+            assert role_funnel.classify_role(title) == expect, title
+
+    def test_normalize_phone_cn(self, role_funnel):
+        assert role_funnel.normalize_phone("13800138000")[0] == "+8613800138000"
+        assert role_funnel.normalize_phone("0512-55556666")[0] == "+8651255556666"
+        assert role_funnel.normalize_phone("+86 138-0013-8000")[0] == "+8613800138000"
+        # 上游语义：无法识别的串原样返回，由 add-phones 的 E164 校验拦截
+        bad = role_funnel.normalize_phone("not-a-phone")[0]
+        assert not role_funnel.E164.match(bad)
+
+    def test_relative_campaign_without_identity_fails(self, role_funnel):
+        # SystemExit 消息走 stderr（fail-fast 补丁：复用 contact_pack.resolve_campaign_root）
+        err = io.StringIO()
+        old = sys.argv
+        sys.argv = ["role_funnel.py", "init", "--campaign", "rf_demo_x"]
+        try:
+            with contextlib.redirect_stderr(err):
+                with pytest.raises(SystemExit) as ei:
+                    role_funnel.main()
+        finally:
+            sys.argv = old
+        msg = str(ei.value.code)
+        assert "缺少可信租户身份" in msg and "AID_TENANT_ID" in msg
+
+    def test_lifecycle_ready(self, role_funnel, tmp_path):
+        campaign = tmp_path / "rf-life"
+        data = tmp_path / "_data"
+        data.mkdir()
+        self._run(role_funnel, "init", "--campaign", str(campaign), "--market", "CN",
+                  "--target", "5", "--role-family", "design_management",
+                  "--phone-type", "mobile")
+        for f in ("funnel.json", "roster.csv", "persons.csv", "phones.jsonl"):
+            assert (campaign / f).exists()
+        seed = SKILL_DIR / "assets" / "cn-realestate-developers-seed.csv"
+        self._run(role_funnel, "seed", "--campaign", str(campaign), "--file", str(seed))
+        (data / "c.json").write_text(json.dumps([{
+            "company": "示例置业有限公司", "group": "示例集团", "ownership": "央企",
+            "scale": "全国头部", "city": "北京",
+            "source": "procurement_platform", "source_url": "https://e.example.cn/x",
+        }]), encoding="utf-8")
+        self._run(role_funnel, "add-companies", "--campaign", str(campaign),
+                  "--data", str(data / "c.json"))
+        (data / "p.json").write_text(json.dumps([{
+            "company": "示例置业有限公司", "name": "王喆",
+            "title": "设计管理部 对外经办联系人", "role_family": "design_management",
+            "org_level": "区域公司", "dept": "设计管理部", "seniority": "经办人",
+            "evidence_type": "procurement_notice", "source_url": "https://e.example.cn/x",
+            "quote": "经办部门：设计管理部 联系人：王喆", "confidence": "high",
+        }]), encoding="utf-8")
+        self._run(role_funnel, "add-persons", "--campaign", str(campaign),
+                  "--data", str(data / "p.json"))
+        (data / "ph.jsonl").write_text(json.dumps({
+            "company": "示例置业有限公司", "name": "王喆", "value": "138-1182-4999",
+            "owner_basis": "role_contact", "source": "procurement_platform",
+            "source_url": "https://e.example.cn/x", "confidence": "medium",
+            "evidence": "公示联系人电话",
+        }) + "\n", encoding="utf-8")
+        self._run(role_funnel, "add-phones", "--campaign", str(campaign),
+                  "--data", str(data / "ph.jsonl"))
+        build_out, _ = self._run(role_funnel, "build", "--campaign", str(campaign))
+        assert "ready=1" in build_out
+        assert (campaign / "contacts_ready.csv").exists()
+        assert (campaign / "funnel_report.json").exists()
+        val_out, val_code = self._run(role_funnel, "validate", "--campaign", str(campaign))
+        assert val_code == 0 and "PASS" in val_out
+
+    def test_conflict_and_off_target(self, role_funnel, tmp_path):
+        campaign = tmp_path / "rf-conflict"
+        data = tmp_path / "_data2"
+        data.mkdir()
+        self._run(role_funnel, "init", "--campaign", str(campaign), "--market", "CN",
+                  "--target", "5", "--phone-type", "mobile")
+        (data / "c.json").write_text(json.dumps([
+            {"company": "冲突置业", "group": "冲突集团", "ownership": "央企", "city": "上海"},
+        ]), encoding="utf-8")
+        self._run(role_funnel, "add-companies", "--campaign", str(campaign),
+                  "--data", str(data / "c.json"))
+        (data / "p.json").write_text(json.dumps([
+            {"company": "冲突置业", "name": "张三", "title": "总经理",
+             "source_url": "https://a.example.cn/1", "confidence": "high"},
+            {"company": "冲突置业", "name": "李四", "title": "设计管理部总经理",
+             "source_url": "https://a.example.cn/2", "confidence": "high"},
+            {"company": "冲突置业", "name": "王五", "title": "人力资源总监",
+             "source_url": "https://a.example.cn/3", "confidence": "high"},
+        ]), encoding="utf-8")
+        self._run(role_funnel, "add-persons", "--campaign", str(campaign),
+                  "--data", str(data / "p.json"))
+        # 一号两人 -> conflict；functional 默认口径 -> off_target
+        (data / "ph.jsonl").write_text("\n".join(json.dumps({
+            "company": "冲突置业", "name": n, "value": "13900001111",
+            "owner_basis": "person_direct", "source": "official_site",
+            "source_url": "https://a.example.cn/x", "confidence": "high",
+            "evidence": "官网明示",
+        }) for n in ("张三", "李四")) + "\n", encoding="utf-8")
+        self._run(role_funnel, "add-phones", "--campaign", str(campaign),
+                  "--data", str(data / "ph.jsonl"))
+        build_out, _ = self._run(role_funnel, "build", "--campaign", str(campaign))
+        # 一号两人两行均 conflict 不进 ready；functional 无人号不产生行
+        assert "rows=2" in build_out and "ready=0" in build_out
+        import csv as _csv
+        with (campaign / "contacts_ready.csv").open(encoding="utf-8-sig") as f:
+            row_status = {r["name"]: r["status"] for r in _csv.DictReader(f)}
+        assert row_status == {"张三": "conflict", "李四": "conflict"}
+        with (campaign / "persons.csv").open(encoding="utf-8-sig") as f:
+            statuses = {r["name"]: r["status"] for r in _csv.DictReader(f)}
+        assert statuses["王五"] == "off_target"
+        assert statuses["张三"] == "active"
+        val_out, val_code = self._run(role_funnel, "validate", "--campaign", str(campaign))
+        assert val_code == 0 and "PASS" in val_out  # conflict 非 ready 不构成硬错，仅覆盖率 warn
