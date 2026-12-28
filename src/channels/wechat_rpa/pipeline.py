@@ -405,7 +405,7 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
         with get_db_connection() as conn:
             cur = conn.cursor()
             cur.execute(
-                "SELECT message_id, content, metadata, created_at FROM channel_messages"
+                "SELECT message_id, content, metadata, created_at, message_type FROM channel_messages"
                 " WHERE session_id = %s AND role = 'user' AND created_at >= %s"
                 " ORDER BY created_at ASC LIMIT 50",
                 (session_id, start))
@@ -416,8 +416,9 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
                     text = r.get("content") or ""
                     meta = r.get("metadata")
                     created_at = r.get("created_at")
+                    msg_type = r.get("message_type")
                 else:  # pragma: no cover - tuple 游标兜底
-                    message_id, text, meta, created_at = r[0], r[1], r[2], r[3]
+                    message_id, text, meta, created_at, msg_type = r[0], r[1], r[2], r[3], r[4]
                 if isinstance(meta, str):
                     try:
                         meta = json.loads(meta)
@@ -426,6 +427,7 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
                 rows.append({
                     "message_id": message_id, "text": text,
                     "metadata": meta or {}, "created_at": created_at,
+                    "message_type": msg_type or "text",
                 })
     except Exception:
         logger.opt(exception=True).error("wechat_rpa 合并窗口消息读取失败 session=%s", session_id)
@@ -952,7 +954,11 @@ async def _transcribe_voice_pre_judgment(bind: Dict[str, Any],
         if not isinstance(meta, dict):
             meta = {}
         if (m.get("message_type") or "text") != "voice":
-            continue
+            # 双形态判别兜底：老调用方可能不带 message_type，回退 metadata.media
+            media_meta = m.get("metadata") if isinstance(m.get("metadata"), dict) else {}
+            if not (isinstance(media_meta.get("media"), dict)
+                    and media_meta["media"].get("media_type") == "voice"):
+                continue
         mid = m.get("message_id") or ""
         transcript = (meta.get("voice_transcript") or "").strip()
         if transcript:
