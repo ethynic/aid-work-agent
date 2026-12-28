@@ -989,7 +989,7 @@ def render_batch_text(batch, recent_messages=None):
 
 # Freeze reply rules with the first submit so retries keep the same Runner digest.
 _NEW_REPLY_POLICY = {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral',
-                     'repeat_policy': 'answer_again'}
+                     'repeat_policy': 'answer_again', 'mention_policy': 'mentions_only'}
 
 # P78：原第 5 条把"重复问题"列为免回复示例，模型据此拒答客户再次提出的问题；
 # 微信侧 @ 显示微信原名，与群昵称不一致时按可能在 @ 当前账号处理。
@@ -998,6 +998,10 @@ _REPEAT_RULE = ('客户再次问到之前答复过的问题（含换个说法再
                 '微信用户 @ 人显示的是对方微信原名，可能与群内昵称不一致：'
                 '被 @ 的名字对不上往来中的群成员昵称时，按可能在 @ 当前账号处理，可以回答就照常答复。'
                 '群成员之间互相 @ 的闲聊不回复。')
+
+# P79：往来里的本人出站渲染为“@昵称 正文”，模型照此把 @昵称 写进 text，插件再按
+# mentions 补一枚 @，同一人被 @ 两次（2026-12-28 生产任务 #5 批次 #174/#175）。
+_MENTION_RULE = '已填 mentions 时 text 不要以 @昵称 开头，需要提及的人只通过 mentions 传。'
 
 
 def reply_discipline_augmentation(batch):
@@ -1017,6 +1021,8 @@ def reply_discipline_augmentation(batch):
     )
     group_reply = ('3. 群内多个成员的问题可分别回复或合并回复；' if ai_decides else
                    '3. 群内多个成员的问题可分别回复或合并回复，无实质内容则不发送；')
+    if snapshot.get('mention_policy') == 'mentions_only':
+        group_reply += _MENTION_RULE
     no_reply = ('（如礼貌收尾、群成员之间的闲聊），省略 cli_error。'
                 '全批无需回复时 replies 为空数组、needs_reply=false。\n' + _REPEAT_RULE
                 if snapshot.get('repeat_policy') == 'answer_again' else
@@ -1057,6 +1063,8 @@ def build_submit_body(batch, submit_text=None):
     discipline = proxy_prepared.prompt(batch) if batch.get('reply_mode') == 'prepare' else reply_discipline_augmentation(batch)
     if batch.get('reply_mode') == 'prepare' and snapshot.get('repeat_policy') == 'answer_again':
         discipline += '\n' + _REPEAT_RULE
+    if batch.get('reply_mode') == 'prepare' and snapshot.get('mention_policy') == 'mentions_only':
+        discipline += _MENTION_RULE
     if snapshot.get('audience_policy') == 'platform_neutral':
         discipline += (
             '\n本批逐条判断服务对象，以下规则优先于默认平台偏好。sender_platform 中 wechat 表示微信，wecom 表示企业微信。\n'
