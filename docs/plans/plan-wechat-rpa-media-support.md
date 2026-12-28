@@ -72,11 +72,13 @@
 2. **微信自带转文字结果直接可用**：消息行 col[14] protobuf `f5 { f1, f2: "转写文本" }`（实测 "有这样的运动鞋吗？给我推荐一双。"）。有转写时直接采用（免 ASR）；无转写时 SILK→WAV（decode_silk_to_wav 语义）→ 阿里云 ASR 兜底。转写覆盖率为真机验收观测项。
 3. 计费口径不变：ASR 兜底路径外补 `add_asr_usage`；纯转写路径无 ASR 调用不计费。
 
-### A3. 图片输入：链路定位完成，解码未破解 ⚠️
+### A3. 图片输入：解码链路已打通 ✅（2026-12-28 spike-2，方案 A 定版）
 
-- 盘上加密文件：`msg/attach/{chat_md5}/{YYYY-MM}/Img/{file_md5}.dat`（`_t.dat`=缩略图）。dat = **31 字节头 + payload**（payload 长度与 XML cdnthumblength/cdnmidimgurl_size 精确吻合）；头部含固定段（`07 08 56 32 08 07 00 04 00 00`）+ 变量段 + 15B 随机段。**消息 XML 的 aeskey 是 CDN 侧密钥，对本地 dat 无效**（AES CBC/ECB/CTR/CFB/OFB × 多密钥派生 × IV 候选 × RC4/ChaCha20/XOR 循环全量暴力未命中）。
-- 显示链缓存：`cache/{月份}/Message/{chat_md5}/ImageTemp/{local_id}_{ts}_mid_temp_convert` = **wxgf 格式**（魔数 `wxgf`，内含宽高 1200×1200 等，自定义图形容器，无内嵌 JPEG/PNG 标记）。
-- 结论：图片像素级提取依赖 wxgf/dat 解码器（社区已有逆向成果，如 wechatDataBackup 的 wxgf 解码实现，可移植为连接器自有代码）；本会话 Web 通道不可用未能取源。**图片输入方案待裁决**（见下）。
+- 用户裁决方案 A（移植 wxgf 解码器）。实测发现**更优路径，无需破解 dat 本地加密**：
+  - **ImageTemp wxgf 可直接 ffmpeg 解码**：`cache/{月份}/Message/{chat_md5}/ImageTemp/{local_id}_{ts}_mid_temp_convert`（魔数 `wxgf`，微信 4.x 自研容器，内部为 HEVC 码流）——`ffmpeg -i sample -frames:v 1 out.png` **直接成功**（实测 1200×1200 回力产品图，与同会话语音转写内容吻合）。参考社区实现（stilburn007/wechat-emoticon-exporter，MIT）：ffmpeg 失败时剥离头部到首个 VPS/SPS NAL（`00 00 00 01 40 01`/`42 01`）再喂 ffmpeg。
+  - dat 本地加密（附录 A3 旧结论）：`msg/attach/{chat_md5}/{YYYY-MM}/Img/{file_md5}.dat` = 15B 头（magic `07 08 V2...` + aes_size + xor_size + pad）+ 16B IV + AES 段 + raw 段 + 单字节 XOR 尾段（结构对齐社区 wx-dat2img 逆向，MIT）。**账户级图片 AES key 未提取到**（进程内存 ASCII-hex 候选 37842 个全量验证未命中；需 raw 二进制候选扫描，留作 Phase 2 优化，非阻塞）。
+- **M1 图片输入管线定版**：连接器读 ImageTemp wxgf（需新增 `cache/.../Message` 挂载）→ ffmpeg 解码 → JPEG（限边长/质量）→ base64 上报；wxgf 不存在（图未被显示渲染）→ 占位上报（后续可选 RPA 打开会话触发转换再重取）。
+- 连接器镜像需加 ffmpeg 依赖。
 
 ### A4. 图片输出：通路验证通过 ✅
 
@@ -89,10 +91,6 @@
 - 语音：`media_0.db` 在已挂载 `db_storage` 内，**无需新挂载**。
 - 图片输入：`msg/attach` 与 `cache/.../Message/` 在连接器容器不可见，**M1 需新增挂载**（宿主 `selkies-1/config/xwechat_files/wxid_*_b255/` 下）。
 
-### A6. 图片输入方案待裁决
+### A6. 图片输入方案裁决（2026-12-28 用户裁决）
 
-| 方案 | 说明 | 代价 |
-|---|---|---|
-| A：移植 wxgf/dat 解码器 | 像素级原图/缩略图，附件质量最高 | 需取社区逆向源码（Web 恢复后）并收编自有实现；dat 本地加密仍未破解，或需走 wxgf 路径 |
-| B：RPA 截屏兜底 | 打开会话 → look 定位图片气泡 → screenshot 截图区域 | 有损（分辨率/UI 遮挡），但零逆向依赖，可先上 |
-| C：先占位降级 | 图片落占位「[图片消息]」+ 暂不支持回复 | 最小代价，图片输入延后 |
+选 **方案 A（移植 wxgf 解码器）**，实施路径按 A3 定版：ImageTemp wxgf + ffmpeg 直解（社区 stilburn007/wechat-emoticon-exporter MIT 参考实现），dat 密钥破解留 Phase 2 非阻塞优化。

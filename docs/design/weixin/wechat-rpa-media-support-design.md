@@ -20,8 +20,9 @@
 新增 `wechat_rpa_connector/connector/media_extract.py`：
 
 - **解密读库核心收编**：vendor `wx_monitor_v2.py` 的 `DbReader`（dec_page/walk_btree/leaf_rows，约 200 行，AES-CBC 页解密 + WAL 当前代 overlay）收编为连接器自有代码，作为 vendor 退役的第一步；密钥沿用现有 `db_keys.json`（`message/message_0.db` 键）。
-- **媒体行解析**：读 `Msg_*` 分表中 `local_type ∈ {图片, 语音, ...}` 的行，取 content XML（zstd 解压后为 `<msg>...` 报文，含 per-image `aeskey` 等字段）。微信 4.0 各 `local_type` 类型码与 XML 字段以 M0 真机实测为准（见 §5 M0）。
-- **盘上文件定位与解密**：按实测定版的路径规则（微信数据目录 `msg/...` 下音频/图片文件）+ XML 中的 aeskey 解密；语音 silk → WAV（复用平台侧 `src/utils/audio_format.py` 的 `decode_silk_to_wav` 语义，连接器内独立实现不 import src/——CI 边界禁 import src/）。
+- **媒体行解析**：读 `Msg_*` 分表中 `local_type`（1=text、3=图片、34=语音、10000=系统通知）的行，取 content XML（zstd 解压后为 `<msg>...` 报文）。类型码与列下标以 M0 实测为准（开发计划附录 A1）。
+- **语音提取**：音频 SILK BLOB 在 `db_storage/message/media_0.db` 的 `VoiceInfo` 表（col[2]=消息 rowid、col[4]=blob，头 `\x02#!SILK_`），按 local_id 关联，无需盘上文件与新增挂载；消息行 col[14] protobuf `f5.f2` 携带微信自带转写结果，有则直接采用免 ASR。语音 silk → WAV（复用平台侧 `src/utils/audio_format.py` 的 `decode_silk_to_wav` 语义，连接器内独立实现不 import src/——CI 边界禁 import src/）。
+- **图片提取（M0 spike-2 定版）**：优先读 `cache/{月份}/Message/{chat_md5}/ImageTemp/{local_id}_{ts}_mid_temp_convert`（wxgf 容器，内部 HEVC）→ ffmpeg 解码 → JPEG；wxgf 缺失（图未被渲染）→ 占位上报。dat 本地加密的账户级图片 key 提取留 Phase 2 非阻塞优化。连接器需新增 `cache/.../Message` 只读挂载与 ffmpeg 依赖。
 - **fail-closed**：提取失败（文件缺失/解密失败/超限）不阻塞消息上报，降级为无附件的媒体占位上报。
 
 ### 2.2 ingest 媒体消息上报（`ingest.py` 改造）
