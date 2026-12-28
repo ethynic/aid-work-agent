@@ -550,3 +550,72 @@ class TestMergeQuestionSenderCompat:
         out = _merge_question([{"message_id": "m", "text": "你好",
                                 "metadata": {"sender_name": "陆伟"}}])
         assert out == "陆伟: 你好"
+
+
+class TestPreJudgmentTranscription:
+    """M4 真机修复：合并判定前语音转写——judge 看真实文本，ASR 费用随判定记录。"""
+
+    def _voice_msg(self, mid, file_path=None, transcript=None):
+        meta = {}
+        if file_path:
+            meta["media"] = {"file_path": file_path}
+        if transcript:
+            meta["voice_transcript"] = transcript
+        return {"message_id": mid, "message_type": "voice", "text": "[语音]",
+                "metadata": meta}
+
+    @pytest.mark.asyncio
+    async def test_asr_before_judge_returns_override_and_calls(self, tmp_path):
+        f = tmp_path / "v.wav"
+        f.write_bytes(b"RIFF")
+        with patch.object(pipeline, "_transcribe_voice_file",
+                          AsyncMock(return_value=("今天天气怎么样", True))):
+            overrides, calls = await pipeline._transcribe_voice_pre_judgment(
+                _bind(), [self._voice_msg("m1", str(f))])
+        assert calls == 1
+        assert overrides["m1"] == "[ASR识别结果] 今天天气怎么样"
+
+    @pytest.mark.asyncio
+    async def test_transcript_direct_no_asr(self):
+        with patch.object(pipeline, "_transcribe_voice_file", AsyncMock()) as m:
+            overrides, calls = await pipeline._transcribe_voice_pre_judgment(
+                _bind(), [self._voice_msg("m1", transcript="直采文本")])
+        assert calls == 0
+        assert overrides["m1"] == "直采文本"
+        m.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_asr_disabled_skips(self, tmp_path):
+        f = tmp_path / "v.wav"
+        f.write_bytes(b"RIFF")
+        bind = _bind()
+        bind["config"]["media_switches"] = {"asr_enabled": False}
+        with patch.object(pipeline, "_transcribe_voice_file", AsyncMock()) as m:
+            overrides, calls = await pipeline._transcribe_voice_pre_judgment(
+                bind, [self._voice_msg("m1", str(f))])
+        assert calls == 0 and overrides == {}
+        m.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_answer_path_reuses_pre_transcribed_text(self, tmp_path):
+        """回答路径直采 voice_text：不二次 ASR、asr_success_ids 不含该消息（不双计）。"""
+        out = await _prepare_media_inputs(
+            _bind(), "t1", [{"message_id": "m1", "sender_name": "陆伟",
+                             "text": "[语音]", "media": {"media_type": "voice"},
+                             "voice_transcript": "", "voice_text": "[ASR识别结果] 今天天气怎么样"}])
+        assert "今天天气怎么样" in out["question_override"]
+        assert out["asr_success_ids"] == set()
+
+    def test_trigger_billing_includes_asr_calls(self):
+        """判定前 ASR 次数并入判定记录 credit_cost（调用即计费，billing_audit §3.3）。"""
+        created = {}
+        with patch("src.db.models.ChatRecordDB") as db, \
+             patch("src.services.billing.calculate_credit_cost", return_value=0.02), \
+             patch("src.services.billing.calculate_asr_credit_cost",
+                   return_value=0.1) as asr_cost:
+            db.create.side_effect = lambda **kw: created.update(kw)
+            pipeline.record_trigger_billing(
+                "t1", "u1", "s1", {"prompt_tokens": 10, "completion_tokens": 5},
+                [{"text": "hi"}], asr_calls=2)
+        assert asr_cost.called
+        assert created["credit_cost"] == pytest.approx(0.12)

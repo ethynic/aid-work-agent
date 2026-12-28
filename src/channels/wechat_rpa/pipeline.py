@@ -339,14 +339,21 @@ def _parse_judge_content(content: str) -> tuple:
 
 
 def record_trigger_billing(tenant_id: str, user_id: str, session_id: str,
-                            usage: Optional[dict], judge_messages: List[dict]) -> None:
+                            usage: Optional[dict], judge_messages: List[dict],
+                            asr_calls: int = 0) -> None:
     """触发判定 LLM 计积分落账（source_type='wechat_rpa_trigger'）。
 
     usage 缺失（网关异常/未返回用量）也落 0 费记录，保证判定可审计。
+    asr_calls：判定阶段已消耗的 ASR 次数（判定前语音转写，M4 真机修复：
+    无自带转写的语音若不先转写，judge 只见 [语音] 占位判不触发，ASR 永远
+    不会执行——设计 §3.2「ASR 在判定前完成」）。ASR 发生在 start_record
+    之前无法走 add_asr_usage，随判定记录合并计费（billing_audit §3.3 口径，
+    调用即计费；回答路径不重复计费——_prepare_media_inputs 优先复用
+    metadata.voice_text，不再二次 ASR）。
     """
     try:
         from src.db.models import ChatRecordDB
-        from src.services.billing import calculate_credit_cost
+        from src.services.billing import calculate_credit_cost, calculate_asr_credit_cost
         prompt_tokens = (usage or {}).get("prompt_tokens", 0)
         completion_tokens = (usage or {}).get("completion_tokens", 0)
         try:
@@ -354,6 +361,12 @@ def record_trigger_billing(tenant_id: str, user_id: str, session_id: str,
                 prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
         except Exception:
             credit_cost = 0.0
+        if asr_calls:
+            try:
+                credit_cost += calculate_asr_credit_cost(asr_calls)
+            except Exception:
+                logger.opt(exception=True).warning(
+                    "wechat_rpa ASR 判定计费单价计算失败 calls=%s session=%s", asr_calls, session_id)
         ChatRecordDB.create(
             session_id=session_id,
             tenant_id=tenant_id,
@@ -547,6 +560,8 @@ def _as_question_message(msg: Dict[str, Any]) -> Dict[str, Any]:
         "text": msg.get("text") or "",
         "media": msg.get("media") or meta.get("media") or {},
         "voice_transcript": msg.get("voice_transcript") or meta.get("voice_transcript") or "",
+        # 判定前 ASR 转写结果（_transcribe_voice_pre_judgment 回写），回答路径直采
+        "voice_text": msg.get("voice_text") or meta.get("voice_text") or "",
     }
 
 
@@ -587,6 +602,12 @@ async def _prepare_media_inputs(bind: Dict[str, Any], tenant_id: str,
             if transcript:
                 # 微信自带转写直接采用（M0 附录 A2：protobuf f5.f2），免 ASR 不计费
                 overrides[mid] = transcript
+                continue
+            pre_text = (m.get("voice_text") or "").strip()
+            if pre_text:
+                # 判定阶段已完成 ASR（_transcribe_voice_pre_judgment，费用随
+                # 判定记录计），回答路径直采，不二次 ASR 不双计
+                overrides[mid] = pre_text
                 continue
             if not switches.get("asr_enabled", True):
                 disabled_texts.append(
@@ -911,6 +932,56 @@ def _last_sender_name(msg_ids: List[str]) -> str:
 
 # ---- 后台任务入口 ----
 
+async def _transcribe_voice_pre_judgment(bind: Dict[str, Any],
+                                         msgs: List[Dict[str, Any]]) -> tuple:
+    """合并窗口判定前语音转写（M4 真机修复，设计 §3.2 定版语义）。
+
+    对窗口内 voice 消息：metadata.voice_transcript 直采（连接器微信自带转写，
+    免 ASR 不计费）→ ASR 兜底（成功文本按短句规则加前缀，与回答路径一致），
+    成功结果写 metadata.voice_text（回答路径直采，不二次 ASR 不双计）。
+    开关 asr_enabled 关闭时跳过（judge 继续看 [语音] 占位）。
+
+    返回 (overrides: {message_id: 转写文本}, asr_calls: ASR 消耗次数)。
+    """
+    config = bind.get("config") or {}
+    switches = get_media_switches(config)
+    overrides: Dict[str, str] = {}
+    asr_calls = 0
+    for m in msgs:
+        meta = m.get("metadata") if isinstance(m.get("metadata"), dict) else (m.get("metadata") or {})
+        if not isinstance(meta, dict):
+            meta = {}
+        if (m.get("message_type") or "text") != "voice":
+            continue
+        mid = m.get("message_id") or ""
+        transcript = (meta.get("voice_transcript") or "").strip()
+        if transcript:
+            overrides[mid] = transcript
+            continue
+        if not switches.get("asr_enabled", True):
+            continue
+        file_path = ((meta.get("media") or {}).get("file_path")
+                     if isinstance(meta.get("media"), dict) else "") or ""
+        if not file_path:
+            continue
+        try:
+            text, ok = await _transcribe_voice_file(file_path)
+        except Exception:
+            logger.opt(exception=True).debug(
+                "wechat_rpa 判定前 ASR 异常 msg=%s", mid)
+            ok, text = False, ""
+        if ok and text:
+            # 短句宽容规则与回答路径一致（[ASR识别结果] 前缀）
+            overrides[mid] = ("[ASR识别结果] %s" % text) if len(text) < ASR_SHORT_TEXT_LEN else text
+            asr_calls += 1
+            try:
+                update_messages_metadata([mid], {"voice_text": overrides[mid]})
+            except Exception:
+                logger.opt(exception=True).debug(
+                    "wechat_rpa 判定前转写回写失败 msg=%s", mid)
+    return overrides, asr_calls
+
+
 async def delayed_merged_judgment(bind: Dict[str, Any], session_id: str, tenant_id: str,
                                   chat_id: str, chat_type: str, window_start_ts: float,
                                   anchor_msg: Dict[str, Any]) -> None:
@@ -921,9 +992,19 @@ async def delayed_merged_judgment(bind: Dict[str, Any], session_id: str, tenant_
         if not msgs:
             return
         msg_ids = [m["message_id"] for m in msgs]
+        # 判定前语音转写（设计 §3.2）：无自带转写的语音先 ASR，judge 看到真实
+        # 文本而非 [语音] 占位；转写结果存 metadata.voice_text 供回答路径直采
+        # （不二次 ASR 不双计）；ASR 次数随判定记录合并计费
+        voice_overrides, judge_asr_calls = await _transcribe_voice_pre_judgment(bind, msgs)
+        if voice_overrides:
+            for m in msgs:
+                ov = voice_overrides.get(m["message_id"])
+                if ov:
+                    m["text"] = ov
         triggered, reason, usage = await llm_judge(msgs)
         account_wxid = (bind.get("config") or {}).get("account_wxid") or ""
-        record_trigger_billing(tenant_id, account_wxid, session_id, usage, msgs)
+        record_trigger_billing(tenant_id, account_wxid, session_id, usage, msgs,
+                               asr_calls=judge_asr_calls)
         if not triggered:
             update_messages_metadata(msg_ids, {"triggered": False, "judge_reason": reason})
             write_audit_record(session_id, tenant_id, _merge_question(msgs),
