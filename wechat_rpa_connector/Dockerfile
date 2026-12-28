@@ -1,6 +1,9 @@
 FROM python:3.11-slim
 
-RUN apt-get update \
+# apt 源换国内镜像（72 等内网部署机访问 deb.debian.org 不通，2026-12-28 M4 部署实测）
+RUN sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+    sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list 2>/dev/null; \
+    apt-get update \
     && apt-get install -y --no-install-recommends zstd gcc libc6-dev ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
