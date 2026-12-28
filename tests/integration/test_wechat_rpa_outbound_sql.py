@@ -1,9 +1,11 @@
 """wechat_rpa 隔离库 SQL 用例（经 docker-compose.test-db.yml / --isolated-db 入口运行）。
 
-覆盖（plan M2 验收）：
-1. wechat_rpa_outbound 建表 + 入队/轮询过滤（存量草稿行不可见）+ ACK 更新；
+覆盖（plan M2/M3 验收）：
+1. wechat_rpa_outbound 建表（含媒体三列）+ 入队/轮询过滤（存量草稿行不可见）+ ACK 更新；
 2. channel_message_dedup 幂等键 ON CONFLICT：重复批次不产生重复落库、duplicates 计数正确；
-3. 幂等重放（整批重发）不产生重复行。
+3. 幂等重放（整批重发）不产生重复行；
+4. 媒体支持：media_type/media_path/media_b64 列读写（enqueue_outbound 真实 INSERT +
+   轮询同源 SELECT）、channel_messages.message_type 落 image/voice。
 """
 
 import json
@@ -21,7 +23,7 @@ TENANT = "tenant_wrc_sqltest"
 
 @pytest.fixture
 def wrc_tables():
-    """创建本轮所需最小表结构（隔离库自清理）。"""
+    """创建本轮所需最小表结构（隔离库自清理；列结构与 init-postgres.sql 同源）。"""
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute("DROP TABLE IF EXISTS wechat_rpa_outbound")
@@ -40,6 +42,9 @@ def wrc_tables():
                 reply_to_client_msg_id TEXT,
                 text TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
+                media_type TEXT NOT NULL DEFAULT 'text',
+                media_path TEXT,
+                media_b64 TEXT,
                 verified INTEGER DEFAULT 0,
                 error TEXT,
                 expire_at TIMESTAMP,
@@ -216,3 +221,65 @@ class TestLegacyDraftInvisible:
                 " ORDER BY id", (BIND,))
             visible = [r["outbound_id"] for r in cur.fetchall()]
         assert visible == [2]
+
+
+class TestMediaOutbound:
+    """媒体支持（M3）：enqueue_outbound 真实 INSERT 媒体三列 + 轮询同源 SELECT。"""
+
+    def test_enqueue_media_row_and_poll_semantics(self, wrc_tables):
+        from src.channels.wechat_rpa.pipeline import enqueue_outbound as enqueue
+
+        # 文本条目：缺省 media_type=text，媒体列为空
+        text_id = enqueue(BIND, TENANT, "group:1@chatroom", "group",
+                          "@陆伟 已回复", "c1")
+        assert text_id
+        # 图片条目：media_b64 下发、media_path 仅审计
+        img_id = enqueue(BIND, TENANT, "group:1@chatroom", "group",
+                         "", "c1", media_type="image",
+                         media_path="storage/tenants/t1/conversation/x.png",
+                         media_b64="aW1nX2RhdGE=")
+        assert img_id
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            # 轮询 SELECT 与 src/saas/api/wechat_rpa.py outbound_poll 同源
+            cur.execute(
+                "SELECT id, outbound_id, text, media_type, media_path, media_b64"
+                " FROM wechat_rpa_outbound"
+                " WHERE bind_id = %s AND status = 'pending' AND id > %s"
+                "   AND (metadata IS NULL OR metadata::jsonb->>'draft' IS NULL)"
+                " ORDER BY id", (BIND, 0))
+            rows = cur.fetchall()
+        assert len(rows) == 2
+        first, second = rows
+        assert first["media_type"] == "text"
+        assert first["media_b64"] is None
+        assert second["media_type"] == "image"
+        assert second["text"] == ""
+        assert second["media_b64"] == "aW1nX2RhdGE="
+        assert second["media_path"] == "storage/tenants/t1/conversation/x.png"
+        # 文本先行（入队顺序即发送顺序）
+        assert first["id"] < second["id"]
+
+    def test_message_type_media_columns(self, wrc_tables):
+        """channel_messages.message_type 落 image/voice（M2 落库口径）。"""
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO channel_messages"
+                " (message_id, session_id, tenant_id, role, content, message_type,"
+                "  metadata) VALUES ('msg_img1', 's1', %s, 'user', '[图片]', 'image',"
+                "  %s), ('msg_voice1', 's1', %s, 'user', '[语音]', 'voice',"
+                "  %s), ('msg_t1', 's1', %s, 'user', '你好', 'text', %s)",
+                (TENANT, json.dumps({"media": {"media_type": "image",
+                                               "file_id": "file_x"}}),
+                 TENANT, json.dumps({"media": {"media_type": "voice"}}),
+                 TENANT, json.dumps({})))
+            conn.commit()
+            cur.execute(
+                "SELECT message_type, metadata FROM channel_messages"
+                " WHERE session_id='s1' ORDER BY message_id")
+            rows = cur.fetchall()
+        by_type = {r["message_type"] for r in rows}
+        assert by_type == {"image", "voice", "text"}
+        img_meta = next(r["metadata"] for r in rows if r["message_type"] == "image")
+        assert img_meta["media"]["file_id"] == "file_x"

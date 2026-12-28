@@ -32,6 +32,98 @@ REPLY_POLL_LIMIT_MAX = 20
 LOGIN_QR_TTL = 180              # 掉线期登录二维码缓存 TTL（> 心跳间隔 60s，随心跳刷新）
 LOGIN_QR_MAX_B64_CHARS = 20000  # 与连接器 login_qr.MAX_QR_B64_CHARS 一致（重渲 QR 约 2-4KB）
 
+# 媒体支持（M2，设计 §3.1）：入站 media 字段解码上限与类型白名单
+MEDIA_MAX_BYTES = 10 * 1024 * 1024
+MEDIA_TYPES = ("image", "voice")
+# 图片输出下发上限（M3，设计 §3.4）：单条 media_b64 ≤10MB
+IMAGE_OUT_MAX_BYTES = 10 * 1024 * 1024
+
+_IMAGE_MIME_BY_EXT = {
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+    "webp": "image/webp", "gif": "image/gif",
+}
+_VOICE_MIME_BY_EXT = {
+    "wav": "audio/wav", "amr": "audio/amr", "mp3": "audio/mpeg",
+    "silk": "audio/silk", "ogg": "audio/ogg",
+}
+
+
+def _guess_media_mime(media_type: str, filename: str) -> str:
+    ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+    table = _IMAGE_MIME_BY_EXT if media_type == "image" else _VOICE_MIME_BY_EXT
+    return table.get(ext) or ("image/jpeg" if media_type == "image" else "audio/wav")
+
+
+def _decode_media_payload(media: Any) -> Optional[Dict[str, Any]]:
+    """解析连接器上报的 media 载荷：类型白名单 + base64 解码 + 10MB 上限。
+
+    非法/超限返回 None（调用方降级占位落库，不阻塞消息）。
+    """
+    if not isinstance(media, dict):
+        return None
+    media_type = str(media.get("media_type") or "").strip().lower()
+    if media_type not in MEDIA_TYPES:
+        return None
+    data_b64 = media.get("data_b64")
+    if not isinstance(data_b64, str) or not data_b64:
+        return None
+    import base64 as _b64
+    try:
+        raw = _b64.b64decode(data_b64, validate=False)
+    except Exception:
+        return None
+    if not raw or len(raw) > MEDIA_MAX_BYTES:
+        return None
+    return {
+        "media_type": media_type,
+        "raw": raw,
+        "filename": str(media.get("filename") or "")[:128],
+    }
+
+
+def _persist_media_file(tenant_id: str, user_id: str, decoded: Dict[str, Any]) -> Dict[str, Any]:
+    """媒体字节落盘租户 conversation 目录（存储规范：{prefix}_{uuid12}.{ext}）。
+
+    图片另经 ImageRegistry 登记拿跨轮 file_id（source=user_upload，usage=attachment
+    ——cleanup_temp 不清 attachment 用途；Redis 索引过期后 worker 侧有磁盘兜底）。
+    失败抛异常，由调用方降级占位落库。
+    """
+    import os
+    import uuid as _uuid
+
+    from src.core.storage import ensure_tenant_storage_dir, get_tenant_storage_path
+
+    media_type = decoded["media_type"]
+    raw = decoded["raw"]
+    filename = decoded["filename"]
+    ext = (filename.rsplit(".", 1)[-1].lower() if "." in filename else "")
+    if media_type == "image":
+        ext = ext if ext in _IMAGE_MIME_BY_EXT else "jpg"
+        prefix = "wrc_img"
+    else:
+        ext = ext if ext in _VOICE_MIME_BY_EXT else "wav"
+        prefix = "wrc_voice"
+    ensure_tenant_storage_dir(tenant_id, "conversation")
+    file_path = get_tenant_storage_path(
+        tenant_id, "conversation", "%s_%s.%s" % (prefix, _uuid.uuid4().hex[:12], ext))
+    with open(file_path, "wb") as f:
+        f.write(raw)
+    info = {
+        "media_type": media_type,
+        "file_path": file_path,
+        "file_size": len(raw),
+        "filename": filename or ("%s.%s" % (prefix, ext)),
+        "mime_type": _guess_media_mime(media_type, filename),
+    }
+    if media_type == "image":
+        from src.core.image_asset import get_image_registry
+        ref = get_image_registry().register_sync(
+            source_path=file_path, tenant_id=tenant_id, user_id=user_id or None,
+            display_name=info["filename"], source="user_upload", usage="attachment",
+            source_ref="wechat_rpa_inbound", move=False)
+        info["file_id"] = ref.file_id
+    return info
+
 
 def _store_login_qr(bind_id: str, body: dict, wechat_online: bool) -> None:
     """心跳携带的掉线期登录二维码落 Redis（wrc_qr:{bind_id}）。
@@ -238,13 +330,44 @@ def _persist_batch(row: Dict[str, Any], bind_id: str, batch_id: str,
                 "at_self": bool(msg.get("at_self")),
                 "source_msg_ts": msg.get("msg_ts"),
             }
+            # 媒体支持（M2，设计 §3.1）：有 media 时落盘 conversation 目录，
+            # message_type 落 image/voice，metadata 记 file_path/file_id（图片经
+            # ImageRegistry 登记）。落盘/登记失败降级为占位落库（message_type=text
+            # + dropped 标记），不阻塞消息判定。
+            media_info: Optional[Dict[str, Any]] = None
+            raw_media = msg.get("media")
+            if raw_media:
+                decoded = _decode_media_payload(raw_media)
+                if decoded is None:
+                    metadata["media"] = {
+                        "media_type": str(
+                            raw_media.get("media_type") or "")[:32] if isinstance(raw_media, dict) else "?",
+                        "dropped": True,
+                        "reason": "invalid_or_oversize",
+                    }
+                else:
+                    try:
+                        media_info = _persist_media_file(tenant_id, session_user_id, decoded)
+                        metadata["media"] = media_info
+                    except Exception:
+                        logger.opt(exception=True).error(
+                            "wechat_rpa 入站媒体落盘失败 bind=%s msg=%s", bind_id, client_msg_id)
+                        metadata["media"] = {
+                            "media_type": decoded["media_type"],
+                            "dropped": True,
+                            "reason": "persist_failed",
+                        }
+            if msg.get("voice_transcript"):
+                # 微信自带语音转写（连接器 protobuf f5.f2 直采），管线侧跳过 ASR
+                metadata["voice_transcript"] = str(msg["voice_transcript"])[:2000]
             cur.execute(
                 "INSERT INTO channel_messages"
                 " (message_id, session_id, tenant_id, role, content, message_type, metadata,"
                 "  created_at)"
-                " VALUES (%s, %s, %s, 'user', %s, 'text', %s, %s)"
+                " VALUES (%s, %s, %s, 'user', %s, %s, %s, %s)"
                 " ON CONFLICT (message_id) DO NOTHING",
                 (message_id, session_id, tenant_id, msg.get("text") or "",
+                 (media_info or {}).get("media_type") or "text",
                  json.dumps(metadata, ensure_ascii=False), now))
             cur.execute(
                 "UPDATE channel_sessions SET last_message_at = %s, updated_at = %s"
@@ -261,6 +384,8 @@ def _persist_batch(row: Dict[str, Any], bind_id: str, batch_id: str,
                 "sender_wxid": msg.get("sender_wxid") or "",
                 "at_self": bool(msg.get("at_self")),
                 "target_id": msg["target_id"],
+                "media": media_info,
+                "voice_transcript": metadata.get("voice_transcript"),
             })
         conn.commit()
     return accepted, duplicates
@@ -358,12 +483,12 @@ async def outbound_poll(bind_id: str, request: Request,
     _require_enabled(row)
     from src.db.database import get_db_connection
     _COLS = ("id", "outbound_id", "target_id", "chat_type", "kind",
-             "reply_to_client_msg_id", "text", "expire_at")
+             "reply_to_client_msg_id", "text", "expire_at", "media_type", "media_b64")
     with get_db_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT id, outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-            " text, expire_at FROM wechat_rpa_outbound"
+            " text, expire_at, media_type, media_b64 FROM wechat_rpa_outbound"
             " WHERE bind_id = %s AND status = 'pending' AND id > %s"
             # draft 过滤保留为存量防线：人工草稿闸门已按产品裁决移除（2026-12-24），
             # 该条件保证任何遗留/恢复出的草稿行永不被连接器取走
@@ -394,9 +519,17 @@ async def outbound_poll(bind_id: str, request: Request,
                 # 比本地时间快 8h；也不可下发原始时间串：连接器容器时区可能是 UTC，
                 # 字符串解析同样歪 8h（2026-12-24 真机 TC-07 两次踩坑定版）
                 "expire_at": _expire_epoch(row["expire_at"]),
+                # 媒体支持（M3）：media_type=text|image；media_b64 仅图片条目携带
+                # （≤10MB）；media_path 不下发（平台本地路径，仅审计用途）
+                "media_type": row.get("media_type") or "text",
+                "media_b64": row.get("media_b64"),
                 "reference_msg": None,
             })
-    return {"cursor": items[-1]["_row_id"] if items else cursor, "items": items}
+    # 游标基于 serial id（见上注释），_row_id 仅用于游标计算，不下发连接器
+    next_cursor = items[-1]["_row_id"] if items else cursor
+    for it in items:
+        it.pop("_row_id", None)
+    return {"cursor": next_cursor, "items": items}
 
 
 @router.post("/outbound/{bind_id}/ack")

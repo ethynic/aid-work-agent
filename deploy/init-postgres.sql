@@ -1201,6 +1201,9 @@ CREATE TABLE IF NOT EXISTS wechat_rpa_outbound (
     reply_to_client_msg_id TEXT,
     text TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',      -- pending | sent | failed | expired | suppressed
+    media_type TEXT NOT NULL DEFAULT 'text',     -- text | image（媒体支持 M3）
+    media_path TEXT,                             -- 平台本地路径，仅审计不下发
+    media_b64 TEXT,                              -- 图片 base64（单条 ≤10MB），随轮询下发
     verified INTEGER DEFAULT 0,                  -- 连接器回读核实上屏（sent_unverified 从严计入熔断）
     error TEXT,
     expire_at TIMESTAMP,                         -- 过期放弃发送

@@ -212,5 +212,7 @@
   "notifications.wechat_rpa_config_drift.no_detail": "请租户管理员在绑定详情页点击「退出并重新登录」，连接器将退出当前账号并出示登录二维码，用绑定的微信扫码即可恢复；恢复后告警自动解除。",
   "notifications.wechat_rpa_daily_summary.title": "微信渠道每日总结",
   "notifications.wechat_rpa_daily_summary.body": "{date} 的微信渠道每日总结已生成，共 {generated} 个会话日报。",
-  "notifications.wechat_rpa_daily_summary.failed_suffix": "另有 {failed} 个会话生成失败，将在下一轮重试前保留失败记录。"
+  "notifications.wechat_rpa_daily_summary.failed_suffix": "另有 {failed} 个会话生成失败，将在下一轮重试前保留失败记录。",
+  "wechat_rpa.media_disabled_voice": "当前未开通语音识别功能，语音消息暂不支持，请用文字发送。",
+  "wechat_rpa.media_disabled_image": "当前未开通图片识别功能，图片消息暂不支持，请用文字描述您的需求。"
 }

@@ -5390,3 +5390,9 @@
     );
     CREATE INDEX IF NOT EXISTS idx_wrc_daily_summary_tenant_date
         ON bs_wechat_rpa_daily_summaries(tenant_id, business_date);
+- datetime: "2026-12-28 12:10:23"
+  remark: "wechat_rpa 媒体支持（M2/M3）：wechat_rpa_outbound 加媒体三列 media_type/media_path/media_b64（图片输出随轮询下发 base64，幂等）"
+  statements: |
+    ALTER TABLE wechat_rpa_outbound ADD COLUMN IF NOT EXISTS media_type TEXT NOT NULL DEFAULT 'text';
+    ALTER TABLE wechat_rpa_outbound ADD COLUMN IF NOT EXISTS media_path TEXT;
+    ALTER TABLE wechat_rpa_outbound ADD COLUMN IF NOT EXISTS media_b64 TEXT;

@@ -7,11 +7,11 @@
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| M0 真机 spike（72） | ✅ 完成（2026-12-28） | 结论见附录 A：语音全通；图片输出剪贴板通路验证；图片输入 dat/wxgf 解码未破解，方案待定 |
-| M1 连接器媒体提取与发送 | ⬜ 未开始 | media_extract 收编 + ingest 媒体上报 + send_image |
-| M2 平台入站与 ASR/附件 | ⬜ 未开始 | inbound media 字段、落库扩展、ASR 链路、attachments 透传 |
-| M3 平台图片输出 | ⬜ 未开始 | _image_reply 接入、outbound 表扩展、图片下发 |
-| M4 测试与真机验收 | ⬜ 未开始 | 单测/隔离库 SQL/真机验收用例 |
+| M0 真机 spike（72） | ✅ 完成（2026-12-28） | 结论见附录 A：语音全通；图片输出剪贴板通路验证；图片输入 ImageTemp wxgf ffmpeg 直解（方案 A 定版） |
+| M1 连接器媒体提取与发送 | ✅ 完成（2026-12-28，222 测试全绿） | media_extract 收编 + ingest 媒体上报 + voice_transcript 直采字段 + buffer 体积拆批 + send_image（docker 剪贴板 + 非 PNG ffmpeg 转换）+ Dockerfile ffmpeg |
+| M2 平台入站与 ASR/附件 | ✅ 完成（2026-12-28） | inbound media 落库（租户存储规范 + ImageRegistry）+ ASR 外补计费（credit_blocked 先于媒体预处理，评审 P1 已修）+ 开关 i18n 话术 |
+| M3 平台图片输出 | ✅ 完成（2026-12-28） | 回图 enqueue（_image_reply 复用）+ wechat_rpa_outbound 三列迁移 + outbound 下发（_row_id 不泄漏） |
+| M4 测试与真机验收 | ⬜ 未开始 | 单测/隔离库 SQL 已绿（91+7+222）；真机验收清单见本表下方 |
 
 ## M0 真机 spike（72 测试环境）
 
@@ -51,6 +51,15 @@
 2. 连接器单测：媒体提取（mock 盘上文件）、拆批、send_image 分支（mock desktop API）。
 3. 真机验收（72）：语音发群 @ → ASR 直答；图片发群 @ → VL 判读回复；Agent 生成图片回群；关闭开关占位回复；熔断/失败降级回归。
 4. billing_audit §3 自检结论附 PR。
+
+## 附录 B：M4 真机验收清单（2026-12-28 独立验证评审沉淀）
+
+1. 语音：转写覆盖率观测（无转写时 ASR 兜底路径）、ASR 短句宽容效果、credit_blocked 拦截先于 ASR。
+2. 图片输入：ImageTemp wxgf 存在性（图未渲染时占位语义）、image_read VL 判读回复。
+3. 图片输出：`_image_pasted_check` 全窗扫描的历史图误报风险（必要时改增量对比）、pelorus look 树图片节点实际形态、wx2 实例 `DISPLAY` 号配置化（现为 :20 硬编码，sender.py）。
+4. 开关关闭话术双语、熔断/失败降级回归。
+5. 部署前置：连接器镜像重建（ffmpeg）+ 新增 cache/Message 只读挂载；agent2 走 db_update 迁移。
+6. 遗留优化（非阻塞）：dat 账户级图片 key 内存扫描（raw 二进制候选）、媒体提取整库解密耗时、`batch_max_bytes` 配置化。
 
 ## 附录 A：M0 spike 实测结论（2026-12-28，72 wx1 容器实测）
 

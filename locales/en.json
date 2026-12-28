@@ -212,5 +212,7 @@
   "notifications.wechat_rpa_config_drift.no_detail": "The tenant admin should click \"Log out & re-login\" on the binding detail page. The connector will log out the current account and present a login QR code; scan it with the bound WeChat account to recover. The alert clears automatically after recovery.",
   "notifications.wechat_rpa_daily_summary.title": "WeChat channel daily summary",
   "notifications.wechat_rpa_daily_summary.body": "The WeChat channel daily summary for {date} has been generated: {generated} conversation report(s).",
-  "notifications.wechat_rpa_daily_summary.failed_suffix": "{failed} conversation(s) failed to generate; the failure record is kept until the next run."
+  "notifications.wechat_rpa_daily_summary.failed_suffix": "{failed} conversation(s) failed to generate; the failure record is kept until the next run.",
+  "wechat_rpa.media_disabled_voice": "Voice recognition is not enabled. Voice messages are not supported; please send a text message.",
+  "wechat_rpa.media_disabled_image": "Image recognition is not enabled. Images are not supported; please describe your request in text."
 }

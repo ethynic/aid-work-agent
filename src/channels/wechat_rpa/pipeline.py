@@ -14,11 +14,13 @@
 """
 
 import asyncio
+import base64
 import json
+import os
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
@@ -31,6 +33,17 @@ MERGE_WINDOW_SEC = 30          # 刷屏合并窗口（实验验证值）
 MERGE_SETNX_TTL = MERGE_WINDOW_SEC + 5
 REPLY_EXPIRE_SEC = 600         # 出站回复过期放弃（10 分钟后不再发送）
 TRIGGER_MODES = ("mention_only", "mention_or_business", "all")
+
+# ---- 媒体支持（M2/M3，设计 §3.2/§3.3/§3.4）----
+# 媒体识别开关缺省口径：对齐 channel_factory.DEFAULT_MEDIA_SWITCHES（2026-11-19）
+DEFAULT_MEDIA_SWITCHES = {"asr_enabled": True, "image_recognition_enabled": False}
+ASR_SHORT_TEXT_LEN = 10        # ASR 短句（<10 字）识别误差高，加 [ASR识别结果] 前缀进宽容模式
+MEDIA_OUT_MAX_BYTES = 10 * 1024 * 1024   # 回图单条下发上限（与入站对称）
+
+VOICE_ASR_FAIL_PLACEHOLDER = "[语音消息，识别失败]"
+VOICE_UNREADABLE_PLACEHOLDER = "[语音消息，读取失败]"
+IMAGE_ATTACHMENT_PLACEHOLDER = "[图片消息：客户发来的图片见附件，可调 image_read 判读其内容]"
+IMAGE_UNREADABLE_PLACEHOLDER = "[图片消息，读取失败]"
 U2005 = "\u2005"
 
 TRIGGER_PROMPT = """你是微信群消息触发判定器。判断这条用户消息是否是值得商家数字员工回复的「业务咨询/产品问题」。
@@ -211,8 +224,14 @@ def write_audit_record(session_id: str, tenant_id: str, user_message: str,
 
 def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: str,
                      text: str, reply_to_client_msg_id: Optional[str],
-                     status: str = "pending") -> Optional[int]:
-    """写出站队列（设计 §5.2/§11）。"""
+                     status: str = "pending", media_type: str = "text",
+                     media_path: Optional[str] = None,
+                     media_b64: Optional[str] = None) -> Optional[int]:
+    """写出站队列（设计 §5.2/§11）。
+
+    媒体支持（M3）：media_type=text|image；图片条目 text 为空串、media_path 仅
+    审计不下发、media_b64 随轮询下发（单条 ≤10MB，超限由调用方过滤）。
+    """
     expire_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + REPLY_EXPIRE_SEC))
     metadata: Dict[str, Any] = {}
     try:
@@ -221,10 +240,12 @@ def enqueue_outbound(bind_id: str, tenant_id: str, target_id: str, chat_type: st
             cur.execute(
                 "INSERT INTO wechat_rpa_outbound "
                 "(bind_id, tenant_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-                " text, status, expire_at, metadata) VALUES (%s,%s,%s,%s,'reply',%s,%s,%s,%s,%s)"
+                " text, status, expire_at, metadata, media_type, media_path, media_b64)"
+                " VALUES (%s,%s,%s,%s,'reply',%s,%s,%s,%s,%s,%s,%s,%s)"
                 " RETURNING id",
                 (bind_id, tenant_id, target_id, chat_type, reply_to_client_msg_id,
-                 text, status, expire_at, json.dumps(metadata, ensure_ascii=False)))
+                 text, status, expire_at, json.dumps(metadata, ensure_ascii=False),
+                 media_type or "text", media_path, media_b64))
             row = cur.fetchone()
             if not row:
                 conn.rollback()
@@ -402,10 +423,14 @@ def _merge_question(messages: List[Dict[str, Any]], account_name: str = "") -> s
     """窗口内多条触发消息合并为一次回答的问题文本（发送者前缀拼接）。
 
     account_name 用于剥离消息文本开头的机器人自身 @提及，防止 LLM 模仿回显。
+    sender 兼容两种形态：fetch_window_messages 原始行（metadata.sender_name）与
+    answer_session 媒体重组用的 question_messages（顶层 sender_name）。
     """
     lines = []
     for m in messages:
-        sender = (m.get("metadata") or {}).get("sender_name") or ""
+        sender = ((m.get("metadata") or {}).get("sender_name")
+                  if isinstance(m.get("metadata"), dict) else None) \
+            or m.get("sender_name") or ""
         text = strip_own_mention(m.get("text") or "", account_name)
         if not text:
             continue
@@ -413,25 +438,263 @@ def _merge_question(messages: List[Dict[str, Any]], account_name: str = "") -> s
     return "\n".join(lines)[:4000]
 
 
+# ---- 媒体预处理（M2，设计 §3.2/§3.3）----
+
+def get_media_switches(config: Dict[str, Any]) -> Dict[str, Any]:
+    """读绑定配置 media_switches（对齐 channel_factory DEFAULT_MEDIA_SWITCHES 缺省口径）。
+
+    关闭 ASR/图片识别时不识别媒体、不产生识别消耗；媒体消息按占位参与判定，
+    纯媒体消息回复「暂不支持」固定话术（i18n）。
+    """
+    switches = (config or {}).get("media_switches")
+    if isinstance(switches, dict) and switches:
+        return switches
+    return dict(DEFAULT_MEDIA_SWITCHES)
+
+
+def _media_disabled_text(tenant_id: str, user_id: str, subagent_id: str,
+                         media_kind: str) -> str:
+    """媒体识别关闭固定话术（i18n；无 HTTP 链路按作用域 B 语言链显式解析 locale）。"""
+    from src.core.i18n import t
+    from src.services.locale_resolver import resolve_agent_locale
+    locale = resolve_agent_locale(user_id or None, tenant_id or None,
+                                  subagent_id or None)
+    return t("wechat_rpa.media_disabled_%s" % ("voice" if media_kind == "voice" else "image"),
+             locale=locale)
+
+
+def _read_file_bytes(file_path: str) -> bytes:
+    with open(file_path, "rb") as f:
+        return f.read()
+
+
+async def _transcribe_voice_file(file_path: str) -> Tuple[str, bool]:
+    """语音附件读回 → 规范化（SILK 兜底转 WAV，连接器已输出 WAV 时直通）→ ASR。
+
+    计费（billing_audit §3.3/§4.4）：渠道侧在 start_record 之前调用本函数，
+    SpeechToTextTool 内部 add_asr_usage 因无当前 record 恒为 no-op，识别成功
+    由 answer_session 在 start_record 之后外层补计（add_asr_usage），不双计；
+    微信自带转写直采路径不经 ASR，不计费。
+    返回 (text, success)。
+    """
+    if not file_path:
+        return "", False
+    from src.utils.audio_format import decode_silk_to_wav, detect_audio_format
+    try:
+        raw = await asyncio.to_thread(_read_file_bytes, file_path)
+    except OSError:
+        logger.warning("wechat_rpa 语音附件读取失败 file=%s", file_path)
+        return "", False
+    fmt, sr = detect_audio_format(raw)
+    if fmt.startswith("silk"):
+        try:
+            raw = decode_silk_to_wav(raw, sample_rate=16000)
+            fmt, sr = "wav", 16000
+        except Exception:
+            logger.warning("wechat_rpa SILK 转 WAV 失败 file=%s", file_path)
+            return "", False
+    try:
+        from src.tools.asr.speech_to_text_tool import SpeechToTextTool
+        result = await SpeechToTextTool().execute(
+            audio_content=base64.b64encode(raw).decode("ascii"),
+            format=fmt,
+            sample_rate=sr,
+        )
+    except Exception:
+        logger.opt(exception=True).warning("wechat_rpa ASR 调用异常 file=%s", file_path)
+        return "", False
+    if isinstance(result, dict) and result.get("success"):
+        text = (result.get("text") or "").strip()
+        if text:
+            return text, True
+    logger.debug("wechat_rpa ASR 未产出文本 file=%s", file_path)
+    return "", False
+
+
+def _build_image_attachment(media: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """图片消息 → Agent 附件（对齐 wecom_kf：内联 base64，工作区落盘后由
+    prepare 注册跨轮 file_id）。文件缺失/读取失败返回 None（降级占位）。"""
+    path = media.get("file_path") or ""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        raw = _read_file_bytes(path)
+    except OSError:
+        return None
+    return {
+        "name": media.get("filename") or os.path.basename(path),
+        "type": "image",
+        "mime_type": media.get("mime_type") or "image/jpeg",
+        "size": media.get("file_size") or len(raw),
+        "content": base64.b64encode(raw).decode("ascii"),
+    }
+
+
+def _placeholder_only(text: str) -> bool:
+    """问题文本剥掉方括号占位段与 @ 提及后是否无实质内容（决定是否直接回固定话术）。"""
+    stripped = re.sub(r"\[[^\[\]]{1,60}\]", "", text or "")
+    stripped = re.sub(r"@\S+", "", stripped)
+    return not stripped.strip()
+
+
+def _as_question_message(msg: Dict[str, Any]) -> Dict[str, Any]:
+    """accepted 行 / 窗口消息行 → question_messages 条目（媒体预处理输入）。"""
+    meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    meta = meta or {}
+    return {
+        "message_id": msg.get("message_id") or "",
+        "sender_name": msg.get("sender_name") or meta.get("sender_name") or "",
+        "text": msg.get("text") or "",
+        "media": msg.get("media") or meta.get("media") or {},
+        "voice_transcript": msg.get("voice_transcript") or meta.get("voice_transcript") or "",
+    }
+
+
+async def _prepare_media_inputs(bind: Dict[str, Any], tenant_id: str,
+                                question_messages: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """回答前媒体预处理（M2，设计 §3.2/§3.3）。
+
+    语音：metadata.voice_transcript 直采（免 ASR 不计费）→ ASR（成功短句加
+    [ASR识别结果] 前缀）；图片：读回 base64 构建附件 + 判读占位文本。
+    开关关闭（media_switches，缺省 ASR 开/图片关）不识别，收集固定话术。
+
+    返回：
+      question_override: 重组后的问题文本（无媒体改动时 None，沿用原 question）
+      attachments: 传给 Agent 的图片附件列表
+      asr_success_ids: ASR 实际执行成功的消息 id（answer_session 外补计费依据）
+      disabled_texts: 开关关闭固定话术（可能多条同文案，去重后单条）
+      disabled_only: 窗口内全是未启用媒体占位（应直接回复固定话术不进 Agent）
+    """
+    config = bind.get("config") or {}
+    switches = get_media_switches(config)
+    overrides: Dict[str, str] = {}
+    attachments: List[Dict[str, Any]] = []
+    asr_ids: set = set()
+    disabled_texts: List[str] = []
+    has_media = False
+    account_wxid = config.get("account_wxid") or ""
+    subagent_id = bind.get("subagent_type") or "main"
+
+    for m in question_messages:
+        media = m.get("media") or {}
+        mtype = media.get("media_type")
+        if mtype not in ("image", "voice"):
+            continue
+        has_media = True
+        mid = m.get("message_id") or ""
+        if mtype == "voice":
+            transcript = (m.get("voice_transcript") or "").strip()
+            if transcript:
+                # 微信自带转写直接采用（M0 附录 A2：protobuf f5.f2），免 ASR 不计费
+                overrides[mid] = transcript
+                continue
+            if not switches.get("asr_enabled", True):
+                disabled_texts.append(
+                    _media_disabled_text(tenant_id, account_wxid, subagent_id, "voice"))
+                continue
+            if not (media.get("file_path") or ""):
+                # 入站落盘失败降级（metadata.media.dropped）：无音频可识别，
+                # 语义为「读取失败」而非「识别失败」（验证评审 2026-12-28 P2#6）
+                overrides[mid] = VOICE_UNREADABLE_PLACEHOLDER
+                continue
+            text, ok = await _transcribe_voice_file(media.get("file_path") or "")
+            if ok:
+                asr_ids.add(mid)
+                # ASR 短句（<10 字）识别误差较高，加前缀提示 LLM 进入宽容模式
+                # （对齐 wecom_kf channel_routes 口径）；长句不加前缀
+                overrides[mid] = ("[ASR识别结果] %s" % text) if len(text) < ASR_SHORT_TEXT_LEN else text
+            else:
+                overrides[mid] = VOICE_ASR_FAIL_PLACEHOLDER
+        else:  # image
+            if not switches.get("image_recognition_enabled", False):
+                disabled_texts.append(
+                    _media_disabled_text(tenant_id, account_wxid, subagent_id, "image"))
+                continue
+            att = _build_image_attachment(media)
+            if att:
+                attachments.append(att)
+                overrides[mid] = IMAGE_ATTACHMENT_PLACEHOLDER
+            else:
+                overrides[mid] = IMAGE_UNREADABLE_PLACEHOLDER
+
+    if not has_media:
+        return {"question_override": None, "attachments": [], "asr_success_ids": asr_ids,
+                "disabled_texts": [], "disabled_only": False}
+    question_override = None
+    if overrides:
+        rebuilt_msgs = [dict(m, text=overrides.get(m.get("message_id") or "",
+                                                    m.get("text") or ""))
+                        for m in question_messages]
+        question_override = _merge_question(
+            rebuilt_msgs, (config.get("account_name") or "")).strip()
+    # disabled_only 逐条消息判定（合并问题带 sender 前缀，整串判定会误判）：
+    # 窗口内每条消息的有效文本（override 优先，禁用媒体保持原占位）剥掉
+    # 占位段/@ 提及后均无实质内容 → 全是未启用媒体占位，直接回固定话术
+    effective_texts = [
+        overrides.get(m.get("message_id") or "", m.get("text") or "")
+        for m in question_messages
+    ]
+    return {
+        "question_override": question_override,
+        "attachments": attachments,
+        "asr_success_ids": asr_ids,
+        "disabled_texts": sorted(set(disabled_texts)),
+        "disabled_only": bool(disabled_texts) and all(
+            _placeholder_only(t) for t in effective_texts),
+    }
+
+
 async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
                          chat_id: str, chat_type: str, question: str,
-                         msg_ids: List[str], source_client_msg_id: Optional[str] = None) -> None:
+                         msg_ids: List[str], source_client_msg_id: Optional[str] = None,
+                         question_messages: Optional[List[Dict[str, Any]]] = None) -> None:
     """委托数字员工回答 → 置信度分级 → 出站队列（设计 §6 管线下半段）。
 
     计费：回答链路复用渠道既有通路（SessionRecordManager source_type='wechat_rpa'
-    主循环计费 + 工具内统一计费 + RAG embedding 条件累加），本函数不重复计费。
+    主循环计费 + 工具内统一计费 + RAG embedding 条件累加）；渠道侧 ASR 识别成功
+    由 start_record 之后外层补计 add_asr_usage（billing_audit §3.3/§4.4，不双计）。
+
+    question_messages：窗口内原始消息列表（_as_question_message 形态），提供时
+    先做媒体预处理（语音 ASR / 图片附件 / 媒体开关），再重组 question；缺省沿用 question。
     """
     subagent_id = bind.get("subagent_type") or "main"
     config = bind.get("config") or {}
     bind_id = bind.get("config_id") or ""
     account_wxid = config.get("account_wxid") or ""
 
-    # 积分余额拦截（复用渠道既有通路；不调智能体不计费）
+    # 积分余额拦截（复用渠道既有通路；不调智能体不计费）。必须先于媒体预处理：
+    # ASR 是真实外部调用（阿里云按次收费），blocked 分支直接 return 时 start_record
+    # 尚未执行，add_asr_usage 无处累加——ASR 已发生但零计费零审计（billing_audit
+    # §3「调用即计费」，验证评审 2026-12-28 P1）
     from src.saas.services.credit_gate import check_tenant_credit_blocked
     blocked = check_tenant_credit_blocked(tenant_id)
     if blocked:
         update_messages_metadata(msg_ids, {"triggered": True, "answer": "credit_blocked"})
         write_audit_record(session_id, tenant_id, question, "credit_blocked", "积分余额不足，暂停回复")
+        return
+
+    # 媒体预处理（M2）：语音 ASR / 图片附件 / 开关关闭固定话术
+    media_prep: Optional[Dict[str, Any]] = None
+    if question_messages:
+        try:
+            media_prep = await _prepare_media_inputs(bind, tenant_id, question_messages)
+        except Exception:
+            logger.opt(exception=True).error(
+                "wechat_rpa 媒体预处理失败 bind=%s session=%s", bind_id, session_id)
+            media_prep = None
+        if media_prep and media_prep["question_override"]:
+            question = media_prep["question_override"]
+
+    # 媒体识别开关关闭且窗口内全是媒体占位：不进 Agent（不产生识别/对话消耗），
+    # 回复「暂不支持」固定话术（i18n，按绑定租户语言链解析）；占位已在入站落库
+    if media_prep and media_prep["disabled_only"]:
+        disabled_text = media_prep["disabled_texts"][0]
+        target_id_disabled = ("group:%s" % chat_id) if chat_type == "group" else ("direct:%s" % chat_id)
+        enqueue_outbound(bind_id, tenant_id, target_id_disabled, chat_type,
+                         disabled_text, source_client_msg_id)
+        update_messages_metadata(msg_ids, {"triggered": True, "answer": "media_disabled"})
+        write_audit_record(session_id, tenant_id, question, "media_disabled",
+                           "媒体识别开关未启用")
         return
 
     from src.channels.runner_agent import ChannelRunnerAgent
@@ -456,9 +719,21 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
     )
     # 用户消息已在入站同步路径落库，此处跳过用户消息重复落库（工具/回复照常落）
     record_service.skip_save = True
+    # ASR 计费（按次计费，识别成功才计费；必须在 start_record 之后）：
+    # 渠道侧 ASR 在 start_record 之前调用，SpeechToTextTool 内部计费因无当前
+    # record 恒为 no-op，需在此处外层补计（billing_audit §3.3/§4.4 口径）。
+    # 微信自带转写直采路径无 ASR 调用，不计费；agent 主循环路径由工具内部计费，不双计。
+    _asr_calls = len(media_prep["asr_success_ids"]) if media_prep else 0
+    if _asr_calls:
+        try:
+            record_service.add_asr_usage(calls=_asr_calls)
+        except Exception:
+            logger.opt(exception=True).debug("wechat_rpa ASR 计费外补失败 session=%s", session_id)
+    _attachments = (media_prep["attachments"] if media_prep else None) or None
     reply_text = ""
     try:
-        resp = await agent.process_message_sync(user_input=question, session_id=session_id)
+        resp = await agent.process_message_sync(user_input=question, session_id=session_id,
+                                                attachments=_attachments)
         reply_text = str(resp) if resp is not None else ""
     except Exception as e:
         logger.opt(exception=True).error("wechat_rpa 回答失败 bind=%s session=%s: %s",
@@ -494,6 +769,10 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
         return
     outbound_id = enqueue_outbound(bind_id, tenant_id, target_id, chat_type, rendered,
                                    source_client_msg_id)
+    # 图片输出（M3，设计 §3.4）：Agent 回图（ImageRef + downloadable image/*）逐图
+    # 一条 outbound（文本先行，发送顺序即入队顺序）；解析失败/超限降级跳过不阻断
+    await _enqueue_reply_images(bind_id, tenant_id, target_id, chat_type,
+                                source_client_msg_id, resp)
     # 助手回复落 channel_messages（幂等键=出站 id 派生）：finalizer 对 wechat_rpa
     # 不走 write_history（与 wecom_kf 同理由，避免入站 user 行双写），下一轮上下文
     # 重建按渠道消息表口径需要 assistant 行在此补齐
@@ -522,6 +801,94 @@ async def answer_session(bind: Dict[str, Any], session_id: str, tenant_id: str,
                 bind_id, outbound_id)
     update_messages_metadata(msg_ids, {"triggered": True, "answer": "queued",
                                        "outbound_id": outbound_id})
+
+
+def _read_file_b64(file_path: str) -> str:
+    with open(file_path, "rb") as f:
+        return base64.b64encode(f.read()).decode("ascii")
+
+
+async def _collect_reply_images(resp: Any, tenant_id: str) -> List[Dict[str, Any]]:
+    """从 AgentResponse 收集可发送回图的本地路径（M3，设计 §3.4）。
+
+    复用 _image_reply 公共解析：ImageRef 走 resolve_image_ref_local_path（Redis
+    file_id -> 本地路径），downloadable_files 中 image/* 走
+    resolve_downloadable_file_local_path（租户归属校验，防构造 file_id 越权）。
+    单图 >10MB 跳过（连接器剪贴板粘贴大图卡顿 + 单条 outbound 下发上限）。
+    按 file_id 去重；失败记 warning 不阻断文本回复。
+    """
+    from src.channels._image_reply import (
+        resolve_downloadable_file_local_path,
+        resolve_image_ref_local_path,
+    )
+
+    results: List[Dict[str, Any]] = []
+    seen: set = set()
+    for ref in (getattr(resp, "images", None) or ()):
+        if not isinstance(ref, dict):
+            continue
+        fid = ref.get("file_id")
+        if not fid or fid in seen:
+            continue
+        path = await resolve_image_ref_local_path(ref)
+        if not path:
+            continue
+        seen.add(fid)
+        results.append({"path": str(path),
+                        "mime_type": ref.get("mime_type") or "image/png"})
+    for finfo in (getattr(resp, "files", None) or ()):
+        mime = (finfo.get("mime_type") or "") if isinstance(finfo, dict) \
+            else (getattr(finfo, "mime_type", "") or "")
+        fid = finfo.get("file_id") if isinstance(finfo, dict) \
+            else getattr(finfo, "file_id", None)
+        if not mime.startswith("image/") or not fid or fid in seen:
+            continue
+        path = resolve_downloadable_file_local_path(finfo, tenant_id)
+        if not path:
+            continue
+        seen.add(fid)
+        results.append({"path": path, "mime_type": mime})
+    out: List[Dict[str, Any]] = []
+    for item in results:
+        try:
+            size = os.path.getsize(item["path"])
+        except OSError:
+            logger.warning("wechat_rpa 回图文件缺失跳过 path=%s", item["path"])
+            continue
+        if size > MEDIA_OUT_MAX_BYTES:
+            logger.warning("wechat_rpa 回图超限跳过 path=%s size=%s", item["path"], size)
+            continue
+        item["size"] = size
+        out.append(item)
+    return out
+
+
+async def _enqueue_reply_images(bind_id: str, tenant_id: str, target_id: str,
+                                chat_type: str, reply_to_client_msg_id: Optional[str],
+                                resp: Any) -> None:
+    """回图逐图入队（media_type=image，text 空串，media_b64 下发，media_path 仅审计）。
+
+    文本回复已先行入队；图片入队/读文件失败降级跳过并记 debug，不阻断文本链路。
+    """
+    try:
+        images = await _collect_reply_images(resp, tenant_id)
+    except Exception:
+        logger.opt(exception=True).debug("wechat_rpa 回图解析失败（降级跳过）bind=%s", bind_id)
+        return
+    if not images:
+        return
+    for item in images:
+        try:
+            media_b64 = await asyncio.to_thread(_read_file_b64, item["path"])
+        except Exception:
+            logger.opt(exception=True).warning(
+                "wechat_rpa 回图读文件失败跳过 path=%s", item["path"])
+            continue
+        outbound_id = enqueue_outbound(
+            bind_id, tenant_id, target_id, chat_type, "", reply_to_client_msg_id,
+            media_type="image", media_path=item["path"], media_b64=media_b64)
+        logger.debug("wechat_rpa 回图入队 bind=%s outbound=%s path=%s",
+                     bind_id, outbound_id, item["path"])
 
 
 def _last_sender_name(msg_ids: List[str]) -> str:
@@ -569,7 +936,8 @@ async def delayed_merged_judgment(bind: Dict[str, Any], session_id: str, tenant_
             update_messages_metadata(msg_ids, {"triggered": False, "judge_reason": "own_mention_only"})
             return
         await answer_session(bind, session_id, tenant_id, chat_id, chat_type, question,
-                             msg_ids, source_client_msg_id=anchor_msg.get("client_msg_id"))
+                             msg_ids, source_client_msg_id=anchor_msg.get("client_msg_id"),
+                             question_messages=[_as_question_message(m) for m in msgs])
     except Exception:
         logger.opt(exception=True).error(
             "wechat_rpa 合并判定任务异常 bind=%s session=%s", bind.get("config_id"), session_id)
@@ -609,7 +977,8 @@ async def schedule_judgment(bind: Dict[str, Any], msg: Dict[str, Any], session_i
             asyncio.create_task(
                 answer_session(bind, session_id, tenant_id, chat_id, chat_type,
                                question, [msg["message_id"]],
-                               source_client_msg_id=msg.get("client_msg_id")))
+                               source_client_msg_id=msg.get("client_msg_id"),
+                               question_messages=[_as_question_message(msg)]))
         else:
             update_messages_metadata([msg["message_id"]], {"triggered": False, "judge_reason": reason})
             write_audit_record(session_id, tenant_id, msg.get("text") or "",
