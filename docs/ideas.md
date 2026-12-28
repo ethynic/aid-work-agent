@@ -99,7 +99,7 @@
 
 | 编号 | 功能 | 状态 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|------|---------|---------|
-| 20261228-1200 | wechat_rpa 媒体支持（语音输入/图片输入/图片输出） | 📋 待开发 | 三链路一次做完：语音 ASR 复用 wecom_kf 管线+外补计费；图片解密落盘走 attachments→image_read VL 判读；Agent 回图经 docker.sock xclip 粘贴 RPA 发送。媒体提取连接器自有模块收编 vendor 解密读库核心，不加深 vendor 依赖。 | [设计](design/weixin/wechat-rpa-media-support-design.md) | [计划](plans/plan-wechat-rpa-media-support.md) |
+| 20261228-1200 | wechat_rpa 媒体支持（语音输入/图片输入/图片输出） | 🔧 部分完成（M0 spike 完成） | 语音走 media_0.db SILK+微信自带转写免 ASR；图片输出 xclip 剪贴板通路已验证；图片输入 dat/wxgf 解码待裁决（截屏兜底/移植解码器/降级）。 | [设计](design/weixin/wechat-rpa-media-support-design.md) | [计划](plans/plan-wechat-rpa-media-support.md) |
 | 20261224-2200 | 微信业务功能接入 wechat_rpa_connector | 📋 待开发 | 微信 Agent（群聊跟踪、好友申请、今日总结）与微信营销自动化改由新连接器执行。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [后续接入](plans/plan-wechat-rpa-channel.md) |
 | 20261225-1800 | wechat_rpa 三真机缺陷修复 | ✅ 已完成开发（b0f0a4fac 已发布 agent2+72） | 判定输出截断 parse_failed 吞题（解析加固+重试）；改群名后发送定位旧名失败（实时会话名优先）；监控器 rev_map 只建一次+新表基线吞建群首聊（新群候选裸 Msg_xxx 表名，追平输出+反查周期重建）；sysmsg 系统通知不再进判定链路。 | [设计](weixin/wechat-rpa-channel-design.md) | — |
 | 20261225-1130 | wechat_rpa 每日总结/对话记录（简版） | ✅ 已完成开发（待部署） | 渠道级每日 03:10 总结昨日各监控群消息（数据已在 channel_messages，无需 CLI 读取与旁路归档）：长短两路径 LLM 日报落 bs_wechat_rpa_daily_summaries（UPSERT 幂等）+ wechat_rpa.daily_summary 租户管理员通知（预置规则「微信渠道每日总结」）；逐笔 record_background_llm_usage 计费（source=wechat_rpa_daily_summary）。对话记录复用 channel_messages 无需开发。 | [实现说明](../src/channels/wechat_rpa/daily_summary.py)（模块 docstring 承载设计决策） | — |
