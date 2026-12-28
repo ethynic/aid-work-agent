@@ -17,6 +17,11 @@ PLUGIN_PHASE = 'runtime_plugin'
 PLUGIN_CHANGED_CODE = 'LOCAL_DEVICE_PLUGIN_CHANGED'
 PLUGIN_CHANGED_MESSAGE = '本机插件清单已变化，本次操作未执行。'
 
+# 仅日志降噪（非业务状态，Gunicorn 多 worker 各自去重、重启后重记一次，无正确性影响）：
+# 键为 f'{provider}:{digest}'。插件退役（信任根已无任何发布者覆盖该 provider）后，
+# 设备残留旧插件的心跳每 5 秒重试验签一次，若不去重会每天刷上万条 WARNING。
+_RETIRED_PROVIDER_LOGGED: set[str] = set()
+
 
 def client_capabilities(capabilities):
     if capabilities is None or VERIFIED_MANIFESTS not in capabilities:
@@ -134,12 +139,27 @@ def _stored_bundles(capabilities):
     return bundles if isinstance(bundles, dict) else {}
 
 
+def _log_retired_manifest_failure(device_id, provider, digest, error):
+    """退役 provider（信任根无任何发布者覆盖）的清单验签必然失败，按 (provider, digest) 去重降噪。"""
+    key = f'{provider}:{digest}'
+    if key in _RETIRED_PROVIDER_LOGGED:
+        logger.debug('Runtime 插件清单验签失败（provider 已退役，设备残留插件），device={}, provider={}, '
+                     'digest={}, error={}', device_id, provider, digest, type(error).__name__)
+        return
+    _RETIRED_PROVIDER_LOGGED.add(key)
+    logger.warning('Runtime 插件清单验签失败（provider 已退役，设备残留插件），device={}, provider={}, '
+                   'digest={}, error={}', device_id, provider, digest, type(error).__name__)
+
+
 def sync_plugin_manifests(path, device_id, capabilities, previous, bundles):
     """Only the authenticated heartbeat writes projections. Call under the device row lock."""
     capabilities = dict(client_capabilities(capabilities))
     digests = capabilities.get(MANIFEST_DIGESTS)
     if not isinstance(digests, dict) or not digests or not (trust := _trust_roots(path)):
         return capabilities, []
+    # 信任根登记的是完整 provider_id（ai.aidwork.<短名>），心跳 digests 键是短名，统一归一到短名
+    covered = {pid.removeprefix('ai.aidwork.') for root in trust['roots'] if isinstance(root, dict)
+               for pid in (root.get('providers') or []) if isinstance(pid, str)}
     cached = _stored_bundles(previous)
     saved = {}
     missing = []
@@ -162,8 +182,11 @@ def sync_plugin_manifests(path, device_id, capabilities, previous, bundles):
                 saved[provider] = material
                 continue
             except (ValueError, RecursionError, InvalidSignature, ImportError) as error:
-                logger.warning('Runtime 插件清单验签失败，device={}, provider={}, error={}',
-                               device_id, provider, type(error).__name__)
+                if provider in covered:
+                    logger.warning('Runtime 插件清单验签失败，device={}, provider={}, error={}',
+                                   device_id, provider, type(error).__name__)
+                else:
+                    _log_retired_manifest_failure(device_id, provider, digest, error)
         missing.append(provider)
     if saved:
         capabilities[VERIFIED_MANIFESTS] = saved
