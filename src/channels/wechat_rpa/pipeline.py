@@ -418,7 +418,8 @@ def fetch_window_messages(session_id: str, window_start_ts: float) -> List[Dict[
                     created_at = r.get("created_at")
                     msg_type = r.get("message_type")
                 else:  # pragma: no cover - tuple 游标兜底
-                    message_id, text, meta, created_at, msg_type = r[0], r[1], r[2], r[3], r[4]
+                    message_id, text, meta, created_at = r[0], r[1], r[2], r[3]
+                    msg_type = r[4] if len(r) > 4 else "text"
                 if isinstance(meta, str):
                     try:
                         meta = json.loads(meta)
