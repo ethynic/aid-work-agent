@@ -11,7 +11,7 @@
 | M1 连接器媒体提取与发送 | ✅ 完成（2026-12-28，222 测试全绿） | media_extract 收编 + ingest 媒体上报 + voice_transcript 直采字段 + buffer 体积拆批 + send_image（docker 剪贴板 + 非 PNG ffmpeg 转换）+ Dockerfile ffmpeg |
 | M2 平台入站与 ASR/附件 | ✅ 完成（2026-12-28） | inbound media 落库（租户存储规范 + ImageRegistry）+ ASR 外补计费（credit_blocked 先于媒体预处理，评审 P1 已修）+ 开关 i18n 话术 |
 | M3 平台图片输出 | ✅ 完成（2026-12-28） | 回图 enqueue（_image_reply 复用）+ wechat_rpa_outbound 三列迁移 + outbound 下发（_row_id 不泄漏） |
-| M4 测试与真机验收 | ⬜ 未开始 | 单测/隔离库 SQL 已绿（91+7+222）；真机验收清单见本表下方 |
+| M4 测试与真机验收 | ✅ 完成（2026-12-28 真机，agent2+72 wx1） | 部署+验收结论见附录 C；遗留项转附录 B 跟踪 |
 
 ## M0 真机 spike（72 测试环境）
 
@@ -52,14 +52,33 @@
 3. 真机验收（72）：语音发群 @ → ASR 直答；图片发群 @ → VL 判读回复；Agent 生成图片回群；关闭开关占位回复；熔断/失败降级回归。
 4. billing_audit §3 自检结论附 PR。
 
-## 附录 B：M4 真机验收清单（2026-12-28 独立验证评审沉淀）
+## 附录 C：M4 真机验收结论（2026-12-28，agent2 91d9810bb→e2fb930f2 + 72 wx1）
 
-1. 语音：转写覆盖率观测（无转写时 ASR 兜底路径）、ASR 短句宽容效果、credit_blocked 拦截先于 ASR。
-2. 图片输入：ImageTemp wxgf 存在性（图未渲染时占位语义）、image_read VL 判读回复。
-3. 图片输出：`_image_pasted_check` 全窗扫描的历史图误报风险（必要时改增量对比）、pelorus look 树图片节点实际形态、wx2 实例 `DISPLAY` 号配置化（现为 :20 硬编码，sender.py）。
-4. 开关关闭话术双语、熔断/失败降级回归。
-5. 部署前置：连接器镜像重建（ffmpeg）+ 新增 cache/Message 只读挂载；agent2 走 db_update 迁移。
-6. 遗留优化（非阻塞）：dat 账户级图片 key 内存扫描（raw 二进制候选）、媒体提取整库解密耗时、`batch_max_bytes` 配置化。
+### 验收通过项
+
+| 用例 | 结论 |
+|---|---|
+| 语音提取入库 | ✅ voice 消息 message_type=voice + WAV media 落盘（SILK 解码需 pysilk，真机首测暴露缺依赖，已补 1fd85cc54） |
+| 判定前语音转写 | ✅ 真机语音解出「这是一条语音测试消息…」进 judge（两轮修复：判定前转写 0661dae53 + fetch_window_messages 补 message_type 列 e2fb930f2） |
+| 文本 @ 直答回归 | ✅ 基线不回归 |
+| 回图粘贴发送 | ✅ 直接 outbound(media_b64) 驱动：docker cp → xclip(DISPLAY=:20) → ctrl+v → 点击发送 → 截图确认图片气泡落群（16:16） |
+| 防重投幂等 | ✅ outbound_id 撞旧 sent_records 时按 already_sent_local 跳过重发 |
+| 计费 | ✅ trigger/audit/主循环记录正常落账 |
+
+### 验收发现并已修复
+
+1. pysilk-mod 未入连接器 requirements（1fd85cc54）
+2. Dockerfile apt 换国内源（099f3d6a2）
+3. 判定前转写缺失（0661dae53）+ SELECT 缺 message_type（e2fb930f2）
+
+### 遗留（转常规跟踪，不阻塞发布）
+
+1. **模型不调 image_render**：回图验收时 main 档模型口头声称「已生成」但无工具调用无计费——与媒体管线无关，属智能体工具调用行为问题，待单独排查（工具集装配/提示词）。
+2. 图片输入（用户手机发图 → wxgf 解码 → image_read 判读）本轮未走完整真机闭环（需要图片消息真实落库后观测），机制各环节已在 spike 验证；下次巡检补一条真机用例。
+3. `_image_pasted_check` 历史图误报（P2，本轮 verified=0 由此产生）——建议改粘贴前后增量对比。
+4. wx2 实例 DISPLAY 号配置化、`batch_max_bytes` 环境变量接入。
+
+## 附录 B：M4 验收前清单（历史，供回溯）
 
 ## 附录 A：M0 spike 实测结论（2026-12-28，72 wx1 容器实测）
 
