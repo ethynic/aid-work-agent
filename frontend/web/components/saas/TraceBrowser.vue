@@ -48,7 +48,8 @@
           <option value="7d">最近7天</option>
           <option value="30d">最近30天</option>
         </select>
-        <button @click="loadData" :disabled="loading"
+        <button @click="resetAndReload" :disabled="loading"
+          title="清空全部搜索/筛选条件并回到第 1 页重新加载"
           class="px-3 py-1.5 bg-primary-600 text-white rounded-lg text-sm hover:bg-primary-700 transition-colors disabled:opacity-50">
           刷新
         </button>
@@ -284,6 +285,20 @@ async function loadData() {
     loading.value = false
     syncQuery()
   }
+}
+
+// 刷新 = 回到默认视图：清空全部筛选与搜索、回到第 1 页再加载（与「切出去再切回来」等效）。
+// 背景：筛选条件持久化在 URL query（syncQuery/挂载恢复），刷新若沿用旧筛选会让人误以为
+// 「刷新没生效」；筛选后的定向重查仍由各输入框回车 / 下拉 change 触发 loadData 承担。
+async function resetAndReload() {
+  filterStatus.value = ''
+  filterSourceType.value = ''
+  timeRange.value = ''
+  search.value = ''
+  filterTenantId.value = ''
+  filterUserId.value = ''
+  page.value = 1
+  await loadData()
 }
 
 onMounted(loadData)
