@@ -73,8 +73,8 @@
 
 ### 遗留（转常规跟踪，不阻塞发布）
 
-1. **模型不调 image_render**：回图验收时 main 档模型口头声称「已生成」但无工具调用无计费——与媒体管线无关，属智能体工具调用行为问题，待单独排查（工具集装配/提示词）。
-2. 图片输入（用户手机发图 → wxgf 解码 → image_read 判读）本轮未走完整真机闭环（需要图片消息真实落库后观测），机制各环节已在 spike 验证；下次巡检补一条真机用例。
+1. **知识库产品图推送场景（用户 2026-12-28 定版口径）**：场景 = 知识库产品图随回答推给客户，无需 image_render 渲染新图（模型不调 image_render 一事就此降级为模型行为瑕疵）。链路已核查端到端具备：knowledge_base_search 返回 `documents[].cover_image` → Runner 自动提取（agent_events.py:286）→ AgentResponse.images → 回图链路（真机已验证粘贴落群）。**待真实数据实测**：产品图按文档封面口径导入（一个产品一个文档+封面图；正文内嵌多图暂不进响应，多图支持扩展点在 `_extract_image_refs_from_tool_result` 加 `documents[].images` 遍历，改动小）。测试租户 KB 无带封面图文档，真实产品知识库就绪后随巡检补测。
+2. 图片输入（用户手机发图 → wxgf 解码 → image_read 判读）本轮未走完整真机闭环，机制各环节已在 spike 验证；下次巡检补一条真机用例。
 3. `_image_pasted_check` 历史图误报（P2，本轮 verified=0 由此产生）——建议改粘贴前后增量对比。
 4. wx2 实例 DISPLAY 号配置化、`batch_max_bytes` 环境变量接入。
 
