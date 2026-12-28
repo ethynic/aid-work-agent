@@ -2,15 +2,21 @@
 
 - 普通消息攒批 batch_window_sec 内或 batch_max_msgs 条先发
 - at_self=true 消息即时单发（时延优先）
-- 单批硬上限 batch_hard_limit；上报失败整批保留，指数退避重试（幂等键去重兜底）
+- 单批硬上限 batch_hard_limit；单批序列化体积上限 batch_max_bytes（M1：媒体
+  base64 撑批防护，体积拆批优先于条数上限，单条超限仍独占一批防饿死）
+- 上报失败整批保留，指数退避重试（幂等键去重兜底）
 """
 
+import json
 import logging
 import random
 import time
 import uuid
 
 log = logging.getLogger("wrc.buffer")
+
+# 单批 JSON 体积上限（M1 设计 §2.2：8MB 优先于 50 条上限）
+DEFAULT_BATCH_MAX_BYTES = 8 * 1024 * 1024
 
 
 class ReportBackoff:
@@ -48,19 +54,60 @@ class InboundBuffer:
     def add(self, msg: dict) -> bool:
         return self.state.insert_inbound(self.bind_id, msg)
 
+    def _row_message(self, r) -> dict:
+        """缓冲行 → 上报条目（media 字段仅在提取成功时携带）。"""
+        msg = {
+            "client_msg_id": r["client_msg_id"],
+            "target_id": r["target_id"],
+            "chat_type": r["chat_type"],
+            "sender_name": r["sender_name"],
+            "text": r["text"],
+            "msg_ts": r["msg_ts"],
+            "at_self": bool(r["at_self"]),
+        }
+        media_raw = r["media"]
+        if media_raw:
+            try:
+                media = json.loads(media_raw)
+            except (TypeError, ValueError):
+                log.warning("inbound media 字段损坏丢弃 client_msg_id=%s", r["client_msg_id"])
+                media = None
+            if isinstance(media, dict) and media.get("data_b64"):
+                msg["media"] = media
+        return msg
+
+    def _row_bytes(self, r) -> int:
+        """单条上报体序列化体积（utf-8 字节数，拆批计量口径）。"""
+        return len(json.dumps(self._row_message(r), ensure_ascii=False).encode("utf-8"))
+
+    def _max_bytes(self) -> int:
+        return int(getattr(self.settings, "batch_max_bytes", DEFAULT_BATCH_MAX_BYTES)
+                   or DEFAULT_BATCH_MAX_BYTES)
+
+    def _split_by_size(self, rows):
+        """按序列化体积拆批（≤8MB 优先于条数上限）。
+
+        单条自身超限（如 10MB 图片 base64≈13MB）仍独占一批上报——
+        否则该消息永远凑不满批次被饿死、无限重试。
+        """
+        limit = self._max_bytes()
+        chunks, cur, cur_size = [], [], 0
+        for r in rows:
+            size = self._row_bytes(r)
+            if cur and cur_size + size > limit:
+                chunks.append(cur)
+                cur, cur_size = [], 0
+            cur.append(r)
+            cur_size += size
+        if cur:
+            chunks.append(cur)
+        if len(chunks) > 1:
+            log.info("inbound 按体积拆批 rows=%d chunks=%d limit=%d", len(rows), len(chunks), limit)
+        return chunks
+
     def _send_batch(self, rows) -> bool:
         batch_id = "conn-%s" % uuid.uuid4().hex
-        messages = []
-        for r in rows:
-            messages.append({
-                "client_msg_id": r["client_msg_id"],
-                "target_id": r["target_id"],
-                "chat_type": r["chat_type"],
-                "sender_name": r["sender_name"],
-                "text": r["text"],
-                "msg_ts": r["msg_ts"],
-                "at_self": bool(r["at_self"]),
-            })
+        messages = [self._row_message(r) for r in rows]
         try:
             resp = self.client.report_inbound(self.bind_id, self.token, batch_id, messages)
         except Exception as e:
@@ -94,7 +141,13 @@ class InboundBuffer:
         oldest_age = now - min(r["created_at"] for r in rows)
         if len(rows) >= self.settings.batch_max_msgs or oldest_age >= self.settings.batch_window_sec:
             take = rows[: self.settings.batch_max_msgs]
-            return self._send_batch(take)
+            # 体积拆批：逐批上报，某批失败即停（已成功批次标记 uploaded，下轮续传余量）
+            sent_any = False
+            for chunk in self._split_by_size(take):
+                if not self._send_batch(chunk):
+                    return sent_any
+                sent_any = True
+            return sent_any
         return False
 
     def should_wait_after_failure(self) -> float:

@@ -49,6 +49,9 @@ class BindRuntime:
         self.account_wxid = self.local.get("account_wxid") or os.path.basename(
             self.db_storage.rstrip("/"))
         self.account_name = self.local.get("account_name") or ""
+        # 媒体提取（M1）：db_storage + keys_file 齐备才启用；缺失/构造失败降级 None
+        #（媒体消息走占位上报，不影响文本链路）
+        self.media_extractor = self._build_media_extractor()
 
         status_file = settings.status_dir / ("monitor_%s.json" % self.bind_id)
         self.monitor = MonitorSupervisor(
@@ -66,11 +69,28 @@ class BindRuntime:
         desktop = None
         base = self.local.get("desktop_api_base") or ""
         if base:
-            from .sender import SelkiesDesktop
-            desktop = SelkiesDesktop(base, self.local.get("selkies_user") or "",
-                                     self.local.get("selkies_password") or "")
+            from .sender import SelkiesDesktop, DockerClipboardOps
+            from .logout import resolve_wechat_container
+            # 图片粘贴通道（M1）：容器名走既有白名单解析（wechat-selkies-*），
+            # 不在白名单时空串——send_image 会拒绝发送并按 failed 走熔断语义
+            desktop = SelkiesDesktop(
+                base, self.local.get("selkies_user") or "",
+                self.local.get("selkies_password") or "",
+                container_name=resolve_wechat_container(self.local),
+                docker_ops=DockerClipboardOps())
         return OutboundSender(self.state, client, settings, self.bind_id, self.token,
                               self._resolve_chat_name, desktop=desktop)
+
+    def _build_media_extractor(self):
+        """媒体提取器（M1）：db_storage 与 keys_file 齐备才启用，失败降级 None。"""
+        if not self.db_storage or not self.local.get("keys_file"):
+            return None
+        try:
+            from .media_extract import MediaExtractor
+            return MediaExtractor(self.db_storage, self.local["keys_file"])
+        except Exception:
+            log.exception("bind=%s 媒体提取器构造失败（媒体消息将按占位上报）", self.bind_id)
+            return None
 
     def _resolve_chat_name(self, target_id: str) -> str:
         """target_id → 会话名（RPA 搜索定位用）：监控器实时名优先，绑定配置兜底。
@@ -115,7 +135,7 @@ class BindRuntime:
     def _ingest(self, obj: dict):
         msg = message_from_monitor_obj(
             obj, self.account_name, self.account_wxid, self.target_filter,
-            self.settings.text_truncate_chars)
+            self.settings.text_truncate_chars, media_extractor=self.media_extractor)
         if msg is None:
             return
         log.debug("inbound 缓冲 bind=%s msg=%s at_self=%s",

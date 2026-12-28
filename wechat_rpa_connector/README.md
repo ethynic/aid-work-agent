@@ -106,6 +106,22 @@ SELKIES_DESKTOP_API / SELKIES_LAUNCH_CMD 等全部走环境变量，差异写 .e
 替换为 `compose pull`。
 
 
+## 媒体支持挂载（M1，2026-12-28）
+
+图片消息读取 wxgf（`cache/{YYYY-MM}/Message/{chat_md5}/ImageTemp/`）需新增 **cache 只读挂载**，
+容器内路径必须与 db_storage 同父目录（提取器按 `wx_root = dirname(db_storage)` 定位 cache）：
+
+```yaml
+volumes:
+  - .../xwechat_files/<wxid>_<suffix>/db_storage:/selkies/wx1/db_storage:ro   # 既有
+  - .../xwechat_files/<wxid>_<suffix>/cache:/selkies/wx1/cache:ro            # M1 新增
+```
+
+- 语音走 `media_0.db`（在已挂载 db_storage 内），无需新挂载
+- 镜像依赖新增 `ffmpeg`（wxgf → JPEG 解码，Dockerfile 已加）；SILK→WAV 优先
+  pysilk-mod（可选依赖，未装时可用 `WRC_SILK_DECODE_CMD` 外部命令兜底）
+- 提取失败/文件缺失一律 fail-closed 降级占位（`[图片]` / `[语音]`），不阻塞文本链路
+
 ## 接口契约
 
 连接器 ↔ 平台端三接口 + 绑定详情拉取，报文以设计文档 §5 为准（平台端实现于

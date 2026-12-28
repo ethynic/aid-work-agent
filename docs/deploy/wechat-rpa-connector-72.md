@@ -64,6 +64,10 @@ services:
       - ./connector_data:/data
       # 聊天库只读挂载（bootstrap local.db_storage 写容器内路径）
       - /home/ubuntu/wechat-selkies/selkies-1/config/xwechat_files/wxid_2lovw3p8zqrs22_b255/db_storage:/selkies/wx1/db_storage:ro
+      # 媒体支持（M1，2026-12-28）新增：cache 只读挂载（wxgf ImageTemp 图片读取）。
+      # 容器内路径必须与 db_storage 同父目录（wx_root = dirname(db_storage)）。
+      # 语音走 media_0.db（在 db_storage 内）无需新挂载；镜像需含 ffmpeg。
+      - /home/ubuntu/wechat-selkies/selkies-1/config/xwechat_files/wxid_2lovw3p8zqrs22_b255/cache:/selkies/wx1/cache:ro
     network_mode: bridge
     logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
 ```

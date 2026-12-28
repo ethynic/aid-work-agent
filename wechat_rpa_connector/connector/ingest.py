@@ -60,14 +60,26 @@ class TargetFilter:
         return any(target_matches(t, chat_id, chat_name) for t in self.targets)
 
 
+# 媒体消息 local_type（M0 spike 附录 A1 类型码）与占位文本口径（设计 §2.2）
+MEDIA_LOCAL_TYPES = (3, 34)
+MEDIA_LOCAL_TYPE_IMAGE = 3
+MEDIA_LOCAL_TYPE_VOICE = 34
+MEDIA_PLACEHOLDERS = {3: "[图片]", 34: "[语音]"}
+
+
 def message_from_monitor_obj(obj, account_name, account_wxid, target_filter,
-                             text_limit) -> dict:
-    """监控器 JSON 消息对象 → 平台入站消息体；不匹配/非文本返回 None。
+                             text_limit, media_extractor=None) -> dict:
+    """监控器 JSON 消息对象 → 平台入站消息体；不匹配/非媒体非文本返回 None。
 
     过滤口径（设计 §6.4 粗筛）：本人消息丢弃（机器人自己的回复被监控器读回，
     不拦会造成回复自环——lan-72 实测；DB sender_wxid 是裸 wxid，目录名形态的
-    account_wxid 带实例后缀，两种形态比对 + 昵称兜底）；目标外群丢弃；text 为空
-    （纯图片等占位类）丢弃，媒体占位由平台端落库，连接器不上报空消息。
+    account_wxid 带实例后缀，两种形态比对 + 昵称兜底）；目标外群丢弃；非媒体且
+    text 为空丢弃；系统通知（<sysmsg）丢弃。
+
+    媒体口径（M1，设计 §2.2）：local_type 命中图片(3)/语音(34) 不再丢弃——
+    媒体提取成功 → 上报体附 media 字段 {media_type, filename, data_b64}
+    （单文件 ≤10MB 由 extractor 把关，超限/失败降级占位且不上报 media）；
+    语音有微信自带转写（f5.f2）时 text 直接用转写文本（免 ASR）。
     """
     if not isinstance(obj, dict) or obj.get("kind") != "msg":
         return None
@@ -88,27 +100,51 @@ def message_from_monitor_obj(obj, account_name, account_wxid, target_filter,
     if not target_filter.match(chat_id, chat_name):
         return None
     text = obj.get("text") or ""
-    if not text.strip():
+    local_id = obj.get("local_id")
+    if local_id is None or not chat_id:
         return None
     # 系统通知（改群名/成员进出等 sysmsg XML，正文形如 "群id:\n<sysmsg ..."）不是
     # 用户发言：2026-12-25 真机改群名通知进判定链路白烧一次判定 LLM
     if "<sysmsg" in text[:120]:
-        log.debug("ingest 丢弃系统通知 chat=%s local_id=%s", chat_id, obj.get("local_id"))
+        log.debug("ingest 丢弃系统通知 chat=%s local_id=%s", chat_id, local_id)
         return None
-    local_id = obj.get("local_id")
-    if local_id is None or not chat_id:
-        return None
+    local_type = obj.get("local_type")
+    media = None
+    text_override = None
+    if local_type in MEDIA_LOCAL_TYPES:
+        # 媒体消息：占位文本兜底；提取成功时文本替换（语音转写）或附 media
+        text_out = MEDIA_PLACEHOLDERS.get(local_type, "[媒体]")
+        if media_extractor is not None:
+            try:
+                text_override, media = media_extractor.build_media(
+                    chat_id, local_id, obj.get("msg_ts") or 0, local_type)
+            except Exception as e:
+                # fail-closed：提取异常降级占位，不阻塞消息上报
+                log.warning("媒体提取异常 chat=%s local_id=%s type=%s: %r",
+                            chat_id, local_id, local_type, e)
+                text_override, media = None, None
+            if text_override:
+                text_out = truncate_text(text_override, text_limit)
+    else:
+        if not text.strip():
+            return None
+        text_out = truncate_text(text, text_limit)
     return {
         "client_msg_id": build_client_msg_id(chat_id, local_id),
         "target_id": build_target_id(chat_type, chat_id),
         "chat_type": chat_type,
         "sender_name": obj.get("sender_name") or "",
         "sender_wxid": obj.get("sender_wxid") or "",
-        "text": truncate_text(text, text_limit),
+        "text": text_out,
         "msg_ts": int(obj.get("msg_ts") or 0),
-        "at_self": parse_at_self(text, account_name, account_wxid),
+        "at_self": parse_at_self(text_out, account_name, account_wxid),
         "sort_seq": obj.get("sort_seq"),
-        "local_type": obj.get("local_type"),
+        "local_type": local_type,
+        "media": media,
+        # 语音转写直采口径（微信自带转写，免 ASR 不计费）：text_override 即转写文本，
+        # 平台侧落 metadata.voice_transcript 供审计与管线直采
+        "voice_transcript": (text_out if local_type == MEDIA_LOCAL_TYPE_VOICE
+                             and media is None and text_override else None),
     }
 
 

@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS inbound_buffer (
     text TEXT NOT NULL DEFAULT '',
     msg_ts INTEGER NOT NULL DEFAULT 0,
     at_self INTEGER NOT NULL DEFAULT 0,
+    media TEXT,
     created_at REAL NOT NULL,
     uploaded INTEGER NOT NULL DEFAULT 0
 );
@@ -37,6 +38,8 @@ CREATE TABLE IF NOT EXISTS outbound_queue (
     reply_to_client_msg_id TEXT,
     text TEXT NOT NULL,
     expire_at INTEGER,
+    media_type TEXT NOT NULL DEFAULT 'text',
+    media_b64 TEXT,
     fetched_at REAL
 );
 
@@ -73,7 +76,21 @@ class LocalState:
         self._conn.execute("PRAGMA synchronous=NORMAL")
         with self._lock:
             self._conn.executescript(_SCHEMA)
+            self._ensure_columns()
             self._conn.commit()
+
+    def _ensure_columns(self):
+        """既有库增量列（CREATE TABLE IF NOT EXISTS 不改老表；M1 媒体字段）。"""
+        for table, col, ddl in (
+            ("inbound_buffer", "media", "ALTER TABLE inbound_buffer ADD COLUMN media TEXT"),
+            ("outbound_queue", "media_type",
+             "ALTER TABLE outbound_queue ADD COLUMN media_type TEXT NOT NULL DEFAULT 'text'"),
+            ("outbound_queue", "media_b64",
+             "ALTER TABLE outbound_queue ADD COLUMN media_b64 TEXT"),
+        ):
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(%s)" % table)}
+            if col not in cols:
+                self._conn.execute(ddl)
 
     def close(self):
         with self._lock:
@@ -82,24 +99,31 @@ class LocalState:
     # ---- 入站缓冲 ----
 
     def insert_inbound(self, bind_id, msg: dict) -> bool:
-        """写入入站缓冲。幂等键 (bind_id, client_msg_id) 冲突返回 False。"""
+        """写入入站缓冲。幂等键 (bind_id, client_msg_id) 冲突返回 False。
+
+        media（dict）序列化为 JSON 文本存储，仅媒体提取成功时非空。
+        """
+        import json as _json
+        media = msg.get("media")
         now = time.time()
         with self._lock:
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO inbound_buffer "
                 "(bind_id, client_msg_id, target_id, chat_type, sender_wxid, sender_name,"
-                " text, msg_ts, at_self, created_at, uploaded) VALUES (?,?,?,?,?,?,?,?,?,?,0)",
+                " text, msg_ts, at_self, media, created_at, uploaded)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,0)",
                 (bind_id, msg["client_msg_id"], msg["target_id"], msg["chat_type"],
                  msg.get("sender_wxid", ""), msg.get("sender_name", ""),
                  msg.get("text", ""), int(msg.get("msg_ts") or 0),
-                 1 if msg.get("at_self") else 0, now),
+                 1 if msg.get("at_self") else 0,
+                 _json.dumps(media, ensure_ascii=False) if media else None, now),
             )
             self._conn.commit()
             return cur.rowcount > 0
 
     def pending_rows(self, bind_id, limit=None):
         sql = ("SELECT id, client_msg_id, target_id, chat_type, sender_wxid, sender_name,"
-               " text, msg_ts, at_self, created_at FROM inbound_buffer "
+               " text, msg_ts, at_self, media, created_at FROM inbound_buffer "
                "WHERE bind_id=? AND uploaded=0 ORDER BY id")
         params = [bind_id]
         if limit:
@@ -135,7 +159,10 @@ class LocalState:
     # ---- 出站 ----
 
     def put_outbound(self, items) -> int:
-        """缓存平台下发的出站消息（fetched 阶段），返回新增条数。"""
+        """缓存平台下发的出站消息（fetched 阶段），返回新增条数。
+
+        M1 媒体出站：media_type（text|image）+ media_b64（下发用 base64，≤10MB）。
+        """
         now = time.time()
         n = 0
         with self._lock:
@@ -143,10 +170,12 @@ class LocalState:
                 cur = self._conn.execute(
                     "INSERT OR IGNORE INTO outbound_queue "
                     "(outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-                    " text, expire_at, fetched_at) VALUES (?,?,?,?,?,?,?,?)",
+                    " text, expire_at, media_type, media_b64, fetched_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (it["outbound_id"], it["target_id"], it.get("chat_type", "group"),
                      it.get("kind", "reply"), it.get("reply_to_client_msg_id"),
-                     it.get("text", ""), it.get("expire_at"), now),
+                     it.get("text", ""), it.get("expire_at"),
+                     it.get("media_type") or "text", it.get("media_b64"), now),
                 )
                 n += cur.rowcount
             self._conn.commit()
@@ -156,7 +185,8 @@ class LocalState:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT outbound_id, target_id, chat_type, kind, reply_to_client_msg_id,"
-                " text, expire_at FROM outbound_queue ORDER BY outbound_id").fetchall()
+                " text, expire_at, media_type, media_b64 FROM outbound_queue"
+                " ORDER BY outbound_id").fetchall()
         return rows
 
     def record_sent(self, outbound_id, client_msg_id=None):

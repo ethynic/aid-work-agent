@@ -10,13 +10,28 @@ RPA 依据 my_wechat RPA 能力测试记录（2026-12-15 实测）：
 
 verified 语义（设计 §5.2）：回读树核实输入框已清空 → verified=True；
 未核实 = sent+verified=0（sent_unverified 从严计入熔断）。
+
+图片发送（M1，设计 §2.3）：desktop API 无剪贴板工具，走 docker.sock 白名单通道
+（wechat-selkies-*）：docker cp 图片 → xclip 写剪贴板（image/png）→ pelorus
+key ctrl+v → look 核实缩略图 → 点发送 → look 核实输入框清空。
 """
 
+import base64
+import io
 import logging
+import os
+import posixpath
 import random
 import re
+import struct
+import tarfile
+import tempfile
 import threading
 import time
+import uuid
+import subprocess
+
+from .logout import CONTAINER_NAME_RE
 
 log = logging.getLogger("wrc.sender")
 
@@ -24,6 +39,89 @@ try:
     import httpx
 except ImportError:  # pragma: no cover
     httpx = None
+
+
+class DockerClipboardOps:
+    """docker.sock REST 最小客户端：容器内文件放置 / 命令执行 / 清理。
+
+    图片粘贴通道专用（仅访问 wechat-selkies-* 容器，白名单由调用方
+    resolve_wechat_container / CONTAINER_NAME_RE 强制）。全部可 mock。
+    """
+
+    def __init__(self, socket_path="/var/run/docker.sock", timeout=30.0):
+        self.socket_path = socket_path
+        self.timeout = timeout
+        self._client = None
+
+    def _http(self):
+        import httpx
+        if self._client is None:
+            self._client = httpx.Client(
+                transport=httpx.HTTPTransport(uds=self.socket_path),
+                base_url="http://docker",
+                timeout=self.timeout,
+            )
+        return self._client
+
+    def put_file(self, container, local_path, remote_path):
+        """docker cp 语义：本地文件 → 容器内 remote_path（tar 流 PUT archive API）。"""
+        parent = posixpath.dirname(remote_path) or "/"
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            tf.add(local_path, arcname=posixpath.basename(remote_path))
+        resp = self._http().put(
+            "/containers/%s/archive" % container,
+            params={"path": parent},
+            content=buf.getvalue(),
+            headers={"Content-Type": "application/x-tar"},
+        )
+        resp.raise_for_status()
+
+    def exec(self, container, cmd, env=None) -> tuple:
+        """docker exec：返回 (exit_code, 合并输出文本)。exec 创建失败抛异常。"""
+        h = self._http()
+        resp = h.post("/containers/%s/exec" % container, json={
+            "Cmd": list(cmd),
+            "Env": list(env or []),
+            "AttachStdout": True,
+            "AttachStderr": True,
+        })
+        resp.raise_for_status()
+        exec_id = resp.json()["Id"]
+        start = h.post("/exec/%s/start" % exec_id, json={"Detach": False, "Tty": False})
+        start.raise_for_status()
+        output = self._demux(start.content)
+        inspect = h.get("/exec/%s/json" % exec_id)
+        inspect.raise_for_status()
+        return int(inspect.json().get("ExitCode") or 0), output
+
+    @staticmethod
+    def _demux(data: bytes) -> str:
+        """docker exec 非 tty 输出流解复用：8 字节帧头（类型+长度）+ 载荷。"""
+        chunks = []
+        off = 0
+        while off + 8 <= len(data):
+            stream = data[off]
+            length = struct.unpack(">I", data[off + 4:off + 8])[0]
+            off += 8
+            if off + length > len(data):
+                break
+            if stream in (0, 1):
+                chunks.append(data[off:off + length])
+            off += length
+        if not chunks and data:
+            # 兜底：部分实现直接返回裸输出
+            return data.decode("utf-8", errors="replace")
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    def remove_file(self, container, remote_path):
+        """容器内文件清理（DELETE archive API；失败静默，临时文件容忍残留）。"""
+        try:
+            resp = self._http().delete("/containers/%s/archive" % container,
+                                       params={"path": remote_path})
+            resp.raise_for_status()
+        except Exception as e:
+            log.debug("容器临时文件清理失败 container=%s path=%s: %r", container, remote_path, e)
 
 
 class SelkiesDesktop:
@@ -38,11 +136,15 @@ class SelkiesDesktop:
     - 窗口列表条目字段为 ``title``（无 name）
     """
 
-    def __init__(self, base_url, username, password, timeout=15.0):
+    def __init__(self, base_url, username, password, timeout=15.0,
+                 container_name="", docker_ops=None):
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
         self.timeout = timeout
+        # 图片粘贴通道（M1）：微信容器名（wechat-selkies-N 白名单）+ docker 操作封装
+        self.container_name = container_name or ""
+        self.docker_ops = docker_ops
 
     def _client(self):
         if httpx is None:
@@ -244,84 +346,98 @@ class SelkiesDesktop:
 
     # ---- 发送主流程（look-based，2026-12-23 真机口径重写）----
 
-    def send_text(self, chat_name: str, text: str) -> tuple:
-        """打开目标会话 → 敲入 → 发送 → 回读核实。
+    def _locate_and_focus_input(self, chat_name):
+        """打开目标会话并定位聚焦输入框（send_text / send_image 共用前置）。
 
-        返回 (status, verified, error)：status ∈ sent/failed。
+        返回 (wid, input_ref)；定位失败 (None, None)。
         会话定位优先 look 会话列表按名称前缀精确匹配（look 是名称寻址，
         不受列表顺序影响）；列表没有才走搜索框（设计纪律：禁按坐标点行）。
         """
-        try:
-            wid = self.find_wechat_window()
-            if wid is None:
-                return "failed", False, "wechat window not found"
+        wid = self.find_wechat_window()
+        if wid is None:
+            return None, None
 
-            # 0) 清理内嵌浏览器弹窗（搜一搜/小程序）：弹窗抢焦点会让主窗口树清空
-            self.close_popup_windows(wid)
-            wid = self.find_wechat_window() or wid
+        # 0) 清理内嵌浏览器弹窗（搜一搜/小程序）：弹窗抢焦点会让主窗口树清空
+        self.close_popup_windows(wid)
+        wid = self.find_wechat_window() or wid
 
-            # 1) 打开会话。定位失败重试 3 次（2026-12-24 真机：瞬时 UI 状态/look
-            #    空返回导致单次 look 双扑空，极速失败）；会话已开（输入框已在）
-            #    时短路，避免搜索兜底误判。
-            opened = False
-            out = self._look(wid)
-            for _ in range(3):
-                if self._find_input_box(out, chat_name):
-                    opened = True  # 会话已打开（上次发送残留），直接进入敲入
-                    break
+        # 1) 打开会话。定位失败重试 3 次（2026-12-24 真机：瞬时 UI 状态/look
+        #    空返回导致单次 look 双扑空，极速失败）；会话已开（输入框已在）
+        #    时短路，避免搜索兜底误判。
+        opened = False
+        out = self._look(wid)
+        for _ in range(3):
+            if self._find_input_box(out, chat_name):
+                opened = True  # 会话已打开（上次发送残留），直接进入敲入
+                break
+            ref = self._find_list_item(out, chat_name)
+            if ref is not None:
+                self.click(ref)
+                time.sleep(0.5)
+                opened = True
+                break
+            search_ref, _ = self._find_line(out, "搜索", role="TextBox")
+            if search_ref is None:
+                search_ref, _ = self._find_line(out, "搜索")
+            if search_ref is not None:
+                self.click(search_ref)
+                time.sleep(0.3)
+                self.type_text(chat_name)
+                time.sleep(1.2)
+                # 搜索关键词会唤起搜一搜弹窗（WeChatAppEx）抢焦点，
+                # 先关弹窗再回读主窗口（否则 look 空树）
+                self.close_popup_windows(wid)
+                # 重新 look 取新引用（搜索弹窗/列表已变）
+                out = self._look(wid)
                 ref = self._find_list_item(out, chat_name)
                 if ref is not None:
                     self.click(ref)
                     time.sleep(0.5)
-                    opened = True
-                    break
-                search_ref, _ = self._find_line(out, "搜索", role="TextBox")
-                if search_ref is None:
-                    search_ref, _ = self._find_line(out, "搜索")
-                if search_ref is not None:
-                    self.click(search_ref)
-                    time.sleep(0.3)
-                    self.type_text(chat_name)
-                    time.sleep(1.2)
-                    # 搜索关键词会唤起搜一搜弹窗（WeChatAppEx）抢焦点，
-                    # 先关弹窗再回读主窗口（否则 look 空树）
-                    self.close_popup_windows(wid)
-                    # 重新 look 取新引用（搜索弹窗/列表已变）
-                    out = self._look(wid)
-                    ref = self._find_list_item(out, chat_name)
-                    if ref is not None:
-                        self.click(ref)
-                        time.sleep(0.5)
-                    else:
-                        # 兜底：回车选中第一个结果
-                        self.press("Return")
-                        time.sleep(0.5)
-                    opened = True
-                    break
-                time.sleep(1.5)
-                out = self._look(wid)
-            if not opened:
-                return "failed", False, "session not located (list/search/input all missed)"
-                time.sleep(0.5)
+                else:
+                    # 兜底：回车选中第一个结果
+                    self.press("Return")
+                    time.sleep(0.5)
+                opened = True
+                break
+            time.sleep(1.5)
+            out = self._look(wid)
+        if not opened:
+            return None, None
 
-            # 2) 输入框（focused text 控件）敲入正文
-            # 真机实测：开群后输入框 [focused] 标记出现有时延（渲染节奏不定，
-            # 单次 look 常扑空）——重试 look，并按「text 控件名 == 会话名」兜底
-            # （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）
-            inp = None
-            for _ in range(5):
-                out = self._look(wid)
-                inp = self._find_input_box(out, chat_name)
-                if inp:
-                    break
-                time.sleep(1.2)
+        # 2) 输入框（focused text 控件）定位
+        # 真机实测：开群后输入框 [focused] 标记出现有时延（渲染节奏不定，
+        # 单次 look 常扑空）——重试 look，并按「text 控件名 == 会话名」兜底
+        # （聊天视图内该节点唯一；标题栏带未读数/计数后缀不重名）
+        inp = None
+        for _ in range(5):
+            out = self._look(wid)
+            inp = self._find_input_box(out, chat_name)
+            if inp:
+                break
+            time.sleep(1.2)
+        if inp is None:
+            log.warning("wechat 发送失败 chat=%r 输入框未定位（look 重试 5 次）", chat_name)
+            return None, None
+        self.click(inp)
+        time.sleep(0.2)
+        return wid, inp
+
+    def send_text(self, chat_name: str, text: str) -> tuple:
+        """打开目标会话 → 敲入 → 发送 → 回读核实。
+
+        返回 (status, verified, error)：status ∈ sent/failed。
+        """
+        try:
+            wid, inp = self._locate_and_focus_input(chat_name)
+            if wid is None:
+                if self.find_wechat_window() is None:
+                    return "failed", False, "wechat window not found"
+                return "failed", False, "session not located (list/search/input all missed)"
             if inp is None:
-                log.warning("wechat 发送失败 chat=%r 输入框未定位（look 重试 5 次）", chat_name)
                 return "failed", False, "input box not found"
-            self.click(inp)
-            time.sleep(0.2)
-            # 换行折叠：pelorus type 遇 \n 等价回车，多行回复会逐行提前发出；
-            # Phase 1 折叠为单条气泡（排版让位于完整性）
+
+            # 敲入正文。换行折叠：pelorus type 遇 \n 等价回车，多行回复会逐行
+            # 提前发出；Phase 1 折叠为单条气泡（排版让位于完整性）
             self.type_text(text.replace("\r", " ").replace("\n", " "))
             time.sleep(0.4)
 
@@ -358,6 +474,103 @@ class SelkiesDesktop:
             if "list item" in line and probe in self._quoted(line):
                 return True
         return False
+
+    # ---- 图片发送（M1，设计 §2.3：docker 剪贴板 + ctrl+v 粘贴）----
+
+    _IMAGE_REMOTE_BASE = "/tmp/wrc_paste_%s.png"
+
+    def send_image(self, chat_name: str, image_path: str) -> tuple:
+        """图片发送：docker cp → xclip 剪贴板 → ctrl+v → 点发送 → 两段核实。
+
+        返回 (status, verified, error)，与 send_text 同构。
+        - 粘贴核实为宽松口径：look 树出现图片节点/缩略图即算，找不到按
+          unverified 处理（继续点发送，最终以发送后图片节点消失为准）
+        - 发送后核实：图片节点已消失（输入框清空）→ verified=True
+        - 容器内 /tmp 临时文件发送后清理（finally 兜底）
+        """
+        container = self.container_name or ""
+        if not container or not CONTAINER_NAME_RE.match(container):
+            return "failed", False, "wechat container not configured/allowed"
+        if self.docker_ops is None:
+            return "failed", False, "docker ops not configured"
+        if not image_path or not os.path.exists(image_path):
+            return "failed", False, "image file missing: %s" % image_path
+        remote = self._IMAGE_REMOTE_BASE % uuid.uuid4().hex[:12]
+        pasted = False
+        try:
+            self.docker_ops.put_file(container, image_path, remote)
+            code, out_text = self.docker_ops.exec(
+                container,
+                ["xclip", "-selection", "clipboard", "-t", "image/png", "-i", remote],
+                env=["DISPLAY=:20"],
+            )
+            if code != 0:
+                return "failed", False, "xclip failed exit=%s: %s" % (code, out_text[:160])
+
+            wid, _inp = self._locate_and_focus_input(chat_name)
+            if wid is None:
+                return "failed", False, "session/input not located"
+            self.press("ctrl+v")
+            time.sleep(1.2)
+            out = self._look(wid)
+            pasted = self._image_pasted_check(out)
+            if not pasted:
+                # 宽松核实：缩略图节点未现按 unverified 处理，仍尝试发送
+                #（部分版本粘贴后树里无独立图片节点，仅发送按钮解除禁用）
+                log.info("wechat 图片粘贴未核实到缩略图节点 chat=%r，继续尝试发送", chat_name)
+
+            send_ref = self._find_send_button(self._look(wid))
+            if send_ref is None:
+                return "failed", False, "send button not found"
+            self.click(send_ref)
+            time.sleep(1.5)
+
+            out = self._look(wid)
+            cleared = not self._image_pasted_check(out)
+            if not cleared and pasted:
+                # 图片节点仍在输入区（弹层吞了/渲染延迟），补一次发送动作
+                send_ref2 = self._find_send_button(out)
+                if send_ref2 is not None:
+                    self.click(send_ref2)
+                    time.sleep(1.5)
+                    out = self._look(wid)
+                    cleared = not self._image_pasted_check(out)
+            return "sent", cleared, None
+        except Exception as e:
+            return "failed", False, repr(e)[:200]
+        finally:
+            try:
+                self.docker_ops.remove_file(container, remote)
+            except Exception:
+                pass
+
+    def _image_pasted_check(self, look_text):
+        """宽松核实：look 树出现图片/缩略图节点（image/图片/img 关键词）。"""
+        for _ref, line in self._parse_lines(look_text):
+            low = line.lower()
+            if "image" in low or "图片" in line or '"img"' in low:
+                return True
+        return False
+
+
+def _is_png_file(path: str) -> bool:
+    """按 magic bytes 判断文件是否 PNG（xclip 粘贴口径 image/png）。"""
+    try:
+        with open(path, "rb") as f:
+            return f.read(8) == b"\x89PNG\r\n\x1a\n"
+    except OSError:
+        return False
+
+
+def _convert_to_png(src: str, dst: str) -> None:
+    """非 PNG 图片转 PNG（ffmpeg，M1 镜像内置）。失败抛 RuntimeError 由上层降级 failed。"""
+    proc = subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+         "-i", src, "-frames:v", "1", "-vcodec", "png", dst],
+        capture_output=True, timeout=30)
+    if proc.returncode != 0 or not os.path.exists(dst) or os.path.getsize(dst) == 0:
+        raise RuntimeError("ffmpeg png convert failed: %s"
+                           % proc.stderr.decode(errors="replace")[:160])
 
 
 class OutboundSender:
@@ -429,7 +642,12 @@ class OutboundSender:
             self._process_one(row)
 
     def _process_one(self, row):
-        oid, target_id, chat_type, kind, reply_to, text, expire_at = row
+        # 行结构（state.pending_outbound）：后两列为 M1 媒体扩展（旧库/旧行缺省 text）
+        oid, target_id, chat_type, kind = row[0], row[1], row[2], row[3]
+        text = row[5]
+        expire_at = row[6]
+        media_type = row[7] if len(row) > 7 else "text"
+        media_b64 = row[8] if len(row) > 8 else ""
         now = time.time()
         results = []
         if expire_at and _to_epoch(expire_at) <= now:
@@ -444,11 +662,14 @@ class OutboundSender:
             return  # 未配置 desktop API（M3 真机项待配置），保持 pending
         else:
             chat_name = self.chat_name_resolver(target_id) or ""
-            status, verified, error = self.desktop.send_text(chat_name, text)
+            if media_type == "image" and media_b64:
+                status, verified, error = self._send_image_row(chat_name, media_b64)
+            else:
+                status, verified, error = self.desktop.send_text(chat_name, text)
             if status != "sent":
                 # 临时排查日志：失败原因（error 虽随 ACK 落库，熔断排查需本地可见）
-                log.warning("wechat 发送失败 bind=%s outbound=%s chat=%r err=%s",
-                            self.bind_id, oid, chat_name, error)
+                log.warning("wechat 发送失败 bind=%s outbound=%s chat=%r type=%s err=%s",
+                            self.bind_id, oid, chat_name, media_type, error)
             results.append((status, verified, error))
             if status == "sent":
                 # 敲入完成即记录（未 ACK 重投时防重复敲入，设计 §5.2 ACK 幂等）
@@ -460,6 +681,35 @@ class OutboundSender:
             if status in ("sent", "expired"):
                 self.state.pop_outbound(oid)
             self._ack([(oid, status, verified, error)])
+
+    def _send_image_row(self, chat_name, media_b64) -> tuple:
+        """媒体出站条目：base64 → 本地临时文件 →（非 PNG 先转 PNG）→ send_image。
+
+        xclip 粘贴口径为 image/png，平台下发的可能是 JPEG 等原始字节，落盘后按
+        magic bytes 判别，非 PNG 经 ffmpeg 转 PNG（M1 镜像已含 ffmpeg）。临时文件
+        finally 清理；发送失败不回退文本（平台侧超限/失败已降级文本条目，连接器
+        回退会造成双发）。
+        """
+        fd, path = tempfile.mkstemp(prefix="wrc_out_", suffix=".img")
+        tmp_files = [path]
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(base64.b64decode(media_b64))
+            if not _is_png_file(path):
+                fd2, png_path = tempfile.mkstemp(prefix="wrc_out_", suffix=".png")
+                os.close(fd2)
+                tmp_files.append(png_path)
+                _convert_to_png(path, png_path)
+                path = png_path
+            return self.desktop.send_image(chat_name, path)
+        except Exception as e:
+            return "failed", False, "image row send error: %r" % (e,)[:180]
+        finally:
+            for p in tmp_files:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
     def _record_outcome(self, status, verified):
         # F2（2026-12-24 真机）：sent_unverified 与 failed 不再同门槛计入熔断。

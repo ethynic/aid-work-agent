@@ -21,6 +21,12 @@ services:
     # 读路径访问 selkies 容器内的聊天库：聊天库文件经 selkies 的 config 卷暴露在本机
     # 文件系统（db_storage 路径写进连接器引导文件 local.db_storage，直接读宿主路径，
     # 不需要与 selkies 容器共享网络；desktop API 探活走宿主映射端口）
+    #
+    # 媒体支持（M1，2026-12-28）：图片消息读取 wxgf ImageTemp 需新增 cache 只读挂载，
+    # 容器内路径必须与 db_storage 同父目录（wx_root = dirname(db_storage)）：
+    #   宿主 .../xwechat_files/<wxid>/cache -> /selkies/<wx>/cache:ro
+    # （语音走 media_0.db，在已挂载 db_storage 内，无需新挂载）
+    #   - /home/ubuntu/wechat-selkies/selkies-1/config/xwechat_files/<wxid>_<suffix>/cache:/selkies/wx1/cache:ro
     network_mode: bridge
     logging:
       driver: json-file
