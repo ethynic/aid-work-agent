@@ -85,6 +85,19 @@
 | P75 | 标题复制重采样 | ✅ 完成（2026-12-21） | 模拟恢复 42/42，拒绝 48/48。Runtime 本人连续实发 50/50，第 3 条在一次复制内恢复。 |
 | P77 | 企微账号掉线群推送 | 🔧 进行中（开发完成，待真机验收） | 独立测试与评审通过；浏览器布局与真机推送未验证 |
 | P78 | 重复提问再答与未解析提及 | ✅ 完成（2026-12-22） | 真实模型回放重复提问 14/14 改为答复、成员互相 @ 闲聊 4/4 不回，旧提交模板与线上逐字节一致。 |
+| P79 | 回复文本不再以 @昵称 开头 | ✅ 完成（2026-12-28） | 新增 2 例改前失败改后通过；合并 master 后在合并结果上复验，PostgreSQL 回归 717 通过、7 跳过，2 例 master 既有失败与本次无关。已合并 master；未部署、未做真实模型回放。 |
+
+### P79 回复文本不再以 @昵称 开头
+
+按[设计](../design/wecom/wecom-proxy-task-contract.md#p79-回复文本不再以-昵称-开头)修正回复纪律。
+
+**2026-12-28 复盘**　生产任务 #5 的批次 #174（福利漆7群）与 #175（换电售后专线⑤群）把同一个人 `@` 了两次。模型调用发送工具时既填了 `mentions`，又在 `text` 开头写了 `@YeWeiYang`；插件按 `mentions` 补的那枚 `@` 在企微侧显示为 qinshan，`text` 原样跟在后面。往来里本人出站每条都渲染成 `mentions=@YeWeiYang: @YeWeiYang 在……`，模型照范例把 `@昵称` 写进了正文；批次 #176 至 #179 的上下文相同但没有写，属模型波动。
+
+**改动**　纪律第 3 条后追加“已填 mentions 时 text 不要以 @昵称 开头，需要提及的人只通过 mentions 传。”，普通与准备两条路径用同一段规则，以 `input_snapshot.mention_policy=mentions_only` 随首次提交冻结，旧快照沿用原模板。按用户裁决只改提示词，不加服务端兜底，不改插件、往来渲染和线上智能体模板。
+
+**验证**　新增用例修改前失败、修改后通过，断言旧快照渲染逐字不变、新快照只多这一句；P78 用例同步放行新规则。专用 PostgreSQL 下 `tests/unit/wecom_conversation` 与派发相关 3 个文件共 718 通过、7 跳过；`test_proxy_dispatch_wake` 的 `[completed]` 一例在改动前同样失败，差异是 Redis 频道前缀，与本次无关。未做真实模型回放。
+
+**2026-12-29 合并 master**　合并 `fix/wecom-proxy-mention-prefix`（a545425a8）无冲突。合并后在合并结果上复跑：定向单测 6 passed；`tests/unit/wecom_conversation` 与派发相关 3 个文件共 717 通过、7 跳过，2 例为 master 既有失败，与本次无关：`test_proxy_dispatch_wake[completed]` 的 Redis 频道前缀，以及 `test_account_alerts_adversarial` 因上游 91d9810bb 在 `deploy/db_update.yaml` 末尾追加迁移块、`blocks[-1]` 断言过期。未部署。
 
 ### P78 重复提问再答与未解析提及
 

@@ -592,8 +592,30 @@ async def test_repeated_questions_are_answered_again_only_for_new_submissions(mo
         assert expected in prompts
     assert '必须回复' not in prompts
     restored = (prompts.replace('\n' + proxy_dispatcher._REPEAT_RULE, '')
+                .replace(proxy_dispatcher._MENTION_RULE, '')
                 .replace('（如礼貌收尾、群成员之间的闲聊）', '（如重复问题、礼貌收尾）'))
-    assert restored == before, 'only the no-reply example and the new rule may differ'
+    assert restored == before, 'only the no-reply example and the new rules may differ'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reply_mode', [None, 'prepare'])
+async def test_mention_prefix_rule_applies_only_to_new_submissions(monkeypatch, reply_mode):
+    monkeypatch.setattr(proxy_dispatcher, '_persist_submit_text', Mock())
+    batch = {'tenant_id': 'tenant', 'id': 1, 'task_id': 2, 'session': 'group', 'batch_end_msg_id': 102,
+             'agent_id': 'assistant', 'web_session_id': 'web', 'device_id': 'device', 'reply_mode': reply_mode,
+             'instruction_snapshot': '', 'input_snapshot': {'messages': [{'msg_id': 102}]}}
+    text = await proxy_dispatcher._resolve_submit_text(batch)
+    old = {**batch, 'submit_text': text,
+           'input_snapshot': {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral',
+                              'repeat_policy': 'answer_again'}}
+    before = proxy_dispatcher.build_submit_body(old, text)['prompt_augmentations'][1]
+    prompts = proxy_dispatcher.build_submit_body(batch, text)['prompt_augmentations'][1]
+    # A snapshot frozen before the rule keeps the old template, so an orphan resubmit keeps its Runner digest.
+    assert proxy_dispatcher._MENTION_RULE not in before and 'mention_policy' not in old['input_snapshot']
+    assert batch['input_snapshot']['mention_policy'] == 'mentions_only'
+    assert 'mentions' in proxy_dispatcher._MENTION_RULE and '@昵称' in proxy_dispatcher._MENTION_RULE
+    assert prompts.count(proxy_dispatcher._MENTION_RULE) == 1
+    assert prompts.replace(proxy_dispatcher._MENTION_RULE, '') == before, 'only the mention rule may differ'
 
 
 @pytest.mark.asyncio
