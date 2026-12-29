@@ -590,8 +590,10 @@ function summarySections(summary: DailyReportEntry['summary']) {
     { key: 'noteworthy', title: t('wecom.daily.sections.noteworthy'), items: summary?.noteworthy || [] },
   ].filter(section => section.items.length)
 }
+// 会话记录页按 conversation/msg 去重；带递增序号，用户手动切到别的会话后再点同一证据也能重新定位
+let locateSeq = 0
 function jumpToMessage(conversationId: number, msgId: number) {
-  router.push({ name: 'tenant-wecom-conversations', query: { conversation: String(conversationId), msg: String(msgId) } })
+  router.push({ name: 'tenant-wecom-conversations', query: { conversation: String(conversationId), msg: String(msgId), at: String(++locateSeq) } })
 }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 

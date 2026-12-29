@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 }))
 const routeState = vi.hoisted(() => ({ route: null as { params: { tenant_id: string }; query: Record<string, string> } | null }))
 const authState = vi.hoisted(() => ({ admin: null as { user_id: string; role: string } | null }))
+const routerState = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('@/api/wecomConversation', () => api)
 vi.mock('@/composables/useTenantAuth', async () => {
   const { computed } = await import('vue')
@@ -20,7 +21,7 @@ vi.mock('@/composables/useTenantAuth', async () => {
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   routeState.route = reactive({ params: { tenant_id: 'tenant-a' }, query: {} })
-  return { useRoute: () => routeState.route, useRouter: () => ({ push: vi.fn() }) }
+  return { useRoute: () => routeState.route, useRouter: () => routerState }
 })
 
 function deferred<T>() {
@@ -168,6 +169,22 @@ describe('每日总结工作台', () => {
     expect(card.text()).not.toContain('咨询与问题分类')
     expect(card.find('button[title="在会话记录中定位消息 1970"]').exists()).toBe(true)
     expect(card.find('details').attributes('open')).toBeUndefined()
+  })
+
+  it('证据链接跳转带递增序号，同一证据再次点击也会让缓存的会话记录页重新定位', async () => {
+    api.dailyReports.mockResolvedValue({ reports: [{ ...report(1, '待确认颜色'), summary: { overview: ['待确认颜色'],
+      pending_human: [{ detail: '确认颜色和收件方式。', evidence: [1980] }], anomalies: [] } }],
+      has_more: false, next_cursor: null, last_generation: null })
+    wrapper = mountDaily()
+    await flushPromises()
+    await wrapper.get('button[title="在会话记录中定位消息 1980"]').trigger('click')
+    await wrapper.get('button[title="在会话记录中定位消息 1980"]').trigger('click')
+
+    const targets = routerState.push.mock.calls.map(call => call[0] as { name: string; query: Record<string, string> })
+    expect(targets).toHaveLength(2)
+    for (const target of targets) expect(target).toMatchObject({ name: 'tenant-wecom-conversations', query: { conversation: '1', msg: '1980' } })
+    expect(targets[0]!.query.at).toBeTruthy()
+    expect(targets[1]!.query.at).not.toBe(targets[0]!.query.at)
   })
 
   it('旧版已保存报告在只读日期仍能看到原有分类和已处理内容', async () => {
