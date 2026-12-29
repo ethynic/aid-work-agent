@@ -81,8 +81,8 @@ async def test_date_page_latest_generation_uses_accepted_runner_without_tail_res
     """Queue cancellation must displace an older successful generation on the date page."""
     accepted = {'runner_id': 'runner-new', 'status': 'cancelled',
                 'targets': [{'conversation_id': 1, 'status': 'not_executed'}]}
-    with patch.object(api, '_current_user_and_tenant', new_callable=AsyncMock,
-                      return_value=('tenant-a', 'user-a')), \
+    with patch.object(api, '_current_user_scope', new_callable=AsyncMock,
+                      return_value=('tenant-a', 'user-a', {'user_id': 'user-a'})), \
          patch.object(service, 'daily_summaries_for_date',
                       return_value={'reports': [], 'has_more': False, 'next_cursor': None}), \
          patch.object(service, 'list_daily_executions',

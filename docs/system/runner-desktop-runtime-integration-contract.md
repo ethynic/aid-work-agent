@@ -559,7 +559,7 @@ Provider 的 Node executable、进程监管、凭证后端由平台 adapter注�
 | H3 reconfigureConnection | v1新增register_new（地址/名称/配对码）和continue_registration+confirmed:true（不带码），仅registrationStatus能力存在时使用。旧renderer调用new_device时新Main在消费码/改状态前明确CLIENT_UPDATE_REQUIRED，不能静默改为stage；新renderer旧preload仍交旧Main处理原new_device。其余DTO字段不变，结果new_device只在活动home安装后为true。 |
 | 注册修订1 | 固定home旁CurrentUser DPAPI事务/独占lease；requested无OTP，未知不自动重发；paired无claim，activation绑定同UUID/归档epoch。旧资源门用于安装/执行；active待注销失败仅重试complete，不再次pair或归档。 |
 
-C09～C11不变：旧任务固定旧设备，不迁移/重放旧结果；停止证明与业务结案不同。pending注册阻止本产品自动/普通start和pair，stop/退出仍可用；真正旧CLI停止需资源证明。注册和凭据写入成功且资源交接后才撤销旧身份；服务不可用、身份无效、保护/权限/并发失败须明确可操作阶段，未知HTTP不能显示成功。旧服务器不支持替换接口时明确升级服务端，不降级误撤。
+C09～C11不变：旧任务固定旧设备，不迁移/重放旧结果；属主显式发起的企微配置换绑（2026-12-29，[运营设计 §9.7](../design/wecom/wecom-conversation-operations-design.md#97-配置换绑到当前设备2026-12-29)）只改配置归属并清空监控游标，不改在途执行的设备钉，同样不迁移、不重放；停止证明与业务结案不同。pending注册阻止本产品自动/普通start和pair，stop/退出仍可用；真正旧CLI停止需资源证明。注册和凭据写入成功且资源交接后才撤销旧身份；服务不可用、身份无效、保护/权限/并发失败须明确可操作阶段，未知HTTP不能显示成功。旧服务器不支持替换接口时明确升级服务端，不降级误撤。
 
 ### 8.3 Runtime 本机执行详情（实施约定，2026-11-29）
 

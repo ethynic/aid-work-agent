@@ -17,6 +17,7 @@ const notificationsApi = vi.hoisted(() => ({
   taskRules: vi.fn(), createRule: vi.fn(), registerTenantTarget: vi.fn(), tenantTest: vi.fn(),
 }))
 const routeState = vi.hoisted(() => ({ route: null as { query: Record<string, string> } | null }))
+const authState = vi.hoisted(() => ({ admin: null as { user_id: string; role: string } | null }))
 vi.mock('@/api/wecomProxy', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   ...proxyApi,
@@ -27,9 +28,12 @@ vi.mock('@/api/wecomConversation', async importOriginal => ({
   ...conversationApi,
 }))
 vi.mock('@/api/subagent', () => subagentApi)
-vi.mock('@/composables/useTenantAuth', () => ({ useTenantAuth: () => ({
-  admin: { value: null }, isLoggedIn: { value: true }, logout: vi.fn(),
-}) }))
+vi.mock('@/composables/useTenantAuth', async () => {
+  const { computed } = await import('vue')
+  return { useTenantAuth: () => ({
+    admin: computed(() => authState.admin), isLoggedIn: { value: true }, logout: vi.fn(),
+  }) }
+})
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   routeState.route = reactive({ query: {} })
@@ -88,6 +92,7 @@ function dialogs() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.admin = null
   routeState.route!.query = {}
   proxyApi.listProxyTasks.mockResolvedValue({ tasks: [stoppedTask, runningTask] })
   proxyApi.getProxyTask.mockResolvedValue({ task: { ...stoppedTask, targets: [], batches: [] } })
@@ -490,6 +495,8 @@ describe('企微代理任务页', () => {
     await mountPage()
     expect(proxyApi.getProxyTask).toHaveBeenCalledWith(7, { batchLimit: 50 })
     expect(wrapper!.find('[data-testid="detail-title"]').text()).toBe('售前群代理')
+    // 普通用户视图不显示属主行
+    expect(wrapper!.find('[data-testid="detail-owner"]').exists()).toBe(false)
     expect(wrapper!.text()).toContain('办公室 Runtime')
     expect(wrapper!.text()).toContain('工作企微')
     expect(wrapper!.text()).not.toContain('工作台 / 代理任务')
@@ -881,5 +888,50 @@ describe('企微代理任务页', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="detail-title"]').text()).toBe('返回后更新的任务')
     expect(proxyApi.getProxyTask).toHaveBeenCalledTimes(3)
+  })
+
+  it('管理员视图：列表增加属主列，非本人行只保留详情按钮', async () => {
+    authState.admin = { user_id: 'u1', role: 'tenant_admin' }
+    const foreign = { ...runningTask, id: 10, user_id: 'u2', owner_name: '同事乙', title: '同事的任务' }
+    proxyApi.listProxyTasks.mockResolvedValue({ tasks: [stoppedTask, foreign] })
+    await mountPage()
+    expect(wrapper!.findAll('thead th').map(cell => cell.text())).toEqual([
+      '状态', '标题', '智能体', '属主', '最近检查', '回答积分', '操作',
+    ])
+    const [ownRow, foreignRow] = wrapper!.findAll('tbody tr')
+    // 本人行属主显示「我」且保留操作；他人行只保留详情
+    expect(ownRow!.text()).toContain('我')
+    expect(ownRow!.findAll('button').map(button => button.text())).toContain('启动')
+    expect(foreignRow!.text()).toContain('同事乙')
+    expect(foreignRow!.findAll('button').map(button => button.text())).toEqual(['详情'])
+  })
+
+  it('管理员打开他人任务详情：工具栏、目标恢复与推送配置无操作入口，推送状态仍展示', async () => {
+    authState.admin = { user_id: 'u1', role: 'tenant_admin' }
+    routeState.route!.query = { task: '10' }
+    proxyApi.getProxyTask
+      .mockResolvedValueOnce({ task: { ...runningTask, id: 10, user_id: 'u2', owner_name: '同事乙',
+        targets: [haltedTarget(10, creditRetry, ['probe'])], batches: [] } })
+      .mockResolvedValue({ task: { ...runningTask, targets: [haltedTarget(8, creditRetry, ['probe'])], batches: [] } })
+    proxyApi.getProxyAccountAlert.mockResolvedValue({ account_alert: {
+      device_id: 'device-a', wecom_account_id: 'account-a', notification_rule_id: 'rule-1',
+      rule: { rule_id: 'rule-1', name: '掉线群通知', targets: [] },
+      alerted_at: null, alerted_reason: null,
+    } })
+    const page = await mountPage()
+    expect(page.text()).toContain('掉线群通知')
+    // 详情任务信息标注属主（管理员视图）
+    expect(page.get('[data-testid="detail-owner"]').text()).toBe('同事乙')
+    expect(page.find('[data-testid="configure-account-alert"]').exists()).toBe(false)
+    expect(page.find('button[aria-label="停止"]').exists()).toBe(false)
+    expect(page.find('button[aria-label="编辑"]').exists()).toBe(false)
+    expect(page.find('[data-testid="probe-target-13"]').exists()).toBe(false)
+
+    // 本人任务写操作入口不受影响，属主显示「我」
+    routeState.route!.query = { task: '8' }
+    await flushPromises()
+    expect(page.find('button[aria-label="停止"]').exists()).toBe(true)
+    expect(page.find('[data-testid="probe-target-13"]').exists()).toBe(true)
+    expect(page.get('[data-testid="detail-owner"]').text()).toBe('我')
   })
 })

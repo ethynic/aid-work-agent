@@ -53,13 +53,14 @@
             </div>
             <div v-else class="flex flex-wrap gap-2">
               <label v-if="isToday && conversationsLoaded" class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-xs text-default cursor-pointer">
-                <input type="checkbox" :checked="allSelected" @change="toggleAll" />{{ $t('wecom.daily.allSessions', { count: conversations.length }) }}
+                <input type="checkbox" :checked="allSelected" @change="toggleAll" />{{ $t('wecom.daily.allSessions', { count: selectableConversations.length }) }}
               </label>
               <label v-for="conversation in conversations" :key="conversation.id"
                 class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-xs text-default"
                 :class="isToday ? 'cursor-pointer' : ''">
-                <input v-if="isToday" type="checkbox" :checked="selectedIds.has(conversation.id)" @change="toggleConversation(conversation.id)" />
+                <input v-if="isToday && selectable(conversation)" type="checkbox" :checked="selectedIds.has(conversation.id)" @change="toggleConversation(conversation.id)" />
                 {{ conversationName(conversation.id, conversation.name) }}
+                <span v-if="adminSeesAll && !selectable(conversation)" class="text-muted" data-testid="conversation-owner">{{ ownerText(conversation, admin, t) }}</span>
               </label>
             </div>
           </section>
@@ -74,7 +75,10 @@
               <article v-for="entry in reports" :key="entry.conversation_id" class="rounded-xl border border-default overflow-hidden bg-surface">
                 <header class="px-5 py-4 bg-gray-50 border-b border-default flex items-start justify-between gap-3">
                   <div class="min-w-0">
-                    <h4 class="text-xl font-semibold text-default m-0 break-words">{{ conversationName(entry.conversation_id, entry.name) }}</h4>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <h4 class="text-xl font-semibold text-default m-0 break-words">{{ conversationName(entry.conversation_id, entry.name) }}</h4>
+                      <span v-if="adminSeesAll && !selectable(entry)" class="text-xs text-muted" data-testid="report-owner">{{ ownerText(entry, admin, t) }}</span>
+                    </div>
                     <p class="text-xs text-muted m-0 mt-1">{{ coverageText(entry) }}</p>
                   </div>
                   <BaseBadge class="shrink-0 whitespace-nowrap" :intent="badgeIntent(targetFor(entry.conversation_id)?.status, !!entry.summary)">{{ targetLabel(targetFor(entry.conversation_id)?.status, !!entry.summary) }}</BaseBadge>
@@ -198,8 +202,8 @@
                 <label class="flex gap-2 mb-2"><input v-model="planScope" type="radio" value="all" />{{ $t('wecom.daily.schedule.scopeAll') }}</label>
                 <label class="flex gap-2 mb-2"><input v-model="planScope" type="radio" value="selected" />{{ $t('wecom.daily.schedule.scopeSelected') }}</label>
                 <div v-if="planScope === 'selected'" class="max-h-52 overflow-y-auto border border-default rounded-lg p-2 space-y-2">
-                  <label v-for="item in conversations" :key="item.id" class="flex gap-2 text-xs"><input type="checkbox" :checked="planSelected.has(item.id)" @change="togglePlanConversation(item.id)" />{{ conversationName(item.id, item.name) }}</label>
-                  <p v-if="!conversations.length" class="text-xs text-muted m-0">{{ $t('wecom.daily.schedule.addFirst') }}</p>
+                  <label v-for="item in selectableConversations" :key="item.id" class="flex gap-2 text-xs"><input type="checkbox" :checked="planSelected.has(item.id)" @change="togglePlanConversation(item.id)" />{{ conversationName(item.id, item.name) }}</label>
+                  <p v-if="!selectableConversations.length" class="text-xs text-muted m-0">{{ $t('wecom.daily.schedule.addFirst') }}</p>
                 </div>
               </div>
               <p class="text-xs text-muted">{{ $t('wecom.daily.schedule.nextDue', { text: plan?.status === 'paused' ? $t('wecom.daily.schedule.nextDueRecalc') : plan?.next_due_at ? formatDue(plan.next_due_at) : $t('wecom.daily.schedule.nextDueAfterSave') }) }}</p>
@@ -225,6 +229,7 @@ import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import { canSeeAllTenant, isOwnRow, ownerText } from '@/components/wecomConversation/ownerLabel'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
   addConversations, dailyReports, generateDailyReport, getDailyExecution, getDailyPlan,
@@ -244,6 +249,13 @@ function goCenter() { router.push({ name: 'tenant-wecom-conversations' }) }
 
 const { t, locale } = useI18n()
 
+// 管理员全租户只读视图：会话标签/报告标注属主；勾选与定时配置仍限本人会话
+const adminSeesAll = computed(() => canSeeAllTenant(admin.value))
+function selectable(item: { user_id?: string | null }): boolean {
+  return !adminSeesAll.value || isOwnRow(item, admin.value)
+}
+const selectableConversations = computed(() => conversations.value.filter(item => selectable(item)))
+
 function shanghaiDate(offset = 0): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
     .format(new Date(Date.now() + offset * 86400000))
@@ -259,7 +271,7 @@ const dateMode = computed(() => businessDate.value === today.value ? 'today' : b
 const isToday = computed(() => dateMode.value === 'today')
 const dateTitle = computed(() => t('wecom.daily.dateTitle', { date: businessDate.value, day: isToday.value ? t('wecom.daily.todayTitle') : dateMode.value === 'yesterday' ? t('wecom.daily.yesterdayTitle') : t('wecom.daily.pickedTitle') }))
 
-const conversations = ref<{ id: number; name: string | null; daily_plan_task_id: string | null }[]>([])
+const conversations = ref<{ id: number; name: string | null; user_id?: string; owner_name?: string | null; daily_plan_task_id: string | null }[]>([])
 const conversationsLoaded = ref(false)
 const directoryNames = ref(new Map<number, string>())
 let directoryNamesSeq = 0
@@ -324,7 +336,9 @@ const latestExecution = ref<DailyExecution | null>(null)
 const activeExecution = ref<DailyExecution | null>(null)
 const activeRunnerId = ref<string | null>(null)
 const displayExecution = computed(() => activeExecution.value || latestExecution.value)
-const allSelected = computed(() => conversations.value.length > 0 && selectedIds.value.size === conversations.value.length)
+// 全选只覆盖本人会话（管理员视图下他人会话不可选）
+const allSelected = computed(() => selectableConversations.value.length > 0
+  && selectableConversations.value.every(item => selectedIds.value.has(item.id)))
 const canGenerate = computed(() => isToday.value && conversationsLoaded.value && !loadingReports.value
   && !pageError.value && selectedIds.value.size > 0 && !generating.value)
 let reportSeq = 0
@@ -360,7 +374,7 @@ function toggleConversation(id: number) {
   if (next.has(id)) next.delete(id); else next.add(id)
   selectedIds.value = next
 }
-function toggleAll() { selectedIds.value = allSelected.value ? new Set() : new Set(conversations.value.map(item => item.id)) }
+function toggleAll() { selectedIds.value = allSelected.value ? new Set() : new Set(selectableConversations.value.map(item => item.id)) }
 
 async function reloadReports(refreshNames = false) {
   if (refreshNames && directoryNamesActive) {
@@ -387,9 +401,9 @@ async function reloadReports(refreshNames = false) {
     const oldIds = new Set(conversations.value.map(item => item.id))
     const previouslyLoaded = conversationsLoaded.value
     conversations.value = rows.map(item => ({ id: item.conversation_id, name: item.name,
-      daily_plan_task_id: item.daily_plan_task_id }))
-    selectedIds.value = new Set(rows.filter(item => !previouslyLoaded || !oldIds.has(item.conversation_id)
-      || selectedIds.value.has(item.conversation_id)).map(item => item.conversation_id))
+      user_id: item.user_id, owner_name: item.owner_name, daily_plan_task_id: item.daily_plan_task_id }))
+    selectedIds.value = new Set(rows.filter(item => (!previouslyLoaded || !oldIds.has(item.conversation_id)
+      || selectedIds.value.has(item.conversation_id)) && selectable(item)).map(item => item.conversation_id))
     conversationsLoaded.value = true
     reports.value = rows
     latestExecution.value = generation
@@ -576,8 +590,10 @@ function summarySections(summary: DailyReportEntry['summary']) {
     { key: 'noteworthy', title: t('wecom.daily.sections.noteworthy'), items: summary?.noteworthy || [] },
   ].filter(section => section.items.length)
 }
+// 会话记录页按 conversation/msg 去重；带递增序号，用户手动切到别的会话后再点同一证据也能重新定位
+let locateSeq = 0
 function jumpToMessage(conversationId: number, msgId: number) {
-  router.push({ name: 'tenant-wecom-conversations', query: { conversation: String(conversationId), msg: String(msgId) } })
+  router.push({ name: 'tenant-wecom-conversations', query: { conversation: String(conversationId), msg: String(msgId), at: String(++locateSeq) } })
 }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
@@ -692,7 +708,8 @@ function openSchedule(event: MouseEvent) {
   const parts = current?.cron_expression?.split(' ') || []
   planTime.value = parts.length >= 2 ? `${String(parts[1]).padStart(2, '0')}:${String(parts[0]).padStart(2, '0')}` : '02:00'
   planInterval.value = String(current?.interval_seconds ? current.interval_seconds / 3600 : 1)
-  planSelected.value = new Set(conversations.value.filter(item => item.daily_plan_task_id === current?.task_id).map(item => item.id))
+  planSelected.value = new Set(conversations.value
+    .filter(item => item.daily_plan_task_id === current?.task_id && selectable(item)).map(item => item.id))
 }
 function togglePlanConversation(id: number) { const next = new Set(planSelected.value); if (next.has(id)) next.delete(id); else next.add(id); planSelected.value = next }
 async function savePlan() {

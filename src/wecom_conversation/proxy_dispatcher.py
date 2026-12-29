@@ -989,7 +989,8 @@ def render_batch_text(batch, recent_messages=None):
 
 # Freeze reply rules with the first submit so retries keep the same Runner digest.
 _NEW_REPLY_POLICY = {'reply_policy': 'ai_decides', 'audience_policy': 'platform_neutral',
-                     'repeat_policy': 'answer_again', 'mention_policy': 'mentions_only'}
+                     'repeat_policy': 'answer_again', 'mention_policy': 'mentions_only',
+                     'unanswered_policy': 'inbound_only'}
 
 # P78：原第 5 条把"重复问题"列为免回复示例，模型据此拒答客户再次提出的问题；
 # 微信侧 @ 显示微信原名，与群昵称不一致时按可能在 @ 当前账号处理。
@@ -1002,6 +1003,13 @@ _REPEAT_RULE = ('客户再次问到之前答复过的问题（含换个说法再
 # P79：往来里的本人出站渲染为“@昵称 正文”，模型照此把 @昵称 写进 text，插件再按
 # mentions 补一枚 @，同一人被 @ 两次（2026-12-28 生产任务 #5 批次 #174/#175）。
 _MENTION_RULE = '已填 mentions 时 text 不要以 @昵称 开头，需要提及的人只通过 mentions 传。'
+
+# P81：旧路径的纪律只说“未回复的消息列入 unanswered”，没限定本批入站；输入带会话上下文，
+# 模型把看得到的历史消息逐条列成“答复已发出（对应…）”，同一 Runner 会话又照抄上一批清单，
+# 监控记录的“未回复消息”越滚越长（2026-12-23/24 agent2 任务 #18 批次 #373～#413）。
+_UNANSWERED_RULE = ('replies 引用的消息 ID 和 unanswered 的 msg_id 只用本批待处理入站（本批新消息）的消息 ID；'
+                    '【会话上下文】和“本批之前的近期往来”里的历史消息，之前批次已答复或已判定无需回复，'
+                    '不再列入 unanswered，也不要在回复正文里复述之前哪些消息未回复。')
 
 
 def reply_discipline_augmentation(batch):
@@ -1027,6 +1035,8 @@ def reply_discipline_augmentation(batch):
                 '全批无需回复时 replies 为空数组、needs_reply=false。\n' + _REPEAT_RULE
                 if snapshot.get('repeat_policy') == 'answer_again' else
                 '（如重复问题、礼貌收尾），省略 cli_error。全批无需回复时 replies 为空数组、needs_reply=false。')
+    if snapshot.get('unanswered_policy') == 'inbound_only':
+        no_reply += '\n' + _UNANSWERED_RULE
     return (
         '本次为企业微信代理任务批次执行，无法向网页用户提问；缺少信息时按任务指令'
         '自主判断，不得请求用户补充。\n'
@@ -1065,6 +1075,8 @@ def build_submit_body(batch, submit_text=None):
         discipline += '\n' + _REPEAT_RULE
     if batch.get('reply_mode') == 'prepare' and snapshot.get('mention_policy') == 'mentions_only':
         discipline += _MENTION_RULE
+    if batch.get('reply_mode') == 'prepare' and snapshot.get('unanswered_policy') == 'inbound_only':
+        discipline += '\n' + _UNANSWERED_RULE
     if snapshot.get('audience_policy') == 'platform_neutral':
         discipline += (
             '\n本批逐条判断服务对象，以下规则优先于默认平台偏好。sender_platform 中 wechat 表示微信，wecom 表示企业微信。\n'

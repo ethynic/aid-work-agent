@@ -98,6 +98,8 @@ export interface WecomProxyTask {
   status: ProxyTaskStatus
   stop_requested: boolean
   revision: number
+  /** 属主显示名（管理员全租户只读视图标注；普通用户即本人） */
+  owner_name?: string | null
   created_at: string
   updated_at: string
   deleted_at: string | null

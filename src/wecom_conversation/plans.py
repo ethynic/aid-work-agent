@@ -257,6 +257,28 @@ def freeze_scheduled_plan_in_tx(cursor, task):
     return descriptor, 'scope_empty' if not ids else None
 
 
+def rebind_device_in_tx(cursor, tenant_id, user_id, old_device, account, new_device):
+    """换绑设备：日报计划首行配置的 device 改为新设备（账号相同才改），首行之后的正文原样保留。"""
+    cursor.execute(
+        f'''SELECT task_id, task_prompt FROM scheduled_tasks WHERE tenant_id=%s AND user_id=%s
+             AND {first_line_sql()} LIKE %s FOR UPDATE''',
+        (tenant_id, user_id, DAILY_MARKER + '%'))
+    changed = False
+    for row in cursor.fetchall():
+        text = row['task_prompt']
+        config = parse_plan_prompt(text) or {}
+        if config.get('account') != account or str(config.get('device')) != str(old_device):
+            continue
+        config = {key: value for key, value in config.items() if key not in ('kind', 'requirements')}
+        config['device'] = str(new_device)
+        first_line = text.partition('\n')[0]
+        prompt = DAILY_MARKER + json.dumps(config, ensure_ascii=False, separators=(',', ':')) + text[len(first_line):]
+        cursor.execute('UPDATE scheduled_tasks SET task_prompt=%s, updated_at=now() WHERE tenant_id=%s AND task_id=%s',
+                       (prompt, tenant_id, row['task_id']))
+        changed = True
+    return changed
+
+
 def plan_prompt(kind, config, requirements=''):
     """手动日报既有文本构造；专属定时配置由 save_daily_plan 写入。"""
     if kind != 'daily':

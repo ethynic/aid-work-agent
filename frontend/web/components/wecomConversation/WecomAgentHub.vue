@@ -15,21 +15,24 @@
         @click="switchTab(tab.key)"
       >{{ tab.label }}</button>
     </div>
+    <!-- 配置换绑提示条（设计 §9.7）：换绑完成后重新挂载四个页签以刷新数据 -->
+    <WecomDeviceRebind @done="reloadPages" />
     <!-- 工作区页面内嵌（embedded：根容器 h-full，页面各自 AppHeader 保留） -->
     <div class="flex-1 min-h-0 overflow-hidden">
       <KeepAlive>
-        <component :is="currentComponent" embedded />
+        <component :is="currentComponent" :key="pageKey" embedded />
       </KeepAlive>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import WecomConversationCenter from './WecomConversationCenter.vue'
 import WecomConversationDaily from './WecomConversationDaily.vue'
+import WecomDeviceRebind from './WecomDeviceRebind.vue'
 import WecomProxyTasks from './WecomProxyTasks.vue'
 import WecomScheduledSends from './WecomScheduledSends.vue'
 
@@ -60,6 +63,12 @@ const activeTab = computed<AgentTab>(() => {
 })
 
 const currentComponent = computed(() => components[activeTab.value])
+
+// pageKey 变化强制四个页签重新挂载（KeepAlive 下 key 变化即重建实例）
+const pageKey = ref(0)
+function reloadPages() {
+  pageKey.value += 1
+}
 
 function switchTab(tab: AgentTab) {
   const tenantId = route.params.tenant_id

@@ -12,8 +12,8 @@ invocation 由 API 层沿目录先例发起（结果作为参数传入，失败�
 - 目标 active|halted|removed：halted 保存当前无法继续的读取等异常；
   移除目标使未决批次转 ended_by_removal。
 - 批次 pending|running|waiting|reconcile_hold|succeeded|failed|
-  ended_by_removal|ended_by_delete：批次表即持久队列；waiting 可自动恢复
-  重排，reconcile_hold 由下一轮监控读结案。
+  ended_by_removal|ended_by_delete|ended_by_rebind：批次表即持久队列；
+  waiting 可自动恢复重排，reconcile_hold 由下一轮监控读结案。
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from psycopg2.extras import Json
 from src.db.database import get_db_connection
 
 from .adapters import decode_locator
-from .service import ConversationServiceError
+from .service import ConversationServiceError, owner_clause
 
 PROXY_SCHEMA_VERSION = 1
 OPENING_MESSAGE_UNSET = object()
@@ -104,29 +104,35 @@ BATCH_SUCCEEDED = 'succeeded'
 BATCH_FAILED = 'failed'
 BATCH_ENDED_BY_REMOVAL = 'ended_by_removal'
 BATCH_ENDED_BY_DELETE = 'ended_by_delete'
+BATCH_ENDED_BY_REBIND = 'ended_by_rebind'
 
 BATCH_UNDECIDED = (BATCH_PENDING, BATCH_WAITING, BATCH_RECONCILE_HOLD)
-BATCH_TERMINAL = (BATCH_SUCCEEDED, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE)
+BATCH_TERMINAL = (BATCH_SUCCEEDED, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE,
+                  BATCH_ENDED_BY_REBIND)
 
-# 未决批次结束映射（移除目标/软删除；含 waiting、reconcile_hold 中的未发送批次，
-# 不得再恢复发送）
-BATCH_END_STATUSES = (BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE)
+# 未决批次结束映射（移除目标/软删除/换绑设备；含 waiting、reconcile_hold 中的
+# 未发送批次，不得再恢复发送）
+BATCH_END_STATUSES = (BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND)
 
 # 批次状态迁移白名单：reconcile_hold 由独立只读观察结案；
 # 失败后重新读取，使用新批次保存后续执行。
 # running→pending 仅承载 P6 派发提交失败的回退（批次未真正开始执行，回队列重排）
+# 换绑设备（ended_by_rebind）同移除/删除一样结案未决批次：旧设备不再可达，
+# 对账与回执无法收敛，按已保存结果结案，不重放。
 BATCH_TRANSITIONS = {
-    BATCH_PENDING: {BATCH_RUNNING, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+    BATCH_PENDING: {BATCH_RUNNING, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE,
+                    BATCH_ENDED_BY_REBIND},
     BATCH_RUNNING: {BATCH_PENDING, BATCH_WAITING, BATCH_RECONCILE_HOLD, BATCH_SUCCEEDED,
                     BATCH_FAILED},
     BATCH_WAITING: {BATCH_PENDING, BATCH_RUNNING, BATCH_FAILED,
-                    BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+                    BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND},
     BATCH_RECONCILE_HOLD: {BATCH_SUCCEEDED, BATCH_FAILED,
-                           BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+                           BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND},
     BATCH_FAILED: set(),
     BATCH_SUCCEEDED: set(),
     BATCH_ENDED_BY_REMOVAL: set(),
     BATCH_ENDED_BY_DELETE: set(),
+    BATCH_ENDED_BY_REBIND: set(),
 }
 
 # 创建检查要求配置工具能力；启动只核对运行条件（既有工具能力，不要求配置工具，
@@ -535,6 +541,7 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         clause = '' if include_deleted else " AND status != 'deleted'"
+        owner, owner_values = owner_clause(user_id, alias='t.')
         cursor.execute(
             f'''SELECT t.*, (
                     SELECT count(*) FROM bs_wecom_proxy_task_sessions s
@@ -585,11 +592,11 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
                     ) v ORDER BY v.checked_at DESC NULLS LAST LIMIT 1
                 ) AS last_error
                 FROM bs_wecom_proxy_tasks t
-                WHERE t.tenant_id=%s AND t.user_id=%s{clause}
+                WHERE t.tenant_id=%s{owner}{clause}
                 ORDER BY t.updated_at DESC LIMIT %s OFFSET %s''',
             (list((*MONITOR_SEND_RECOVERY_REASONS, *IDEMPOTENCY_REJECT_REASONS)),
              list(MONITOR_SEND_RECOVERY_REASONS), list(REBASELINE_RECOVERY_REASONS),
-             tenant_id, user_id, min(int(limit), 200), int(offset)))
+             tenant_id, *owner_values, min(int(limit), 200), int(offset)))
         tasks = [_row(item) for item in cursor.fetchall()]
     for task in tasks:
         target = task.pop('monitor_target')
@@ -628,8 +635,9 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
     """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        owner, owner_values = owner_clause(user_id, alias='t.')
         cursor.execute(
-            '''SELECT t.*, d.name AS device_name,
+            f'''SELECT t.*, d.name AS device_name,
                       (SELECT m.sender_name
                        FROM bs_wecom_conversations c
                        JOIN bs_wecom_messages m ON m.conversation_id=c.id
@@ -643,11 +651,13 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                FROM bs_wecom_proxy_tasks t
                LEFT JOIN local_tool_devices d ON d.id=t.device_id
                  AND d.tenant_id=t.tenant_id AND d.user_id=t.user_id
-               WHERE t.id=%s AND t.tenant_id=%s AND t.user_id=%s''',
-            (task_id, tenant_id, user_id))
+               WHERE t.id=%s AND t.tenant_id=%s{owner}''',
+            (task_id, tenant_id, *owner_values))
         task = _row(cursor.fetchone())
         if task is None:
             return None
+        # 管理员全租户只读（user_id=None）时，批次与会话名按任务属主取行
+        target_owner = user_id if user_id is not None else task['user_id']
         targets = _task_targets(cursor, tenant_id, task_id)
         cursor.execute(
             '''SELECT id, task_id, session, batch_end_msg_id, agent_id, web_session_id,
@@ -655,7 +665,7 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                       created_at, updated_at, started_at, finished_at
                FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND user_id=%s AND task_id=%s
                ORDER BY id DESC LIMIT %s OFFSET %s''',
-            (tenant_id, user_id, task_id, min(int(batch_limit), 200), max(int(batch_offset), 0)))
+            (tenant_id, target_owner, task_id, min(int(batch_limit), 200), max(int(batch_offset), 0)))
         batches = [_row(item) for item in cursor.fetchall()]
         sessions = {item['session'] for item in targets + batches}
         names = {}
@@ -664,7 +674,7 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                 '''SELECT session_locator, name FROM bs_wecom_conversations
                    WHERE tenant_id=%s AND user_id=%s AND source_account_id=%s
                      AND session_locator=ANY(%s)''',
-                (tenant_id, user_id, task['wecom_account_id'], list(sessions)))
+                (tenant_id, target_owner, task['wecom_account_id'], list(sessions)))
             names = {row['session_locator']: row['name'] for row in cursor.fetchall()}
     for item in targets + batches:
         item['conversation_name'] = names.get(item['session'])
@@ -1079,6 +1089,18 @@ def end_undecided_batches_in_tx(cursor, tenant_id, task_id, sessions, end_status
             SET status=%s, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
             WHERE {' AND '.join(conditions)}''',
         (end_status, *params))
+    return cursor.rowcount
+
+
+def end_batches_for_rebind_in_tx(cursor, tenant_id, task_id):
+    """换绑设备：任务已停止，未决批次（含准备模式 reconcile_hold）转 ended_by_rebind。
+
+    旧设备不再可达，对账与回执都无法收敛；按已保存的结果结案，不重放。"""
+    cursor.execute(
+        '''UPDATE bs_wecom_proxy_batches
+            SET status=%s, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE tenant_id=%s AND task_id=%s AND status=ANY(%s)''',
+        (BATCH_ENDED_BY_REBIND, tenant_id, task_id, list(BATCH_UNDECIDED)))
     return cursor.rowcount
 
 

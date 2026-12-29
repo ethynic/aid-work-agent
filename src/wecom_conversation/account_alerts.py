@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from loguru import logger
 
-from .service import ConversationServiceError
+from .service import ConversationServiceError, owner_clause
 
 
 def alert_category(reason) -> str | None:
@@ -133,21 +133,34 @@ def clear_in_tx(cursor, tenant_id, device_id, wecom_account_id) -> None:
         (tenant_id, str(device_id), wecom_account_id))
 
 
+def rebind_in_tx(cursor, tenant_id, user_id, old_device, account, new_device) -> None:
+    """换绑设备：旧设备账号组配置了推送规则且新设备账号组尚无配置行时复制过去
+    （「本次掉线已推送」标记不带过去）；新设备已有配置行则不动，旧行保留。"""
+    cursor.execute('''INSERT INTO bs_wecom_account_alerts
+           (tenant_id, device_id, wecom_account_id, user_id, notification_rule_id)
+       SELECT tenant_id, %s::uuid, wecom_account_id, user_id, notification_rule_id
+         FROM bs_wecom_account_alerts
+        WHERE tenant_id=%s AND device_id=%s AND wecom_account_id=%s AND notification_rule_id IS NOT NULL
+       ON CONFLICT (tenant_id, device_id, wecom_account_id) DO NOTHING''',
+        (str(new_device), tenant_id, str(old_device), account))
+
+
 def get_config(tenant_id, user_id, task_id):
     """任务固定账号的异常推送配置投影（P77 API 契约）。任务不存在或不属于
     该租户用户返回 None（API 层转 404）；rule 在规则已删除/停用/类型不符或
     没有生效目标时为 null，notification_rule_id 保留配置行原值。"""
     from src.db.database import get_db_connection
 
+    owner, owner_values = owner_clause(user_id, alias='t.')
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('''SELECT t.device_id, t.wecom_account_id,
+        cursor.execute(f'''SELECT t.device_id, t.wecom_account_id,
                    a.notification_rule_id, a.alerted_at, a.alerted_reason
             FROM bs_wecom_proxy_tasks t
             LEFT JOIN bs_wecom_account_alerts a ON a.tenant_id=t.tenant_id
               AND a.device_id=t.device_id AND a.wecom_account_id=t.wecom_account_id
-            WHERE t.id=%s AND t.tenant_id=%s AND t.user_id=%s''',
-            (task_id, tenant_id, user_id))
+            WHERE t.id=%s AND t.tenant_id=%s{owner}''',
+            (task_id, tenant_id, *owner_values))
         row = cursor.fetchone()
         if row is None:
             return None

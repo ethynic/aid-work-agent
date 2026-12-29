@@ -14,7 +14,7 @@ from src.scheduler.schedule import compute_next_due, parse_run_at
 from src.scheduler.special_plans import WECOM_SCHEDULED_SEND_MARKER, first_line_sql
 
 from . import proxy_tasks
-from .service import ConversationServiceError, add_verified_conversations_in_tx
+from .service import ConversationServiceError, add_verified_conversations_in_tx, owner_clause
 
 MARKER = WECOM_SCHEDULED_SEND_MARKER
 TIMEZONE = ZoneInfo('Asia/Shanghai')
@@ -85,8 +85,8 @@ def _read_definition(task):
 
 def _plan(task):
     definition = _read_definition(task)
-    result = {key: task[key] for key in ('task_id', 'name', 'schedule_type', 'status',
-                                        'next_due_at', 'created_at', 'updated_at')}
+    result = {key: task[key] for key in ('task_id', 'user_id', 'name', 'schedule_type', 'status',
+                                         'next_due_at', 'created_at', 'updated_at')}
     if task['schedule_type'] == 'once':
         result['time_config'] = {'run_at': task['run_at']}
     else:
@@ -98,10 +98,13 @@ def _plan(task):
 
 
 def _owned_plan(cursor, tenant_id, user_id, task_id, *, lock=False):
+    """读路径可传 user_id=None（管理员全租户只读）；写路径（_require_owned）
+    始终传真实 user_id，保持 FOR UPDATE 锁与属主语义不变。"""
+    owner, owner_values = owner_clause(user_id)
     cursor.execute(
-        f"""SELECT * FROM scheduled_tasks WHERE tenant_id=%s AND user_id=%s AND task_id=%s
+        f"""SELECT * FROM scheduled_tasks WHERE tenant_id=%s AND task_id=%s{owner}
                AND status<>'deleted' AND {first_line_sql()} LIKE %s""" + (' FOR UPDATE' if lock else ''),
-        (tenant_id, user_id, task_id, MARKER + '%'))
+        (tenant_id, task_id, *owner_values, MARKER + '%'))
     return cursor.fetchone()
 
 
@@ -110,6 +113,28 @@ def _require_owned(cursor, tenant_id, user_id, task_id):
     if task is None:
         raise _error('PLAN_NOT_FOUND', '企微定时发送配置不存在或无权访问', 404)
     return task
+
+
+def rebind_device_in_tx(cursor, tenant_id, user_id, old_device, account, new_device, *, task_ids=None):
+    """换绑设备：定时发送定义的 device_id 改为新设备（账号相同才改），状态不变；
+    旧设备上已排队的执行记录不动。返回已换绑计划。"""
+    cursor.execute(
+        f'''SELECT * FROM scheduled_tasks WHERE tenant_id=%s AND user_id=%s AND status<>'deleted'
+             AND {first_line_sql()} LIKE %s ORDER BY created_at FOR UPDATE''',
+        (tenant_id, user_id, MARKER + '%'))
+    moved = []
+    for row in cursor.fetchall():
+        task = dict(row)
+        definition = _read_definition(task)
+        if definition['account'] != account or definition['device_id'] != str(old_device):
+            continue
+        if task_ids is not None and task['task_id'] not in task_ids:
+            continue
+        definition['device_id'] = str(new_device)
+        cursor.execute('UPDATE scheduled_tasks SET task_prompt=%s, updated_at=now() WHERE tenant_id=%s AND task_id=%s',
+                       (_prompt(definition), tenant_id, task['task_id']))
+        moved.append({'task_id': task['task_id'], 'name': task['name']})
+    return moved
 
 
 def _validate_targets(cursor, tenant_id, user_id, definition):
@@ -166,13 +191,14 @@ def get_plan(tenant_id, user_id, task_id):
 
 
 def list_plans(tenant_id, user_id, *, limit=50, offset=0):
+    owner, owner_values = owner_clause(user_id)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f"""SELECT * FROM scheduled_tasks WHERE tenant_id=%s AND user_id=%s
+            f"""SELECT * FROM scheduled_tasks WHERE tenant_id=%s{owner}
                   AND status<>'deleted' AND {first_line_sql()} LIKE %s
                 ORDER BY id DESC LIMIT %s OFFSET %s""",
-            (tenant_id, user_id, MARKER + '%', min(limit, 100), offset))
+            (tenant_id, *owner_values, MARKER + '%', min(limit, 100), offset))
         return [_plan(task) for task in cursor.fetchall()]
 
 
@@ -251,15 +277,16 @@ def delete_plan(tenant_id, user_id, task_id):
 
 
 def list_executions(tenant_id, user_id, *, task_id=None, limit=50, offset=0):
+    owner, owner_values = owner_clause(user_id)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            """SELECT id,task_id,plan_name,due_at,deadline_at,session,session_name,status,
+            f"""SELECT id,task_id,user_id,plan_name,due_at,deadline_at,session,session_name,status,
                       started_at,finished_at,invocation_id,error_code
                  FROM bs_wecom_scheduled_sends
-                WHERE tenant_id=%s AND user_id=%s AND (%s::text IS NULL OR task_id=%s)
+                WHERE tenant_id=%s{owner} AND (%s::text IS NULL OR task_id=%s)
                 ORDER BY due_at DESC, plan_order, target_order LIMIT %s OFFSET %s""",
-            (tenant_id, user_id, task_id, task_id, min(limit, 100), offset))
+            (tenant_id, *owner_values, task_id, task_id, min(limit, 100), offset))
         return [dict(row) for row in cursor.fetchall()]
 
 

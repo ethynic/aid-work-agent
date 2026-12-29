@@ -49,7 +49,7 @@
                 <span class="text-sm font-medium text-default truncate">{{ item.name || $t('wecom.common.unnamedSession') }}</span>
               </span>
               <span class="block text-xs text-muted mt-0.5 truncate">
-                {{ item.kind === 'group' ? $t('wecom.common.group') : $t('wecom.common.single') }} · {{ syncLabel(item) }}
+                {{ item.kind === 'group' ? $t('wecom.common.group') : $t('wecom.common.single') }} · {{ syncLabel(item) }}<template v-if="adminSeesAll"> · {{ $t('wecom.common.owner') }} {{ ownerText(item, tenantAdmin, t) }}</template>
               </span>
             </span>
           </button>
@@ -178,7 +178,7 @@
 // 企业微信Agent 工作区内嵌模式（WecomAgentHub Tab）：根容器 h-full，页内跳转入口由统一 Tab 取代
 defineProps<{ embedded?: boolean }>()
 
-import { computed, inject, nextTick, onMounted, ref } from 'vue'
+import { computed, inject, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '@/components/AppHeader.vue'
@@ -186,6 +186,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseBadge from '@/components/ui/BaseBadge.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import { renderMarkdown } from '@/utils/markdown'
+import { canSeeAllTenant, ownerText } from '@/components/wecomConversation/ownerLabel'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
   listConversations, listMessages, messagePageKey,
@@ -202,6 +203,8 @@ const route = useRoute()
 const router = useRouter()
 const { admin: tenantAdmin, isLoggedIn: tenantIsLoggedIn, logout: tenantLogout } = useTenantAuth()
 const toggleSidebarFn = inject<() => void>('toggleSidebar')
+// 管理员全租户只读视图：会话项标注属主；全租户会话可超单页上限，列表分页取完
+const adminSeesAll = computed(() => canSeeAllTenant(tenantAdmin.value))
 
 const effectiveIsLoggedIn = computed(() => tenantIsLoggedIn.value)
 const effectiveUser = computed(() => tenantAdmin.value ? {
@@ -291,22 +294,61 @@ function sizeText(message: WecomMessage) {
   return size > 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(size / 1024))}KB`
 }
 
+/** 会话列表分页拉取直到取完（单页上限 200，最多 10 页），避免全租户会话被截断。 */
+const LIST_PAGE_SIZE = 200
+const LIST_MAX_PAGES = 10
+
 async function loadConversations() {
   loadingConversations.value = true
   try {
-    const value = await listConversations()
-    conversations.value = value.conversations
+    const rows: WecomConversation[] = []
+    for (let page = 0; page < LIST_MAX_PAGES; page++) {
+      const value = await listConversations({ limit: LIST_PAGE_SIZE, offset: rows.length })
+      const batch = value.conversations || []
+      rows.push(...batch)
+      if (batch.length < LIST_PAGE_SIZE) break
+    }
+    conversations.value = rows
     const wanted = Number(route.query.conversation)
     const initial = conversations.value.find(item => item.id === wanted) ?? conversations.value[0]
-    if (initial) await selectConversation(initial)
+    if (initial) await selectConversation(initial, Number(route.query.msg) || null)
+    appliedLocate = routeLocateKey()
   } finally {
     loadingConversations.value = false
   }
 }
 
-async function selectConversation(item: WecomConversation) {
+// 工作区用 KeepAlive 缓存本页（会话记录是默认页签）：日报证据链接带着 conversation/msg
+// 切回来时组件只是重新激活，不会重新挂载，须在这里按路由参数重新定位。
+// at 是证据链接每次点击带的新序号：手动切到别的会话后再点同一证据，也能重新定位；
+// 经页签切回（路由不带定位参数）则保留用户手动选择的会话。
+let appliedLocate = ''
+let active = false
+
+function routeLocateKey(): string {
+  return `${route.query.conversation ?? ''}:${route.query.msg ?? ''}:${route.query.at ?? ''}`
+}
+
+/** 应用路由里的会话与消息定位；与上次相同则不重复加载。 */
+async function applyRouteLocate() {
+  const key = routeLocateKey()
+  if (key === appliedLocate) return
+  const wanted = Number(route.query.conversation)
+  const target = conversations.value.find(item => item.id === wanted)
+  if (!target) return
+  appliedLocate = key
+  const msgId = Number(route.query.msg) || null
+  if (selectedId.value === target.id) {
+    highlightMsgId.value = msgId
+    if (msgId) await locateHighlight(target.id, requestSeq)
+    return
+  }
+  await selectConversation(target, msgId)
+}
+
+async function selectConversation(item: WecomConversation, msgId: number | null = null) {
   selectedId.value = item.id
-  highlightMsgId.value = Number(route.query.msg) || null
+  highlightMsgId.value = msgId
   await reloadMessages()
 }
 
@@ -411,4 +453,7 @@ async function refreshAll() {
 }
 
 onMounted(loadConversations)
+onActivated(() => { active = true; void applyRouteLocate() })
+onDeactivated(() => { active = false })
+watch(() => [route.query.conversation, route.query.msg, route.query.at], () => { if (active) void applyRouteLocate() })
 </script>

@@ -82,7 +82,8 @@ def _from_service_error(exc: SessionTaskError) -> JSONResponse:
     return _err(exc.status_code, str(exc), exc.code)
 
 
-async def _current_user_and_tenant(request: Request):
+async def _current_user_scope(request: Request):
+    """当前认证用户与租户：返回 (tenant_id, user_id, user 完整字典)。"""
     user = await asyncio.to_thread(_get_current_user_sync, request)
     tenant_id = getattr(request.state, "tenant_id", None)
     if not tenant_id:
@@ -90,7 +91,31 @@ async def _current_user_and_tenant(request: Request):
     user_id = user.get("user_id") or user.get("id")
     if not user_id:
         raise SessionTaskError("无法识别当前用户", "UNAUTHORIZED", 401)
-    return tenant_id, str(user_id)
+    return tenant_id, str(user_id), user
+
+
+async def _current_user_and_tenant(request: Request):
+    tenant_id, user_id, _ = await _current_user_scope(request)
+    return tenant_id, user_id
+
+
+def _read_owner(user) -> Optional[str]:
+    """GET 只读接口的属主范围：租户管理员（含代管的平台管理员）返回 None
+    表示全租户只读；普通用户返回本人 user_id。"""
+    from src.saas.permissions.checker import is_tenant_admin
+
+    return None if is_tenant_admin(user) else str(user.get("user_id") or user.get("id"))
+
+
+async def _read_scope(request: Request):
+    """只读 GET 接口的读范围：返回 (tenant_id, owner_user_id_or_None)。
+
+    仅 GET 接口使用（DB 层以 user_id=None 表示不加属主条件，租户条件必带）；
+    写接口沿用 `_current_user_and_tenant` / `proxy_api._current_user_context`，
+    属主范围不变。
+    """
+    tenant_id, _user_id, user = await _current_user_scope(request)
+    return tenant_id, _read_owner(user)
 
 
 def _get_current_user_sync(request: Request) -> Dict[str, Any]:

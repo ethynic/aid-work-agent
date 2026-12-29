@@ -47,6 +47,9 @@
               <template #agent_name="{ row }">
                 <span class="block truncate">{{ agentName(row.agent_id) }}</span>
               </template>
+              <template #owner_name="{ row }">
+                <span class="block truncate" :title="ownerText(row as WecomProxyTask, admin, t)">{{ ownerText(row as WecomProxyTask, admin, t) }}</span>
+              </template>
               <template #last_checked_at="{ row }">
                 <span v-if="row.last_checked_at" class="whitespace-nowrap">{{ formatTime(row.last_checked_at) }}</span>
                 <span v-else class="text-xs text-muted">—</span>
@@ -55,14 +58,14 @@
               <template #actions="{ row }">
                 <div class="flex items-center justify-center gap-1 whitespace-nowrap">
                   <BaseButton size="sm" intent="ghost" :data-testid="`detail-${row.id}`" @click="openDetail(row.id)">{{ $t('wecom.proxy.detail') }}</BaseButton>
-                  <BaseButton v-if="row.status === 'stopped'" size="sm" intent="ghost"
+                  <BaseButton v-if="canOperate(row as WecomProxyTask) && row.status === 'stopped'" size="sm" intent="ghost"
                     :disabled="actionPending(row.id)" @click="startTask(row as WecomProxyTask)">
                     {{ actionPending(row.id) && startingId === row.id ? $t('wecom.proxy.starting') : $t('wecom.proxy.start') }}</BaseButton>
-                  <BaseButton v-if="row.status === 'running'" size="sm" intent="ghost" :disabled="actionPending(row.id)" @click="askStop(row as WecomProxyTask)">{{ $t('wecom.proxy.stop') }}</BaseButton>
-                  <BaseButton v-if="row.status !== 'deleted'" size="sm" intent="ghost" :disabled="row.status === 'running' || actionPending(row.id)"
+                  <BaseButton v-if="canOperate(row as WecomProxyTask) && row.status === 'running'" size="sm" intent="ghost" :disabled="actionPending(row.id)" @click="askStop(row as WecomProxyTask)">{{ $t('wecom.proxy.stop') }}</BaseButton>
+                  <BaseButton v-if="canOperate(row as WecomProxyTask) && row.status !== 'deleted'" size="sm" intent="ghost" :disabled="row.status === 'running' || actionPending(row.id)"
                     :title="row.status === 'running' ? $t('wecom.proxy.runningNoEdit') : ''"
                     @click="openEdit(row as WecomProxyTask)">{{ $t('common.button.edit') }}</BaseButton>
-                  <BaseButton v-if="row.status === 'stopped'" size="sm" intent="danger-ghost"
+                  <BaseButton v-if="canOperate(row as WecomProxyTask) && row.status === 'stopped'" size="sm" intent="danger-ghost"
                     :disabled="actionPending(row.id)" @click="askDelete(row as WecomProxyTask)">{{ $t('common.button.delete') }}</BaseButton>
                 </div>
               </template>
@@ -99,23 +102,23 @@
                 <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5m-4.2-3a8 8 0 0 1 13.1-3L20 8M4 16l2.1 2A8 8 0 0 0 19.2 15" /></svg>
               </BaseButton>
               <template v-if="detailTask">
-                <span v-if="detailTask.status === 'stopped'" class="inline-flex"
+                <span v-if="canOperate(detailTask) && detailTask.status === 'stopped'" class="inline-flex"
                   :title="!hasStartableTarget ? $t('wecom.proxy.noStartableTargets') : $t('wecom.proxy.start')">
                   <BaseButton intent="ghost" :aria-label="$t('wecom.proxy.start')" :disabled="actionPending(detailTask.id) || !hasStartableTarget" @click="startTask(detailTask)">
                     <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m8 5 12 7-12 7Z" /></svg>
                   </BaseButton>
                 </span>
-                <BaseButton v-if="detailTask.status === 'running'" intent="ghost" :aria-label="$t('wecom.proxy.stop')" :title="$t('wecom.proxy.stop')"
+                <BaseButton v-if="canOperate(detailTask) && detailTask.status === 'running'" intent="ghost" :aria-label="$t('wecom.proxy.stop')" :title="$t('wecom.proxy.stop')"
                   :disabled="actionPending(detailTask.id)" @click="askStop(detailTask)">
                   <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
                 </BaseButton>
-                <span v-if="detailTask.status !== 'deleted'" class="inline-flex"
+                <span v-if="canOperate(detailTask) && detailTask.status !== 'deleted'" class="inline-flex"
                   :title="detailTask.status === 'running' ? $t('wecom.proxy.runningNoEdit') : $t('common.button.edit')">
                   <BaseButton intent="ghost" :aria-label="$t('common.button.edit')" :disabled="detailTask.status === 'running' || actionPending(detailTask.id)" @click="openEdit(detailTask)">
                     <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z" /></svg>
                   </BaseButton>
                 </span>
-                <BaseButton v-if="detailTask.status === 'stopped'" intent="danger-ghost" :aria-label="$t('common.button.delete')" :title="$t('common.button.delete')"
+                <BaseButton v-if="canOperate(detailTask) && detailTask.status === 'stopped'" intent="danger-ghost" :aria-label="$t('common.button.delete')" :title="$t('common.button.delete')"
                   :disabled="actionPending(detailTask.id)" @click="askDelete(detailTask)">
                   <svg class="h-4 w-4" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M6 7l1 13h10l1-13M9 7V4h6v3m-5 4v5m4-5v5" /></svg>
                 </BaseButton>
@@ -145,9 +148,10 @@
                     <span v-if="accountAlertLastText" class="block text-xs text-muted" data-testid="account-alert-last">{{ accountAlertLastText }}</span>
                     <span v-if="accountAlertError" class="block text-xs text-danger-700" data-testid="account-alert-error">{{ accountAlertError }}</span>
                   </dd>
-                  <BaseButton v-if="detailTask.status !== 'deleted'" size="sm" intent="secondary" class="shrink-0"
+                  <BaseButton v-if="canOperate(detailTask) && detailTask.status !== 'deleted'" size="sm" intent="secondary" class="shrink-0"
                     data-testid="configure-account-alert" @click="alertModalOpen = true">{{ $t('wecom.proxy.accountAlert.configure') }}</BaseButton>
                 </div>
+                <div v-if="adminSeesAll" class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.owner') }}</dt><dd class="m-0 text-default [overflow-wrap:anywhere]" data-testid="detail-owner">{{ ownerText(detailTask, admin, t) }}</dd></div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.createdAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.created_at) }}</dd></div>
                 <div class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.updatedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.updated_at) }}</dd></div>
                 <div v-if="detailTask.deleted_at" class="flex gap-2"><dt class="text-muted shrink-0 w-24 m-0">{{ $t('wecom.proxy.fields.deletedAt') }}</dt><dd class="m-0 text-default">{{ formatTime(detailTask.deleted_at) }}</dd></div>
@@ -180,11 +184,11 @@
                         {{ recoverySchedule(detailTask, row.monitor_retry) }}
                       </p>
                       <div class="flex flex-wrap gap-1">
-                        <BaseButton v-if="canRecover(detailTask, row as WecomProxyTarget, 'probe')" size="sm" intent="secondary"
+                        <BaseButton v-if="canOperate(detailTask) && canRecover(detailTask, row as WecomProxyTarget, 'probe')" size="sm" intent="secondary"
                           class="!h-auto min-h-8 max-w-full !whitespace-normal py-1 [overflow-wrap:anywhere]"
                           :disabled="actionPending(detailTask.id)" :data-testid="`probe-target-${row.id}`"
                           @click="recoverTarget(detailTask, row as WecomProxyTarget, 'probe')">{{ $t('wecom.proxy.recovery.probe') }}</BaseButton>
-                        <BaseButton v-if="canRecover(detailTask, row as WecomProxyTarget, 'rebaseline')" size="sm" intent="secondary"
+                        <BaseButton v-if="canOperate(detailTask) && canRecover(detailTask, row as WecomProxyTarget, 'rebaseline')" size="sm" intent="secondary"
                           class="!h-auto min-h-8 max-w-full !whitespace-normal py-1 [overflow-wrap:anywhere]"
                           :disabled="actionPending(detailTask.id)" :data-testid="`rebaseline-target-${row.id}`"
                           @click="recoverTarget(detailTask, row as WecomProxyTarget, 'rebaseline')">{{ $t('wecom.proxy.recovery.rebaseline') }}</BaseButton>
@@ -415,6 +419,7 @@ import BaseSelect from '@/components/ui/BaseSelect.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseTable, { type TableColumn } from '@/components/ui/BaseTable.vue'
 import WecomAccountAlertConfig from '@/components/wecomConversation/WecomAccountAlertConfig.vue'
+import { canSeeAllTenant, isOwnRow, ownerText } from '@/components/wecomConversation/ownerLabel'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import {
   createProxyTask, deleteProxyTask, editProxyTask, getProxyAccountAlert, getProxyTask, listProxyTasks,
@@ -479,10 +484,17 @@ function markAction(id: number, on: boolean) {
   actionIds.value = next
 }
 
+// 管理员全租户只读视图：行标注属主；写操作（含恢复/推送配置）仍限本人
+const adminSeesAll = computed(() => canSeeAllTenant(admin.value))
+function canOperate(task: WecomProxyTask): boolean {
+  return !adminSeesAll.value || isOwnRow(task, admin.value)
+}
+
 const taskColumns = computed<TableColumn[]>(() => [
   { key: 'status', label: t('wecom.proxy.cols.status'), width: tasks.value.some(showsRecoverySummary) ? '180px' : '92px' },
   { key: 'title', label: t('wecom.proxy.cols.title') },
   { key: 'agent_name', label: t('wecom.proxy.cols.agent'), width: '172px', tooltip: row => agentName(row.agent_id) },
+  ...(adminSeesAll.value ? [{ key: 'owner_name', label: t('wecom.proxy.cols.owner'), width: '128px' }] : []),
   { key: 'last_checked_at', label: t('wecom.proxy.cols.lastChecked'), width: '176px' },
   { key: 'credit_cost', label: t('wecom.proxy.cols.credit'), width: '88px', tdAlign: 'center' },
   { key: 'actions', label: t('common.table.actions'), width: '220px', tdAlign: 'center' },
@@ -917,6 +929,7 @@ function batchBadge(status: string, monitoring: boolean): { label: string; inten
     failed: { key: 'wecom.proxy.targetBadge.failed', intent: 'warning' },
     ended_by_removal: { key: 'wecom.proxy.targetBadge.ended_by_removal', intent: 'neutral' },
     ended_by_delete: { key: 'wecom.proxy.targetBadge.ended_by_delete', intent: 'neutral' },
+    ended_by_rebind: { key: 'wecom.proxy.targetBadge.ended_by_rebind', intent: 'neutral' },
   }
   const item = keys[status]
   return item ? { label: t(item.key), intent: item.intent } : { label: status, intent: 'neutral' }

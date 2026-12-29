@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.local_tools.repository import list_devices
-from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_error, _ok
+from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_error, _ok, _read_scope
 from src.session_tasks.constants import SessionTaskError
 
 from . import proxy_tasks, scheduled_sends as schedules, service
@@ -39,11 +39,20 @@ class PlanWrite(BaseModel):
 def _display_plans(tenant_id, user_id, plans):
     if not plans:
         return []
-    locators = list({locator for plan in plans for locator in plan['sessions']})
-    conversations = service.conversations_for_locators(tenant_id, user_id, locators)
-    names = {(str(row['device_id']), row['session_locator']): row['name'] for row in conversations}
-    devices = {str(row['id']): row['name'] for row in list_devices(tenant_id, user_id)}
-    return [{**plan, 'device_name': devices.get(plan['device_id']),
+    # 会话/设备名按行属主解析（管理员全租户只读视图行属各自 user_id；
+    # 普通用户只有一个属主组，结果与原来一致）
+    owner_names = service.owner_names({plan['user_id'] for plan in plans})
+    grouped: dict = {}
+    for plan in plans:
+        grouped.setdefault(plan['user_id'], []).append(plan)
+    names, devices = {}, {}
+    for owner, owned in grouped.items():
+        locators = list({locator for plan in owned for locator in plan['sessions']})
+        conversations = service.conversations_for_locators(tenant_id, owner, locators)
+        names.update({(str(row['device_id']), row['session_locator']): row['name'] for row in conversations})
+        devices.update({str(row['id']): row['name'] for row in list_devices(tenant_id, owner)})
+    return [{**plan, 'owner_name': owner_names.get(plan['user_id']),
+             'device_name': devices.get(plan['device_id']),
              'session_names': {locator: names.get((plan['device_id'], locator)) for locator in plan['sessions']}}
             for plan in plans]
 
@@ -62,9 +71,9 @@ def _write_error(exc):
 @router.get('')
 async def list_plans(request: Request, limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        plans = await asyncio.to_thread(schedules.list_plans, tenant_id, user_id, limit=limit + 1, offset=offset)
-        rows = await asyncio.to_thread(_display_plans, tenant_id, user_id, plans[:limit])
+        tenant_id, owner = await _read_scope(request)
+        plans = await asyncio.to_thread(schedules.list_plans, tenant_id, owner, limit=limit + 1, offset=offset)
+        rows = await asyncio.to_thread(_display_plans, tenant_id, owner, plans[:limit])
         return _ok({'plans': rows, 'has_more': len(plans) > limit})
     except SessionTaskError as exc:
         return _from_service_error(exc)
@@ -100,10 +109,13 @@ def _display_execution(row):
 async def list_executions(request: Request, task_id: str | None = Query(None, max_length=150),
                           limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        rows = await asyncio.to_thread(schedules.list_executions, tenant_id, user_id, task_id=task_id,
+        tenant_id, owner = await _read_scope(request)
+        rows = await asyncio.to_thread(schedules.list_executions, tenant_id, owner, task_id=task_id,
                                        limit=limit + 1, offset=offset)
-        return _ok({'executions': [_display_execution(row) for row in rows[:limit]], 'has_more': len(rows) > limit})
+        names = await asyncio.to_thread(service.owner_names, {row['user_id'] for row in rows[:limit]})
+        return _ok({'executions': [_display_execution({**row, 'owner_name': names.get(row['user_id'])})
+                                    for row in rows[:limit]],
+                    'has_more': len(rows) > limit})
     except SessionTaskError as exc:
         return _from_service_error(exc)
 
@@ -129,11 +141,11 @@ async def create_plan(request: Request, body: PlanWrite):
 @router.get('/{task_id}')
 async def get_plan(task_id: str, request: Request):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        plan = await asyncio.to_thread(schedules.get_plan, tenant_id, user_id, task_id)
+        tenant_id, owner = await _read_scope(request)
+        plan = await asyncio.to_thread(schedules.get_plan, tenant_id, owner, task_id)
         if plan is None:
             return _err(404, '企微定时发送配置不存在或无权访问', 'PLAN_NOT_FOUND')
-        return await _plan_response(tenant_id, user_id, plan)
+        return await _plan_response(tenant_id, owner, plan)
     except SessionTaskError as exc:
         return _from_service_error(exc)
 

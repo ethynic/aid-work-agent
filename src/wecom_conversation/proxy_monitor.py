@@ -931,7 +931,7 @@ def _inbound_handled_by_other_tasks(db, item, generation, messages):
               AND b.input_snapshot->>'source_generation'=%s
               AND inbound.message->'msg_id'=ANY(%s::jsonb[])
               AND ((t.id<>%s AND b.status='succeeded') OR (
-                 b.reply_mode='prepare' AND b.status IN ('failed','ended_by_removal','ended_by_delete')
+                 b.reply_mode='prepare' AND b.status IN ('failed','ended_by_removal','ended_by_delete','ended_by_rebind')
                  AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.end_json->'replies') reply
                       WHERE reply->'inbound_msg_ids' @> jsonb_build_array(inbound.message->'msg_id'))))""",
         (item['tenant_id'], item['user_id'], item['wecom_account_id'], item['session'], msg_ids[0], generation,

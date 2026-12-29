@@ -51,7 +51,8 @@ def _auth(tenant_id, user_id):
 
 
 async def _get(monkeypatch, task_id, tenant_id, user_id):
-    monkeypatch.setattr(proxy_api, '_current_user_and_tenant', _auth(tenant_id, user_id))
+    # GET 走管理员只读读范围 helper（写接口仍 patch _current_user_and_tenant）
+    monkeypatch.setattr(proxy_api, '_read_scope', _auth(tenant_id, user_id))
     response = await proxy_api.get_proxy_account_alert(task_id, _StubRequest(None))
     return response.status_code, json.loads(response.body)
 

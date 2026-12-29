@@ -86,8 +86,30 @@
 | P77 | 企微账号掉线群推送 | 🔧 进行中（开发完成，待真机验收） | 独立测试与评审通过；浏览器布局与真机推送未验证 |
 | P78 | 重复提问再答与未解析提及 | ✅ 完成（2026-12-22） | 真实模型回放重复提问 14/14 改为答复、成员互相 @ 闲聊 4/4 不回，旧提交模板与线上逐字节一致。 |
 | P79 | 回复文本不再以 @昵称 开头 | ✅ 完成（2026-12-28） | 新增 2 例改前失败改后通过；合并 master 后在合并结果上复验，PostgreSQL 回归 717 通过、7 跳过，2 例 master 既有失败与本次无关。已合并 master；未部署、未做真实模型回放。 |
+| P80 | 租户管理员全租户只读可见 | ✅ 完成（2026-12-29） | 独立测试与评审通过；分支 `feat/wecom-admin-readonly-visibility`，未合并 master、未部署，四页签属主列未做浏览器走查。 |
+| P81 | unanswered 只列本批待处理入站 | ✅ 完成（2026-12-29） | 新增 2 例改前失败改后通过，旧快照渲染逐字不变；提示词修复，未做真实模型回放，未部署。 |
 
-### P79 回复文本不再以 @昵称 开头
+### P81 unanswered 只列本批待处理入站
+
+按[设计](../design/wecom/wecom-proxy-task-contract.md#p81-unanswered-只列本批待处理入站)修正回复纪律。
+
+**2026-12-29 复盘**　监控记录里每条批次的“未回复消息”清单把之前批次早已答复的旧消息逐条列出，原因形如“创建商户入口，答复已发出（对应1924）”，并逐批累积。三个环境核对：agent2 任务 #18 的批次 #373～#413 从 10 条滚到 30 条，14 天内 236 个批次有 30 个未回复数超过本批入站数；生产 149 个批次只有 1 个轻微案例；agent3 无数据；回复正文本身没有提到未回复。现网基本走普通批次：纪律只说“未回复的消息列入 unanswered”，没有限定本批入站，输入又带会话上下文，模型把看得到的历史消息逐条交代；同一 Runner 会话保留上一批清单，下一批照抄追加。准备批次的服务端校验本就拒绝非本批 ID，不受影响；普通批次的结案解析只校验结构。
+
+**改动**　纪律第 5 条后追加“replies 引用的消息 ID 和 unanswered 的 msg_id 只用本批待处理入站的消息 ID；会话上下文和本批之前的近期往来里的历史消息不再列入 unanswered，也不要在回复正文里复述之前哪些消息未回复。”，普通与准备两条路径同一段规则，以 `input_snapshot.unanswered_policy=inbound_only` 随首次提交冻结，旧快照沿用原模板。按用户裁决只改提示词，不加结案过滤，旧记录原样保留。
+
+**验证**　新增用例修改前失败、修改后通过，断言旧快照渲染逐字不变、新快照只多这一句，P78、P79 用例同步放行新规则；专用 PostgreSQL 下 `test_proxy_prepared.py` 与派发、开场白、核定、回复槽、批量读取共 225 通过、1 跳过。未做真实模型回放。
+
+### P80 租户管理员全租户只读可见
+
+按[设计](../design/wecom/wecom-conversation-operations-design.md#96-租户管理员全租户只读可见2026-12-29)放开四个页签的只读范围。
+
+**背景**　飞书「智能客服」需求单第 28 行（2026-12-14，孙晨，P1）：管理员要能看到聊天记录和每日总结，最好也能看到别人设置的监控，现在只有绑定电脑的人能看到。四个页签（会话记录、每日总结、自动聊天配置、定时发送）的全部接口按 `tenant_id + user_id` 过滤。用户裁决四个页签全部对租户管理员只读可见，操作仍限本人。
+
+**改动**　`src/session_tasks/api.py` 抽出 `_current_user_scope` 并新增 `_read_scope`：`is_tenant_admin` 为真返回 `(tenant_id, None)`，仅 12 个 GET 接口使用。`service.py`、`proxy_tasks.py`、`account_alerts.py`、`scheduled_sends.py` 的读函数允许 `user_id=None` 省略属主条件（`owner_clause` 统一拼接），租户条件不变；`owner_names` 为列表行补属主显示名。定时发送的设备名与会话名按计划属主分组复用现有严格查询，不改共享的 `list_devices`。前端 `ownerLabel.ts` 统一判定管理员与本人行；自动聊天配置、定时发送、会话记录、每日总结四页增加属主展示并对非本人资源隐藏操作入口；会话记录页分页取完会话。日报执行记录、日报计划、目录读取与全部写接口保持属主范围。
+
+**验证**　新增 `test_admin_readonly_visibility.py`（6 例，修改前 5 例失败）与独立测试 `test_admin_readonly_visibility_independent.py`（13 例：跨租户 12 个入口、`X-Tenant-Id` 403、管理员写他人资源 404 且行级快照不变、数据层传真实 `user_id` 只返回本人行、`owner_names` 回落、软删除与按计划过滤的执行记录、分页跨用户、`owner_clause` 参数化）。专用 PostgreSQL 下定向 7 个文件 82 通过；整目录 645 通过、7 跳过，2 例失败为 master 既有（`test_account_alerts_adversarial` 的 `db_update` 断言过期、`test_proxy_dispatch_wake[completed]` 的 Redis 频道前缀）。无库 lane 200 通过、452 跳过，`test_proxy_image_preload` 的失败与报错为无库环境限制。`tests/unit/session_tasks` 420 通过，3 例 c3 失败用改动前的 `session_tasks/api.py` 复跑同样失败，与本次无关。前端 vitest 9 个文件 101 通过、`check:i18n` 9 通过、`npm run build` 通过。
+
+**评审**　无 P0/P1。2 个 P2 已修并复验：`get_conversation` 的属主名查询移入 `to_thread`，`proxy_api` 改用 `api._annotate_owner_names`；另补自动聊天详情页的属主展示。未做四页签浏览器布局走查，未部署。
 
 按[设计](../design/wecom/wecom-proxy-task-contract.md#p79-回复文本不再以-昵称-开头)修正回复纪律。
 
