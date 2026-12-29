@@ -133,6 +133,18 @@ def clear_in_tx(cursor, tenant_id, device_id, wecom_account_id) -> None:
         (tenant_id, str(device_id), wecom_account_id))
 
 
+def rebind_in_tx(cursor, tenant_id, user_id, old_device, account, new_device) -> None:
+    """换绑设备：旧设备账号组配置了推送规则且新设备账号组尚无配置行时复制过去
+    （「本次掉线已推送」标记不带过去）；新设备已有配置行则不动，旧行保留。"""
+    cursor.execute('''INSERT INTO bs_wecom_account_alerts
+           (tenant_id, device_id, wecom_account_id, user_id, notification_rule_id)
+       SELECT tenant_id, %s::uuid, wecom_account_id, user_id, notification_rule_id
+         FROM bs_wecom_account_alerts
+        WHERE tenant_id=%s AND device_id=%s AND wecom_account_id=%s AND notification_rule_id IS NOT NULL
+       ON CONFLICT (tenant_id, device_id, wecom_account_id) DO NOTHING''',
+        (str(new_device), tenant_id, str(old_device), account))
+
+
 def get_config(tenant_id, user_id, task_id):
     """任务固定账号的异常推送配置投影（P77 API 契约）。任务不存在或不属于
     该租户用户返回 None（API 层转 404）；rule 在规则已删除/停用/类型不符或

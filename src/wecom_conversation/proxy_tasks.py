@@ -12,8 +12,8 @@ invocation 由 API 层沿目录先例发起（结果作为参数传入，失败�
 - 目标 active|halted|removed：halted 保存当前无法继续的读取等异常；
   移除目标使未决批次转 ended_by_removal。
 - 批次 pending|running|waiting|reconcile_hold|succeeded|failed|
-  ended_by_removal|ended_by_delete：批次表即持久队列；waiting 可自动恢复
-  重排，reconcile_hold 由下一轮监控读结案。
+  ended_by_removal|ended_by_delete|ended_by_rebind：批次表即持久队列；
+  waiting 可自动恢复重排，reconcile_hold 由下一轮监控读结案。
 """
 from __future__ import annotations
 
@@ -104,29 +104,35 @@ BATCH_SUCCEEDED = 'succeeded'
 BATCH_FAILED = 'failed'
 BATCH_ENDED_BY_REMOVAL = 'ended_by_removal'
 BATCH_ENDED_BY_DELETE = 'ended_by_delete'
+BATCH_ENDED_BY_REBIND = 'ended_by_rebind'
 
 BATCH_UNDECIDED = (BATCH_PENDING, BATCH_WAITING, BATCH_RECONCILE_HOLD)
-BATCH_TERMINAL = (BATCH_SUCCEEDED, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE)
+BATCH_TERMINAL = (BATCH_SUCCEEDED, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE,
+                  BATCH_ENDED_BY_REBIND)
 
-# 未决批次结束映射（移除目标/软删除；含 waiting、reconcile_hold 中的未发送批次，
-# 不得再恢复发送）
-BATCH_END_STATUSES = (BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE)
+# 未决批次结束映射（移除目标/软删除/换绑设备；含 waiting、reconcile_hold 中的
+# 未发送批次，不得再恢复发送）
+BATCH_END_STATUSES = (BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND)
 
 # 批次状态迁移白名单：reconcile_hold 由独立只读观察结案；
 # 失败后重新读取，使用新批次保存后续执行。
 # running→pending 仅承载 P6 派发提交失败的回退（批次未真正开始执行，回队列重排）
+# 换绑设备（ended_by_rebind）同移除/删除一样结案未决批次：旧设备不再可达，
+# 对账与回执无法收敛，按已保存结果结案，不重放。
 BATCH_TRANSITIONS = {
-    BATCH_PENDING: {BATCH_RUNNING, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+    BATCH_PENDING: {BATCH_RUNNING, BATCH_FAILED, BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE,
+                    BATCH_ENDED_BY_REBIND},
     BATCH_RUNNING: {BATCH_PENDING, BATCH_WAITING, BATCH_RECONCILE_HOLD, BATCH_SUCCEEDED,
                     BATCH_FAILED},
     BATCH_WAITING: {BATCH_PENDING, BATCH_RUNNING, BATCH_FAILED,
-                    BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+                    BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND},
     BATCH_RECONCILE_HOLD: {BATCH_SUCCEEDED, BATCH_FAILED,
-                           BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE},
+                           BATCH_ENDED_BY_REMOVAL, BATCH_ENDED_BY_DELETE, BATCH_ENDED_BY_REBIND},
     BATCH_FAILED: set(),
     BATCH_SUCCEEDED: set(),
     BATCH_ENDED_BY_REMOVAL: set(),
     BATCH_ENDED_BY_DELETE: set(),
+    BATCH_ENDED_BY_REBIND: set(),
 }
 
 # 创建检查要求配置工具能力；启动只核对运行条件（既有工具能力，不要求配置工具，
@@ -1083,6 +1089,18 @@ def end_undecided_batches_in_tx(cursor, tenant_id, task_id, sessions, end_status
             SET status=%s, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
             WHERE {' AND '.join(conditions)}''',
         (end_status, *params))
+    return cursor.rowcount
+
+
+def end_batches_for_rebind_in_tx(cursor, tenant_id, task_id):
+    """换绑设备：任务已停止，未决批次（含准备模式 reconcile_hold）转 ended_by_rebind。
+
+    旧设备不再可达，对账与回执都无法收敛；按已保存的结果结案，不重放。"""
+    cursor.execute(
+        '''UPDATE bs_wecom_proxy_batches
+            SET status=%s, finished_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+            WHERE tenant_id=%s AND task_id=%s AND status=ANY(%s)''',
+        (BATCH_ENDED_BY_REBIND, tenant_id, task_id, list(BATCH_UNDECIDED)))
     return cursor.rowcount
 
 

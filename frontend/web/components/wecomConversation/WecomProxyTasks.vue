@@ -929,6 +929,7 @@ function batchBadge(status: string, monitoring: boolean): { label: string; inten
     failed: { key: 'wecom.proxy.targetBadge.failed', intent: 'warning' },
     ended_by_removal: { key: 'wecom.proxy.targetBadge.ended_by_removal', intent: 'neutral' },
     ended_by_delete: { key: 'wecom.proxy.targetBadge.ended_by_delete', intent: 'neutral' },
+    ended_by_rebind: { key: 'wecom.proxy.targetBadge.ended_by_rebind', intent: 'neutral' },
   }
   const item = keys[status]
   return item ? { label: t(item.key), intent: item.intent } : { label: status, intent: 'neutral' }

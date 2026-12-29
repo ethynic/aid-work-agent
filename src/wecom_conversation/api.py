@@ -23,7 +23,7 @@ from src.session_tasks.api import (_current_user_and_tenant, _current_user_scope
 from src.session_tasks.constants import SessionTaskError
 from src.services.agent_runner.contracts import RunnerError
 
-from . import plans, service
+from . import device_rebind, plans, service
 
 router = APIRouter(prefix="/api/wecom-conversations", tags=["wecom-conversations"])
 
@@ -176,6 +176,68 @@ async def add_local_conversations(request: Request):
                                        account=binding['account'], device_id=binding['device_id'])
         return _ok({'conversations': [item['conversation'] for item in rows],
                     'added_count': sum(item['created'] for item in rows)})
+    except service.ConversationServiceError as exc:
+        return _service_error(exc)
+    except SessionTaskError as exc:
+        return _from_service_error(exc)
+
+
+@router.get('/device-rebind')
+async def device_rebind_summary(request: Request):
+    """换绑汇总：当前用户仍绑定在非当前选定设备上的四类配置（属主范围）。"""
+    try:
+        tenant_id, user_id = await _current_user_and_tenant(request)
+        return _ok(await asyncio.to_thread(device_rebind.summarize, tenant_id, user_id))
+    except service.ConversationServiceError as exc:
+        return _service_error(exc)
+    except SessionTaskError as exc:
+        return _from_service_error(exc)
+
+
+@router.post('/device-rebind')
+async def rebind_device_config(request: Request):
+    """换绑到当前设备：目标须等于 expected_device_id；经受信目录读取一次取得当前登录账号。"""
+    try:
+        tenant_id, user_id = await _current_user_and_tenant(request)
+        body = await request.json()
+        allowed = {'from_device_id', 'expected_device_id', 'task_ids', 'scheduled_task_ids', 'include_daily_plan'}
+        if not isinstance(body, dict) or set(body) - allowed:
+            return _err(400, '换绑请求参数无效', 'VALIDATION_FAILED')
+        from_device, expected = body.get('from_device_id'), body.get('expected_device_id')
+        task_ids, scheduled_task_ids = body.get('task_ids'), body.get('scheduled_task_ids')
+        include_daily_plan = body.get('include_daily_plan', True)
+        if any(not isinstance(value, str) or not value for value in (from_device, expected)):
+            return _err(400, '请提供旧设备与当前设备', 'VALIDATION_FAILED')
+        try:
+            uuid.UUID(from_device)
+            uuid.UUID(expected)
+        except ValueError:
+            return _err(400, '设备标识无效', 'VALIDATION_FAILED')
+        # 空清单表示一个都不选；省略或 null 才是全部
+        if task_ids is not None and (not isinstance(task_ids, list)
+                                     or any(isinstance(item, bool) or not isinstance(item, int) for item in task_ids)):
+            return _err(400, '自动聊天任务清单无效', 'VALIDATION_FAILED')
+        if scheduled_task_ids is not None and (not isinstance(scheduled_task_ids, list)
+                                               or any(not isinstance(item, str) or not item for item in scheduled_task_ids)):
+            return _err(400, '定时发送计划清单无效', 'VALIDATION_FAILED')
+        if not isinstance(include_daily_plan, bool):
+            return _err(400, 'include_daily_plan 须为布尔值', 'VALIDATION_FAILED')
+        if str(from_device) == str(expected):
+            return _err(400, '旧设备与当前设备相同，无需换绑', 'VALIDATION_FAILED')
+        tool, device, error = await _directory_device(tenant_id, user_id)
+        if error:
+            return error
+        device_id = str(device['id'])
+        if device_id != str(expected):
+            return _err(409, '当前选定设备已改变，请刷新后重试', 'DEVICE_MISMATCH')
+        data, error = await _directory_call(tool, tenant_id, user_id, device, {'mode': 'list', 'query': '', 'limit': 1})
+        if error:
+            return error
+        result = await asyncio.to_thread(
+            device_rebind.rebind, tenant_id, user_id, from_device_id=from_device, device_id=device_id,
+            account=data['self_user_id'], task_ids=task_ids, scheduled_task_ids=scheduled_task_ids,
+            include_daily_plan=include_daily_plan)
+        return _ok(result)
     except service.ConversationServiceError as exc:
         return _service_error(exc)
     except SessionTaskError as exc:

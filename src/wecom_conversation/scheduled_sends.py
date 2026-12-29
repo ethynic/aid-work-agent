@@ -115,6 +115,28 @@ def _require_owned(cursor, tenant_id, user_id, task_id):
     return task
 
 
+def rebind_device_in_tx(cursor, tenant_id, user_id, old_device, account, new_device, *, task_ids=None):
+    """换绑设备：定时发送定义的 device_id 改为新设备（账号相同才改），状态不变；
+    旧设备上已排队的执行记录不动。返回已换绑计划。"""
+    cursor.execute(
+        f'''SELECT * FROM scheduled_tasks WHERE tenant_id=%s AND user_id=%s AND status<>'deleted'
+             AND {first_line_sql()} LIKE %s ORDER BY created_at FOR UPDATE''',
+        (tenant_id, user_id, MARKER + '%'))
+    moved = []
+    for row in cursor.fetchall():
+        task = dict(row)
+        definition = _read_definition(task)
+        if definition['account'] != account or definition['device_id'] != str(old_device):
+            continue
+        if task_ids is not None and task['task_id'] not in task_ids:
+            continue
+        definition['device_id'] = str(new_device)
+        cursor.execute('UPDATE scheduled_tasks SET task_prompt=%s, updated_at=now() WHERE tenant_id=%s AND task_id=%s',
+                       (_prompt(definition), tenant_id, task['task_id']))
+        moved.append({'task_id': task['task_id'], 'name': task['name']})
+    return moved
+
+
 def _validate_targets(cursor, tenant_id, user_id, definition):
     proxy_tasks._validated_targets(
         cursor, tenant_id, user_id, definition['sessions'],

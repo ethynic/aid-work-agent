@@ -387,6 +387,52 @@ export function generateDailyReport(body: {
   return request('POST', '/daily-reports/generate', body)
 }
 
+// --- 配置换绑到当前设备（设计 §9.7） ---
+
+export interface DeviceBindingTask { id: number; title: string; status: string }
+
+export interface DeviceBindingPlan { task_id: string; name: string; status: string }
+
+export interface DeviceState { device_id: string; name: string | null; status: string; online: boolean }
+
+export interface DeviceBindingGroup extends DeviceState {
+  conversation_count: number
+  daily_plan: boolean
+  proxy_tasks: DeviceBindingTask[]
+  scheduled_plans: DeviceBindingPlan[]
+}
+
+export interface DeviceBindings { current_device: DeviceState | null; bindings: DeviceBindingGroup[] }
+
+export interface DeviceRebindBody {
+  from_device_id: string
+  expected_device_id: string
+  task_ids: number[]
+  scheduled_task_ids: string[]
+  include_daily_plan: boolean
+}
+
+export interface DeviceRebindResult {
+  from_device_id: string
+  device_id: string
+  account: string
+  conversations: number
+  daily_plan: boolean
+  proxy_tasks: { id: number; title: string }[]
+  scheduled_plans: { task_id: string; name: string }[]
+  skipped_tasks: { id: number; title: string; reason: string }[]
+}
+
+const DEVICE_REBIND = '/device-rebind'
+
+export function listDeviceBindings(): Promise<DeviceBindings> {
+  return request('GET', DEVICE_REBIND)
+}
+
+export function rebindDevice(body: DeviceRebindBody): Promise<DeviceRebindResult> {
+  return request('POST', DEVICE_REBIND, body)
+}
+
 // --- Runner 状态轮询（沿现有公开网关） ---
 
 export interface RunnerState {
