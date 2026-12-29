@@ -393,6 +393,7 @@
 
 | 编号 | 功能 | 说明 | 设计文档 | 开发计划 |
 |---|------|------|---------|---------|
+| 20261229-1105 | 企微未回复清单只列本批待处理入站 | ✅ 已完成开发：回复纪律限定 unanswered 只用本批入站消息，监控记录不再逐批累积旧消息；仅改提示词，未部署、未做真实模型回放。 | [设计](design/wecom/wecom-proxy-task-contract.md#p81-unanswered-只列本批待处理入站) | [计划](plans/plan-wecom-proxy-event-driven.md#p81-unanswered-只列本批待处理入站) |
 | 20261229-0921 | 企微Agent 租户管理员全租户只读可见 | ✅ 已完成开发：四个页签对租户管理员只读开放全租户数据并标属主，操作仍限本人；未合并 master、未部署。 | [设计](design/wecom/wecom-conversation-operations-design.md#96-租户管理员全租户只读可见2026-12-29)（§9.6） | [计划](plans/plan-wecom-proxy-event-driven.md#p80-租户管理员全租户只读可见) |
 | 20261224-2159 | 删除 Windows 微信 CLI（weixin-cli） | ✅ 已完成开发（2026-12-25 合并 master）：删除 Windows 微信 CLI 及其 Runtime 接线、好友视觉端点；微信业务功能保留待接入新连接器。 | [设计](design/weixin/wechat-rpa-channel-design.md) | [计划](plans/plan-weixin-cli-removal.md) |
 | 20261123-1341 | 微信客服渠道回复流程精简 | ✅ 已完成开发，验收通过：含表格或超长回复只发 md；旅行社行程直发 Word、报价直发 Excel，减少重复内容与消息条数。 | [设计](channel/wecom_kf/wecom_kf_concise_reply_flow.md) | [计划](plans/plan-wecom-kf-concise-reply-flow.md) |
