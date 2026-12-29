@@ -34,18 +34,19 @@
                 <span class="block max-w-44 truncate text-xs text-muted" :title="row.account">{{ row.account }}</span>
               </template>
               <template #rule="{ row }"><span class="whitespace-nowrap">{{ scheduleLabel(row as ScheduledSendPlan) }}</span></template>
+              <template #owner="{ row }"><span class="block max-w-32 truncate" :title="ownerLabel(row as ScheduledSendPlan)">{{ ownerLabel(row as ScheduledSendPlan) }}</span></template>
               <template #next_due_at="{ row }"><span class="whitespace-nowrap">{{ formatTime(row.next_due_at) }}</span></template>
               <template #status="{ row }">
                 <BaseBadge :intent="planStates[row.status].intent">{{ $t(`wecom.scheduled.planStatus.${row.status}`) }}</BaseBadge>
               </template>
               <template #actions="{ row }">
                 <div class="flex flex-wrap items-center gap-1 min-w-40">
-                  <BaseButton v-if="row.status === 'paused'" intent="ghost" :disabled="!!updating" @click="changeState(row as ScheduledSendPlan, 'enable')">{{ $t('wecom.scheduled.enable') }}</BaseButton>
-                  <BaseButton v-else intent="ghost" :disabled="!!updating" @click="changeState(row as ScheduledSendPlan, 'pause')">{{ $t('wecom.scheduled.pause') }}</BaseButton>
-                  <BaseButton intent="ghost" :disabled="row.status !== 'paused' || !!updating"
+                  <BaseButton v-if="ownPlan(row as ScheduledSendPlan) && row.status === 'paused'" intent="ghost" :disabled="!!updating" @click="changeState(row as ScheduledSendPlan, 'enable')">{{ $t('wecom.scheduled.enable') }}</BaseButton>
+                  <BaseButton v-if="ownPlan(row as ScheduledSendPlan) && row.status !== 'paused'" intent="ghost" :disabled="!!updating" @click="changeState(row as ScheduledSendPlan, 'pause')">{{ $t('wecom.scheduled.pause') }}</BaseButton>
+                  <BaseButton v-if="ownPlan(row as ScheduledSendPlan)" intent="ghost" :disabled="row.status !== 'paused' || !!updating"
                     :title="row.status !== 'paused' ? $t('wecom.scheduled.pauseFirst') : undefined" @click="openForm(row as ScheduledSendPlan)">{{ $t('common.button.edit') }}</BaseButton>
                   <BaseButton intent="ghost" @click="selectView('history', row as ScheduledSendPlan)">{{ $t('wecom.scheduled.records') }}</BaseButton>
-                  <BaseButton intent="danger-ghost" :disabled="!!updating" @click="askDelete(row as ScheduledSendPlan)">{{ $t('common.button.delete') }}</BaseButton>
+                  <BaseButton v-if="ownPlan(row as ScheduledSendPlan)" intent="danger-ghost" :disabled="!!updating" @click="askDelete(row as ScheduledSendPlan)">{{ $t('common.button.delete') }}</BaseButton>
                 </div>
               </template>
             </BaseTable>
@@ -55,6 +56,7 @@
               <template #empty>{{ loading ? $t('wecom.scheduled.loadingHistory') : $t('wecom.scheduled.emptyHistory') }}</template>
               <template #plan_name="{ row }"><span class="block max-w-48 truncate">{{ row.plan_name }}</span></template>
               <template #session_name="{ row }"><span class="block max-w-48 truncate">{{ row.session_name || $t('wecom.common.unnamedSession') }}</span></template>
+              <template #owner="{ row }"><span class="block max-w-32 truncate" :title="ownerLabel(row as ScheduledSendExecution)">{{ ownerLabel(row as ScheduledSendExecution) }}</span></template>
               <template #due_at="{ row }"><span class="whitespace-nowrap">{{ formatTime(row.due_at) }}</span></template>
               <template #started_at="{ row }"><span class="whitespace-nowrap">{{ formatTime(row.started_at) }}</span></template>
               <template #status="{ row }">
@@ -107,6 +109,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import BaseTable from '@/components/ui/BaseTable.vue'
 import WecomScheduledSendForm from './WecomScheduledSendForm.vue'
+import { canSeeAllTenant, isOwnRow, ownerText } from '@/components/wecomConversation/ownerLabel'
 import { useTenantAuth } from '@/composables/useTenantAuth'
 import { deleteScheduledSend, listScheduledSendExecutions, listScheduledSends, setScheduledSendState,
   type ScheduledSendExecution, type ScheduledSendPlan } from '@/api/wecomConversation'
@@ -138,10 +141,19 @@ const executionStates = computed<Record<string, Badge>>(() => ({
   cancelled: { label: t('wecom.scheduled.execStatus.cancelled'), intent: 'neutral' },
   unknown: { label: t('wecom.scheduled.execStatus.unknown'), intent: 'warning' },
 }))
+// 管理员全租户只读视图：计划/执行记录标注属主；写操作（启用/暂停/编辑/删除）仍限本人
+const adminSeesAll = computed(() => canSeeAllTenant(admin.value))
+function ownPlan(plan: ScheduledSendPlan): boolean {
+  return !adminSeesAll.value || isOwnRow(plan, admin.value)
+}
+function ownerLabel(row: { user_id?: string | null; owner_name?: string | null }): string {
+  return ownerText(row, admin.value, t)
+}
 const planColumns = computed(() => [
   { key: 'name', label: t('wecom.scheduled.planCols.name') },
   { key: 'binding', label: t('wecom.scheduled.planCols.binding') },
   { key: 'rule', label: t('wecom.scheduled.planCols.rule') },
+  ...(adminSeesAll.value ? [{ key: 'owner', label: t('wecom.scheduled.planCols.owner'), minWidth: '6rem' }] : []),
   { key: 'next_due_at', label: t('wecom.scheduled.planCols.nextDue') },
   { key: 'status', label: t('wecom.scheduled.planCols.status') },
   { key: 'actions', label: t('common.table.actions') },
@@ -149,6 +161,7 @@ const planColumns = computed(() => [
 const historyColumns = computed(() => [
   { key: 'plan_name', label: t('wecom.scheduled.historyCols.name') },
   { key: 'session_name', label: t('wecom.scheduled.historyCols.session') },
+  ...(adminSeesAll.value ? [{ key: 'owner', label: t('wecom.scheduled.historyCols.owner'), minWidth: '6rem' }] : []),
   { key: 'due_at', label: t('wecom.scheduled.historyCols.dueAt') },
   { key: 'started_at', label: t('wecom.scheduled.historyCols.startedAt') },
   { key: 'status', label: t('wecom.scheduled.historyCols.result'), minWidth: '8rem' },

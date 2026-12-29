@@ -13,10 +13,12 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query, Request
 
-from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_error, _ok
+from src.session_tasks.api import (_current_user_and_tenant, _err, _from_service_error, _ok,
+                                   _read_scope)
 from src.session_tasks.constants import SessionTaskError
 
 from . import account_alerts, proxy_tasks, service
+from .api import _annotate_owner_names
 from .operations import (APPLY_SETUP, INSPECT_SETUP, READ_MANY, UPGRADE_MESSAGE, DeviceCall,
                          device_operation_in_tx, enqueue_in_tx, invocation_role, parallel_monitor_in_tx,
                          ready_error)
@@ -432,13 +434,15 @@ async def create_proxy_task(request: Request):
 async def list_proxy_tasks(request: Request, include_deleted: bool = False,
                            limit: int = Query(50, ge=1, le=200),
                            offset: int = Query(0, ge=0)):
-    """任务列表（软删除历史带 include_deleted 只读可查）。"""
+    """任务列表（软删除历史带 include_deleted 只读可查；管理员全租户只读并标注属主）。"""
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        rows = await asyncio.to_thread(proxy_tasks.list_tasks, tenant_id, user_id,
-                                       include_deleted=include_deleted, limit=limit,
-                                       offset=offset)
-        return _ok({'tasks': rows})
+        tenant_id, owner = await _read_scope(request)
+
+        def _load():
+            return _annotate_owner_names(
+                proxy_tasks.list_tasks(tenant_id, owner, include_deleted=include_deleted,
+                                       limit=limit, offset=offset))
+        return _ok({'tasks': await asyncio.to_thread(_load)})
     except SessionTaskError as exc:
         return _from_service_error(exc)
 
@@ -449,10 +453,13 @@ async def get_proxy_task_detail(task_id: int, request: Request,
                                 batch_offset: int = Query(0, ge=0)):
     """详情：配置＋每目标位置只读投影＋最近批次（批次分页 batch_offset/batch_limit）。"""
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        task = await asyncio.to_thread(proxy_tasks.get_task_detail, tenant_id, user_id,
-                                       task_id, batch_limit=batch_limit,
-                                       batch_offset=batch_offset)
+        tenant_id, owner = await _read_scope(request)
+
+        def _load():
+            task = proxy_tasks.get_task_detail(tenant_id, owner, task_id, batch_limit=batch_limit,
+                                               batch_offset=batch_offset)
+            return _annotate_owner_names([task])[0] if task is not None else None
+        task = await asyncio.to_thread(_load)
         if task is None:
             return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
         return _ok({'task': task})
@@ -465,10 +472,10 @@ async def get_proxy_task_detail(task_id: int, request: Request,
 @router.get('/{task_id}/account_alert')
 async def get_proxy_account_alert(task_id: int, request: Request):
     """任务固定账号的当前推送配置：规则与外发目标脱敏摘要、最近推送时间与
-    原因。任务不存在返回 404。"""
+    原因。任务不存在返回 404。管理员全租户只读可查看。"""
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        detail = await asyncio.to_thread(account_alerts.get_config, tenant_id, user_id, task_id)
+        tenant_id, owner = await _read_scope(request)
+        detail = await asyncio.to_thread(account_alerts.get_config, tenant_id, owner, task_id)
         if detail is None:
             return _err(404, '代理任务不存在或无权访问', 'PROXY_NOT_FOUND')
         return _ok({'account_alert': detail})

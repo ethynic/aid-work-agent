@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from loguru import logger
 
-from .service import ConversationServiceError
+from .service import ConversationServiceError, owner_clause
 
 
 def alert_category(reason) -> str | None:
@@ -139,15 +139,16 @@ def get_config(tenant_id, user_id, task_id):
     没有生效目标时为 null，notification_rule_id 保留配置行原值。"""
     from src.db.database import get_db_connection
 
+    owner, owner_values = owner_clause(user_id, alias='t.')
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        cursor.execute('''SELECT t.device_id, t.wecom_account_id,
+        cursor.execute(f'''SELECT t.device_id, t.wecom_account_id,
                    a.notification_rule_id, a.alerted_at, a.alerted_reason
             FROM bs_wecom_proxy_tasks t
             LEFT JOIN bs_wecom_account_alerts a ON a.tenant_id=t.tenant_id
               AND a.device_id=t.device_id AND a.wecom_account_id=t.wecom_account_id
-            WHERE t.id=%s AND t.tenant_id=%s AND t.user_id=%s''',
-            (task_id, tenant_id, user_id))
+            WHERE t.id=%s AND t.tenant_id=%s{owner}''',
+            (task_id, tenant_id, *owner_values))
         row = cursor.fetchone()
         if row is None:
             return None

@@ -46,6 +46,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export interface WecomConversation {
   id: number
+  user_id: string
+  /** 属主显示名（管理员全租户只读视图标注；普通用户即本人） */
+  owner_name?: string | null
   source_account_id: string
   source_conversation_id: string
   session_locator: string
@@ -140,6 +143,9 @@ export interface DailyPlan {
 
 export interface DailyReportEntry {
   conversation_id: number
+  user_id: string
+  /** 属主显示名（管理员全租户只读视图标注；普通用户即本人） */
+  owner_name?: string | null
   name: string | null
   timezone: string
   daily_plan_task_id: string | null
@@ -247,6 +253,9 @@ export interface ScheduledSendWrite {
 
 export interface ScheduledSendPlan extends Omit<ScheduledSendWrite, 'expected_device_id' | 'expected_source_generation'> {
   task_id: string
+  user_id: string
+  /** 属主显示名（管理员全租户只读视图标注；普通用户即本人） */
+  owner_name?: string | null
   status: 'paused' | 'active' | 'completed' | 'expired'
   next_due_at: string | null
   device_id: string
@@ -258,6 +267,9 @@ export interface ScheduledSendPlan extends Omit<ScheduledSendWrite, 'expected_de
 export interface ScheduledSendExecution {
   id: number
   task_id: string
+  user_id: string
+  /** 属主显示名（管理员全租户只读视图标注；普通用户即本人） */
+  owner_name?: string | null
   plan_name: string
   session_name: string | null
   due_at: string

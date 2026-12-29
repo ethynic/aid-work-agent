@@ -25,7 +25,7 @@ from psycopg2.extras import Json
 from src.db.database import get_db_connection
 
 from .adapters import decode_locator
-from .service import ConversationServiceError
+from .service import ConversationServiceError, owner_clause
 
 PROXY_SCHEMA_VERSION = 1
 OPENING_MESSAGE_UNSET = object()
@@ -535,6 +535,7 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         clause = '' if include_deleted else " AND status != 'deleted'"
+        owner, owner_values = owner_clause(user_id, alias='t.')
         cursor.execute(
             f'''SELECT t.*, (
                     SELECT count(*) FROM bs_wecom_proxy_task_sessions s
@@ -585,11 +586,11 @@ def list_tasks(tenant_id, user_id, *, include_deleted=False, limit=50, offset=0)
                     ) v ORDER BY v.checked_at DESC NULLS LAST LIMIT 1
                 ) AS last_error
                 FROM bs_wecom_proxy_tasks t
-                WHERE t.tenant_id=%s AND t.user_id=%s{clause}
+                WHERE t.tenant_id=%s{owner}{clause}
                 ORDER BY t.updated_at DESC LIMIT %s OFFSET %s''',
             (list((*MONITOR_SEND_RECOVERY_REASONS, *IDEMPOTENCY_REJECT_REASONS)),
              list(MONITOR_SEND_RECOVERY_REASONS), list(REBASELINE_RECOVERY_REASONS),
-             tenant_id, user_id, min(int(limit), 200), int(offset)))
+             tenant_id, *owner_values, min(int(limit), 200), int(offset)))
         tasks = [_row(item) for item in cursor.fetchall()]
     for task in tasks:
         target = task.pop('monitor_target')
@@ -628,8 +629,9 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
     """
     with get_db_connection() as conn:
         cursor = conn.cursor()
+        owner, owner_values = owner_clause(user_id, alias='t.')
         cursor.execute(
-            '''SELECT t.*, d.name AS device_name,
+            f'''SELECT t.*, d.name AS device_name,
                       (SELECT m.sender_name
                        FROM bs_wecom_conversations c
                        JOIN bs_wecom_messages m ON m.conversation_id=c.id
@@ -643,11 +645,13 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                FROM bs_wecom_proxy_tasks t
                LEFT JOIN local_tool_devices d ON d.id=t.device_id
                  AND d.tenant_id=t.tenant_id AND d.user_id=t.user_id
-               WHERE t.id=%s AND t.tenant_id=%s AND t.user_id=%s''',
-            (task_id, tenant_id, user_id))
+               WHERE t.id=%s AND t.tenant_id=%s{owner}''',
+            (task_id, tenant_id, *owner_values))
         task = _row(cursor.fetchone())
         if task is None:
             return None
+        # 管理员全租户只读（user_id=None）时，批次与会话名按任务属主取行
+        target_owner = user_id if user_id is not None else task['user_id']
         targets = _task_targets(cursor, tenant_id, task_id)
         cursor.execute(
             '''SELECT id, task_id, session, batch_end_msg_id, agent_id, web_session_id,
@@ -655,7 +659,7 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                       created_at, updated_at, started_at, finished_at
                FROM bs_wecom_proxy_batches WHERE tenant_id=%s AND user_id=%s AND task_id=%s
                ORDER BY id DESC LIMIT %s OFFSET %s''',
-            (tenant_id, user_id, task_id, min(int(batch_limit), 200), max(int(batch_offset), 0)))
+            (tenant_id, target_owner, task_id, min(int(batch_limit), 200), max(int(batch_offset), 0)))
         batches = [_row(item) for item in cursor.fetchall()]
         sessions = {item['session'] for item in targets + batches}
         names = {}
@@ -664,7 +668,7 @@ def get_task_detail(tenant_id, user_id, task_id, *, batch_limit=50, batch_offset
                 '''SELECT session_locator, name FROM bs_wecom_conversations
                    WHERE tenant_id=%s AND user_id=%s AND source_account_id=%s
                      AND session_locator=ANY(%s)''',
-                (tenant_id, user_id, task['wecom_account_id'], list(sessions)))
+                (tenant_id, target_owner, task['wecom_account_id'], list(sessions)))
             names = {row['session_locator']: row['name'] for row in cursor.fetchall()}
     for item in targets + batches:
         item['conversation_name'] = names.get(item['session'])

@@ -54,16 +54,40 @@ def valid_timezone(name):
         return False
 
 
+def owner_clause(user_id, alias=''):
+    """属主过滤片段（管理员全租户只读放开用）：user_id=None 表示不加属主条件。
+
+    仅读接口传入 None；所有查询仍必须带 tenant_id 条件。写路径始终传真实
+    user_id，属主范围不变。
+    """
+    if user_id is None:
+        return '', []
+    return f' AND {alias}user_id=%s', [user_id]
+
+
+def owner_names(user_ids):
+    """属主显示名映射（管理员视图行标注属主）：优先用户名，缺省回落手机号。"""
+    if not user_ids:
+        return {}
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            '''SELECT user_id, COALESCE(NULLIF(username, ''), phone) AS name
+               FROM users WHERE user_id = ANY(%s)''', (list(user_ids),))
+        return {row['user_id']: row['name'] for row in cursor.fetchall()}
+
+
 # ==================== 记录范围会话（设计 §3.3/§6） ====================
 
 def list_conversations(tenant_id, user_id, *, limit=100, offset=0):
     """记录范围会话列表（行存在即在范围；无人工关注开关）。"""
+    clause, clause_values = owner_clause(user_id)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            '''SELECT * FROM bs_wecom_conversations WHERE tenant_id=%s AND user_id=%s
+            f'''SELECT * FROM bs_wecom_conversations WHERE tenant_id=%s{clause}
                ORDER BY updated_at DESC LIMIT %s OFFSET %s''',
-            (tenant_id, user_id, min(int(limit), 200), int(offset)))
+            (tenant_id, *clause_values, min(int(limit), 200), int(offset)))
         rows = [_row(item) for item in cursor.fetchall()]
     for item in rows:
         item['coverage'] = _json(item.get('coverage'))
@@ -78,9 +102,10 @@ def get_conversation(tenant_id, user_id, conversation_id):
 
 
 def get_conversation_in_tx(cursor, tenant_id, user_id, conversation_id):
+    clause, clause_values = owner_clause(user_id)
     cursor.execute(
-        '''SELECT * FROM bs_wecom_conversations WHERE id=%s AND tenant_id=%s AND user_id=%s''',
-        (conversation_id, tenant_id, user_id))
+        f'''SELECT * FROM bs_wecom_conversations WHERE id=%s AND tenant_id=%s{clause}''',
+        (conversation_id, tenant_id, *clause_values))
     row = _row(cursor.fetchone())
     if row:
         row['coverage'] = _json(row.get('coverage'))
@@ -232,11 +257,12 @@ def list_messages(tenant_id, user_id, conversation_id, *, business_date=None, be
 
 
 def get_message(tenant_id, user_id, message_id):
+    clause, clause_values = owner_clause(user_id)
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            '''SELECT * FROM bs_wecom_messages WHERE id=%s AND tenant_id=%s AND user_id=%s''',
-            (message_id, tenant_id, user_id))
+            f'''SELECT * FROM bs_wecom_messages WHERE id=%s AND tenant_id=%s{clause}''',
+            (message_id, tenant_id, *clause_values))
         row = _row(cursor.fetchone())
         if row is None:
             raise ConversationServiceError('MESSAGE_NOT_FOUND', '消息不存在或无权访问', 404)
@@ -259,13 +285,16 @@ def _summary_row(row):
 def list_daily_summaries(tenant_id, user_id, conversation_id, *, before_date=None, limit=30):
     with get_db_connection() as conn:
         cursor = conn.cursor()
-        clauses = 'tenant_id=%s AND user_id=%s AND conversation_id=%s'
-        values = [tenant_id, user_id, conversation_id]
+        clauses = ['tenant_id=%s', 'conversation_id=%s']
+        values = [tenant_id, conversation_id]
+        if user_id is not None:
+            clauses.append('user_id=%s')
+            values.append(user_id)
         if before_date is not None:
-            clauses += ' AND business_date < %s'
+            clauses.append('business_date < %s')
             values.append(before_date)
         cursor.execute(
-            f'''SELECT * FROM bs_wecom_daily_summaries WHERE {clauses}
+            f'''SELECT * FROM bs_wecom_daily_summaries WHERE {' AND '.join(clauses)}
                 ORDER BY business_date DESC LIMIT %s''',
             (*values, min(int(limit), 100)))
         return [_summary_row(item) for item in cursor.fetchall()]
@@ -284,8 +313,11 @@ def get_daily_summary(tenant_id, user_id, conversation_id, business_date):
 def daily_summaries_for_date(tenant_id, user_id, business_date, *, conversation_ids=None,
                              after_id=None, limit=50):
     """Stable ID-keyset page of enrolled conversations, including missing reports."""
-    conditions = ['c.tenant_id=%s', 'c.user_id=%s']
-    values = [business_date, tenant_id, user_id]
+    conditions = ['c.tenant_id=%s']
+    values = [business_date, tenant_id]
+    if user_id is not None:
+        conditions.append('c.user_id=%s')
+        values.append(user_id)
     if after_id is not None:
         conditions.append('c.id > %s')
         values.append(after_id)
@@ -295,7 +327,7 @@ def daily_summaries_for_date(tenant_id, user_id, business_date, *, conversation_
     with get_db_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            f'''SELECT c.id AS conversation_id, c.name, c.timezone, c.daily_plan_task_id,
+            f'''SELECT c.id AS conversation_id, c.user_id, c.name, c.timezone, c.daily_plan_task_id,
                       s.summary, s.coverage, s.snapshot_at, s.generated_at, s.source_runner_id,
                       s.updated_at AS report_updated_at
                FROM bs_wecom_conversations c

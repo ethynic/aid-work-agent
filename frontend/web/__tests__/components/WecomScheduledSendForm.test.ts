@@ -13,7 +13,7 @@ vi.mock('@/api/adminReports', () => ({ wecomScheduledSendPrice: price }))
 const group = 'ws1.group'
 const contact = 'ws1.contact'
 const plan: ScheduledSendPlan = {
-  task_id: 'sched_1', name: '晨间消息', status: 'paused', next_due_at: null,
+  task_id: 'sched_1', user_id: 'u1', name: '晨间消息', status: 'paused', next_due_at: null,
   device_id: 'device-a', account: 'account-a', device_name: '固定设备', sessions: [group],
   session_names: { [group]: '早班群' }, text: '原正文', schedule_type: 'once', time_config: { run_at: '2099-11-21T09:00:17' },
 }

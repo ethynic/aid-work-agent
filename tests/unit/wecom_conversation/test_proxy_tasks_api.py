@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.wecom_conversation import proxy_api, proxy_tasks
+from src.wecom_conversation import proxy_api, proxy_tasks, service
 
 USER = {'user_id': 'user-1', 'role': 'user', 'tenant_id': 'tenant-1'}
 
@@ -498,11 +498,12 @@ async def test_stop_and_delete_delegate_to_service_with_owner_scope():
 
 @pytest.mark.asyncio
 async def test_list_and_detail_delegate_with_tenant_scope():
-    with patch.object(proxy_api, '_current_user_and_tenant', AsyncMock(
+    with patch.object(proxy_api, '_read_scope', AsyncMock(
             return_value=('tenant-1', 'user-1'))), \
-         patch.object(proxy_tasks, 'list_tasks', return_value=[{'id': 1}]) as listing, \
+         patch.object(service, 'owner_names', return_value={}) as owner_names, \
+         patch.object(proxy_tasks, 'list_tasks', return_value=[{'id': 1, 'user_id': 'user-1'}]) as listing, \
          patch.object(proxy_tasks, 'get_task_detail',
-                      return_value={'id': 9, 'batches': [], 'batches_has_more': False}) as detail, \
+                      return_value={'id': 9, 'user_id': 'user-1', 'batches': [], 'batches_has_more': False}) as detail, \
          patch.object(proxy_api, '_ok', _ok_stub), \
          patch.object(proxy_api, '_err', _err_stub):
         listed = await proxy_api.list_proxy_tasks(Request(), include_deleted=True, limit=5,
@@ -510,8 +511,10 @@ async def test_list_and_detail_delegate_with_tenant_scope():
         await proxy_api.get_proxy_task_detail(9, Request())
         paged = await proxy_api.get_proxy_task_detail(9, Request(), batch_limit=120,
                                                       batch_offset=40)
-    assert listed['ok'] == {'tasks': [{'id': 1}]}
+    assert listed['ok'] == {'tasks': [{'id': 1, 'user_id': 'user-1', 'owner_name': None}]}
     assert listing.call_args.kwargs['include_deleted'] is True
+    # 列表/详情行补 owner_name（普通用户即本人；用户名缺失时为 None）
+    assert owner_names.call_count == 3
     # 批次分页参数透传到服务层（P7 评审补充；直接调用时 FastAPI Query 默认值
     # 不经依赖注入展开，默认首页参数由服务层签名兜底，这里核对显式翻页透传）
     assert paged['ok']['task']['batches_has_more'] is False

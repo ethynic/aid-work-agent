@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Query, Request
 
 from src.api.agent_runner_web import error_response as _runner_error_response
-from src.session_tasks.api import _current_user_and_tenant, _err, _from_service_error, _ok
+from src.session_tasks.api import (_current_user_and_tenant, _current_user_scope, _err,
+                                   _from_service_error, _ok, _read_owner, _read_scope)
 from src.session_tasks.constants import SessionTaskError
 from src.services.agent_runner.contracts import RunnerError
 
@@ -29,6 +30,16 @@ router = APIRouter(prefix="/api/wecom-conversations", tags=["wecom-conversations
 
 def _service_error(exc: service.ConversationServiceError):
     return _err(exc.status, str(exc), exc.code)
+
+
+def _annotate_owner_names(rows):
+    """为行补 owner_name（统一对所有用户返回，字段形状一致；普通用户即本人）。"""
+    if not rows:
+        return rows
+    names = service.owner_names({row['user_id'] for row in rows})
+    for row in rows:
+        row['owner_name'] = names.get(row['user_id'])
+    return rows
 
 
 async def _directory_device(tenant_id, user_id):
@@ -174,12 +185,16 @@ async def add_local_conversations(request: Request):
 @router.get("/conversations")
 async def list_conversations(request: Request,
                              limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0)):
-    """记录范围会话列表（自动纳入；含来源账号/设备与最近日志状态）。"""
+    """记录范围会话列表（自动纳入；含来源账号/设备与最近日志状态）。
+
+    管理员（含带 X-Tenant-Id 的平台管理员）全租户只读并标注属主。"""
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        rows = await asyncio.to_thread(service.list_conversations, tenant_id, user_id,
-                                       limit=limit, offset=offset)
-        return _ok({'conversations': rows})
+        tenant_id, owner = await _read_scope(request)
+
+        def _load():
+            return _annotate_owner_names(service.list_conversations(tenant_id, owner,
+                                                                    limit=limit, offset=offset))
+        return _ok({'conversations': await asyncio.to_thread(_load)})
     except SessionTaskError as exc:
         return _from_service_error(exc)
 
@@ -187,8 +202,12 @@ async def list_conversations(request: Request,
 @router.get("/conversations/{conversation_id}")
 async def get_conversation(conversation_id: int, request: Request):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        row = await asyncio.to_thread(service.get_conversation, tenant_id, user_id, conversation_id)
+        tenant_id, owner = await _read_scope(request)
+
+        def _load():
+            row = service.get_conversation(tenant_id, owner, conversation_id)
+            return _annotate_owner_names([row])[0] if row is not None else None
+        row = await asyncio.to_thread(_load)
         if row is None:
             return _err(404, '会话不存在或无权访问', 'CONVERSATION_NOT_FOUND')
         return _ok({'conversation': row})
@@ -208,8 +227,8 @@ async def list_messages(conversation_id: int, request: Request,
                         limit: int = Query(50, ge=1, le=200)):
     """已保存聊天时间线（不要求 Runtime 在线；分页与排序同键 keyset）。"""
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        rows = await asyncio.to_thread(service.list_messages, tenant_id, user_id, conversation_id,
+        tenant_id, owner = await _read_scope(request)
+        rows = await asyncio.to_thread(service.list_messages, tenant_id, owner, conversation_id,
                                        business_date=business_date, before_id=before_id,
                                        before_sent_at=_parse_sent_key(before_sent),
                                        after_id=after_id, after_sent_at=_parse_sent_key(after_sent),
@@ -247,8 +266,8 @@ def _public_message(row):
 @router.get("/messages/{message_id}")
 async def get_message(message_id: int, request: Request):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        row = await asyncio.to_thread(service.get_message, tenant_id, user_id, message_id)
+        tenant_id, owner = await _read_scope(request)
+        row = await asyncio.to_thread(service.get_message, tenant_id, owner, message_id)
         return _ok({'message': _public_message(row)})
     except service.ConversationServiceError as exc:
         return _service_error(exc)
@@ -395,9 +414,14 @@ async def daily_reports(request: Request, business_date: date_type,
                         cursor: int | None = Query(None, ge=0),
                         limit: int = Query(50, ge=1, le=200)):
     """日报工作台按日期聚合：记录范围会话在指定业务日的报告（含缺失会话），
-    附本次执行逐会话事实（带 task_id 时按该计划范围取最新事实；评审三 P1-4）。"""
+    附本次执行逐会话事实（带 task_id 时按该计划范围取最新事实；评审三 P1-4）。
+
+    报告列表管理员全租户只读并标注属主；执行事实仍是本人范围（本人触发的
+    运行，与 /daily-reports/executions 同口径）。
+    """
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
+        tenant_id, user_id, user = await _current_user_scope(request)
+        owner = _read_owner(user)
         wanted = None
         if conversation_ids:
             try:
@@ -406,9 +430,10 @@ async def daily_reports(request: Request, business_date: date_type,
                 return _err(400, 'conversation_ids 取值非法', 'VALIDATION_FAILED')
 
         def _load():
-            page = service.daily_summaries_for_date(tenant_id, user_id, business_date,
+            page = service.daily_summaries_for_date(tenant_id, owner, business_date,
                                                     conversation_ids=wanted,
                                                     after_id=cursor, limit=limit)
+            page['reports'] = _annotate_owner_names(page['reports'])
             latest = service.list_daily_executions(tenant_id, user_id, business_date,
                                                    limit=1, task_id=task_id or None)
             generation = (service.get_daily_execution(tenant_id, user_id,
@@ -465,8 +490,8 @@ async def list_daily_summaries(conversation_id: int, request: Request,
                                before_date: date_type | None = None,
                                limit: int = Query(30, ge=1, le=100)):
     try:
-        tenant_id, user_id = await _current_user_and_tenant(request)
-        rows = await asyncio.to_thread(service.list_daily_summaries, tenant_id, user_id,
+        tenant_id, owner = await _read_scope(request)
+        rows = await asyncio.to_thread(service.list_daily_summaries, tenant_id, owner,
                                        conversation_id, before_date=before_date, limit=limit)
         return _ok({'summaries': rows})
     except SessionTaskError as exc:

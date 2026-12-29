@@ -9,10 +9,14 @@ const api = vi.hoisted(() => ({
   saveDailyPlan: vi.fn(), pauseDailyPlan: vi.fn(), resumeDailyPlan: vi.fn(),
 }))
 const routeState = vi.hoisted(() => ({ route: null as { params: { tenant_id: string }; query: Record<string, string> } | null }))
+const authState = vi.hoisted(() => ({ admin: null as { user_id: string; role: string } | null }))
 vi.mock('@/api/wecomConversation', () => api)
-vi.mock('@/composables/useTenantAuth', () => ({ useTenantAuth: () => ({
-  admin: { value: null }, isLoggedIn: { value: true }, logout: vi.fn(),
-}) }))
+vi.mock('@/composables/useTenantAuth', async () => {
+  const { computed } = await import('vue')
+  return { useTenantAuth: () => ({
+    admin: computed(() => authState.admin), isLoggedIn: { value: true }, logout: vi.fn(),
+  }) }
+})
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   routeState.route = reactive({ params: { tenant_id: 'tenant-a' }, query: {} })
@@ -41,6 +45,7 @@ let focusHost: HTMLElement | null = null
 
 beforeEach(() => {
   vi.clearAllMocks()
+  authState.admin = null
   routeState.route!.query = {}
   api.getDailyPlan.mockResolvedValue({ plan: null })
   api.dailyReports.mockResolvedValue({ reports: [], has_more: false, next_cursor: null, last_generation: null })
@@ -663,5 +668,39 @@ describe('每日总结工作台', () => {
     expect(api.addConversations).toHaveBeenCalledWith([session], {
       expected_device_id: 'device-a', expected_source_generation: 'gen-a',
     })
+  })
+
+  it('管理员视图：非本人会话标签无勾选框并显示属主，全选与定时配置只列本人会话', async () => {
+    authState.admin = { user_id: 'u1', role: 'tenant_admin' }
+    const mine = { ...report(1, '我的日报'), user_id: 'u1', owner_name: null }
+    const others = { ...report(2, '他人日报'), user_id: 'u2', owner_name: '同事乙' }
+    api.dailyReports.mockResolvedValue({ reports: [mine, others], has_more: false, next_cursor: null, last_generation: null })
+    wrapper = mountDaily()
+    await flushPromises()
+    const tagOf = (name: string) => wrapper!.findAll('label').find(label => label.text().includes(name))!
+    expect(tagOf('会话 1').find('input[type="checkbox"]').exists()).toBe(true)
+    // 他人会话标签：无勾选框、显示属主
+    expect(tagOf('会话 2').find('input[type="checkbox"]').exists()).toBe(false)
+    expect(tagOf('会话 2').text()).toContain('同事乙')
+    // 报告卡片标题旁显示属主（仅他人会话）
+    const cards = wrapper.findAll('article')
+    expect(cards[0]!.find('[data-testid="report-owner"]').exists()).toBe(false)
+    expect(cards[1]!.get('[data-testid="report-owner"]').text()).toBe('同事乙')
+    // 全部会话勾选只覆盖本人会话
+    expect(tagOf('全部会话').text()).toContain('（1）')
+    await tagOf('全部会话').find('input')!.setValue(false)
+    await tagOf('全部会话').find('input')!.setValue(true)
+    await wrapper.get('[data-testid="generate-daily"]').trigger('click')
+    await flushPromises()
+    expect(api.generateDailyReport).toHaveBeenCalledWith(expect.objectContaining({ conversation_ids: [1] }))
+
+    // 定时配置弹窗「指定会话」只列本人会话
+    await wrapper.findAll('button').find(button => button.text() === '定时执行配置')!.trigger('click')
+    const scheduleDialog = document.body.querySelector('[role="dialog"]')!
+    ;(scheduleDialog.querySelector('input[type="radio"][value="selected"]') as HTMLInputElement).click()
+    await flushPromises()
+    const scopeLabels = [...scheduleDialog.querySelectorAll('label')]
+      .filter(label => label.querySelector('input[type="checkbox"]')).map(label => label.textContent!.trim())
+    expect(scopeLabels).toEqual(['会话 1'])
   })
 })
